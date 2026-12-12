@@ -5,6 +5,19 @@ Raspberry Pi Pico targets. Written in Rust.
 
 **Status: all four steps done:** IDE, simulator, device runtime, and online monitoring of the device.
 
+![Ladder editor, online with the simulator: power flow in green and live values next to each operand](docs/screenshots/ladder.png)
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/watch.png" alt="Watch table showing live values, with modify values ready to write"></td>
+    <td><img src="docs/screenshots/trend.png" alt="Trend of four tags recorded every PLC cycle, showing the motor stopping and restarting"></td>
+  </tr>
+  <tr>
+    <td align="center">Watch table: live values, and values to write</td>
+    <td align="center">Trend: four tags recorded every PLC cycle</td>
+  </tr>
+</table>
+
 ## Download
 
 Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
