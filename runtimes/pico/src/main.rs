@@ -236,6 +236,7 @@ impl Gpio for PicoGpio {
                     }
                 }
                 IoKind::PwmOut { freq_hz } => self.setup_pwm(g, freq_hz),
+                IoKind::ServoOut => self.setup_pwm(g, plc_vm::runtime::SERVO_FREQ_HZ),
             }
         }
     }

@@ -154,6 +154,8 @@ pub enum BoxKind {
     Div,
     /// A call of an FC or FB of the project, by name.
     Call(String),
+    /// A technology object (its instance is the object's DB).
+    Tpo(crate::tpo::TpoType),
 }
 
 impl BoxKind {
@@ -162,6 +164,7 @@ impl BoxKind {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
         v.extend([BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div]);
+        v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
 
@@ -179,12 +182,13 @@ impl BoxKind {
             BoxKind::Mul => "MUL".into(),
             BoxKind::Div => "DIV".into(),
             BoxKind::Call(name) => format!("\"{name}\""),
+            BoxKind::Tpo(t) => t.fb_name().into(),
         }
     }
 
     /// Timers, counters and FB calls keep state between scans in an instance.
     pub fn needs_instance(&self) -> bool {
-        matches!(self, BoxKind::Ton | BoxKind::Tof | BoxKind::Tp | BoxKind::Ctu | BoxKind::Ctd)
+        matches!(self, BoxKind::Ton | BoxKind::Tof | BoxKind::Tp | BoxKind::Ctu | BoxKind::Ctd | BoxKind::Tpo(_))
     }
 
     /// Default pins of a built-in box. The power-flow input (IN / EN / CU / CD) is the
@@ -202,6 +206,14 @@ impl BoxKind {
                 vec![pin("IN1", In), pin("IN2", In), pin("OUT", Out)]
             }
             BoxKind::Call(_) => vec![],
+            // Every parameter but the power-flow input, which is the rung.
+            BoxKind::Tpo(t) => t
+                .inputs()
+                .iter()
+                .filter(|p| p.name != t.power_input())
+                .map(|p| pin(p.name, In))
+                .chain(t.outputs().iter().map(|p| pin(p.name, Out)))
+                .collect(),
         }
     }
 }

@@ -14,6 +14,7 @@ enum ModeChoice {
     Out,
     Analog,
     Pwm,
+    Servo,
 }
 
 impl ModeChoice {
@@ -24,6 +25,7 @@ impl ModeChoice {
             Some(IoMode::DigitalOut) => ModeChoice::Out,
             Some(IoMode::AnalogIn) => ModeChoice::Analog,
             Some(IoMode::PwmOut { .. }) => ModeChoice::Pwm,
+            Some(IoMode::ServoOut) => ModeChoice::Servo,
         }
     }
 
@@ -34,6 +36,7 @@ impl ModeChoice {
             ModeChoice::Out => Some(IoMode::DigitalOut),
             ModeChoice::Analog => Some(IoMode::AnalogIn),
             ModeChoice::Pwm => Some(IoMode::PwmOut { freq_hz: 1000 }),
+            ModeChoice::Servo => Some(IoMode::ServoOut),
         }
     }
 
@@ -44,6 +47,7 @@ impl ModeChoice {
             ModeChoice::Out => "Digital output",
             ModeChoice::Analog => "Analog input",
             ModeChoice::Pwm => "PWM output",
+            ModeChoice::Servo => "Servo output",
         }
     }
 }
@@ -95,7 +99,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
 
                 let mut choice = cur;
                 egui::ComboBox::from_id_salt(("io_mode", pin.gpio)).width(120.0).selected_text(cur.label()).show_ui(ui, |ui| {
-                    for c in [ModeChoice::Unused, ModeChoice::In, ModeChoice::Out, ModeChoice::Analog, ModeChoice::Pwm] {
+                    for c in [ModeChoice::Unused, ModeChoice::In, ModeChoice::Out, ModeChoice::Analog, ModeChoice::Pwm, ModeChoice::Servo] {
                         let ok = c.mode().is_none_or(|m| m.supported_by(pin));
                         ui.add_enabled_ui(ok, |ui| ui.selectable_value(&mut choice, c, c.label()));
                     }
@@ -127,11 +131,16 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                             IoMode::PwmOut { freq_hz } => {
                                 ui.add(egui::DragValue::new(freq_hz).range(1..=100_000).suffix(" Hz"));
                             }
+                            IoMode::ServoOut => {
+                                ui.label(RichText::new("50 Hz, µs").weak()).on_hover_text(
+                                    "Write the pulse width in µs (e.g. 1000..2000) to this word, or connect the Pulse output of a TPO_RCServo. 0 = no pulses.",
+                                );
+                            }
                             _ => {}
                         });
                         ui.monospace(&ch.address);
                         let addr = ch.address.clone();
-                        let ty = if matches!(ch.mode, IoMode::AnalogIn | IoMode::PwmOut { .. }) { "Int" } else { "Bool" };
+                        let ty = if matches!(ch.mode, IoMode::AnalogIn | IoMode::PwmOut { .. } | IoMode::ServoOut) { "Int" } else { "Bool" };
                         match p.tags.iter_mut().find(|t| t.address.eq_ignore_ascii_case(&addr)) {
                             Some(t) => {
                                 ui.add(TextEdit::singleline(&mut t.name).desired_width(130.0).min_size(egui::vec2(130.0, 0.0)));

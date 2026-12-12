@@ -24,6 +24,16 @@ pub enum FbKind {
     Std(StdFb),
 }
 
+/// The type programs see for a field of a standard FB.
+pub fn std_field_type(ty: Ty) -> CType {
+    match ty {
+        Ty::Bool => CType::BOOL,
+        Ty::I32 => CType::TIME,
+        Ty::F32 => CType::REAL,
+        _ => CType::INT,
+    }
+}
+
 impl CType {
     pub const BOOL: CType = CType::Elem(E::Bool);
     pub const INT: CType = CType::Elem(E::Int);

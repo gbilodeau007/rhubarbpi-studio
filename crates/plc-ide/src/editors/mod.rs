@@ -7,6 +7,7 @@ mod settings;
 mod st;
 mod tables;
 mod tools;
+mod tpo;
 
 use crate::app::Tab;
 use crate::dialogs::Dialog;

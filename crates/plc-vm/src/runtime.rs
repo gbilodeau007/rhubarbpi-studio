@@ -10,6 +10,15 @@ use crate::vm::Program;
 /// Full scale of an analog value, as on an S7 PLC.
 pub const ANALOG_FULL_SCALE: i64 = 27648;
 
+/// Servo outputs run at 50 Hz: a 20 ms period.
+pub const SERVO_FREQ_HZ: u32 = 50;
+const SERVO_PERIOD_US: i64 = 1_000_000 / SERVO_FREQ_HZ as i64;
+
+/// The PWM duty (0..27648) for a servo pulse of `us` microseconds.
+pub fn servo_duty(us: i64) -> u16 {
+    (us.clamp(0, SERVO_PERIOD_US) * ANALOG_FULL_SCALE / SERVO_PERIOD_US) as u16
+}
+
 /// Access to the board's pins. Pins are configured by [`Gpio::configure`] first.
 pub trait Gpio {
     fn configure(&mut self, io: &[IoPoint]);
@@ -63,6 +72,10 @@ pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
                 let v = plc.vm.read(Ty::I16, p.addr).unwrap_or(0) as i64;
                 hw.write_pwm(p.gpio, v.clamp(0, ANALOG_FULL_SCALE) as u16);
             }
+            IoKind::ServoOut => {
+                let us = plc.vm.read(Ty::I16, p.addr).unwrap_or(0) as i16 as i64;
+                hw.write_pwm(p.gpio, servo_duty(us));
+            }
             _ => {}
         }
     }
@@ -73,7 +86,7 @@ pub fn outputs_off(io: &[IoPoint], hw: &mut impl Gpio) {
     for p in io {
         match p.kind {
             IoKind::DigitalOut => hw.write(p.gpio, false),
-            IoKind::PwmOut { .. } => hw.write_pwm(p.gpio, 0),
+            IoKind::PwmOut { .. } | IoKind::ServoOut => hw.write_pwm(p.gpio, 0),
             _ => {}
         }
     }

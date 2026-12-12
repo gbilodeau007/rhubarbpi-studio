@@ -9,7 +9,7 @@ use egui::{RichText, TextEdit};
 use plc_core::{Id, Project, TrendTrigger, TriggerCondition, WatchRow, TREND_TAGS};
 
 /// Says where live values come from, or how to get some.
-fn online_note(ui: &mut egui::Ui, ctx: &EditCtx) {
+pub(super) fn online_note(ui: &mut egui::Ui, ctx: &EditCtx) {
     let pal = palette(ui);
     match ctx.live {
         Some(o) => ui.label(RichText::new(format!("● Online: {}", o.source())).color(pal.live_on)),

@@ -4,7 +4,7 @@
 //! editors can show problems early. ST statements are only lexed, not parsed, here.
 
 use crate::address::{Address, Width};
-use crate::io::assign_addresses;
+use crate::io::{assign_addresses, IoMode};
 use crate::ladder::{BoxKind, LadElem, Network, PinDir};
 use crate::project::*;
 use crate::st_lexer::{self, Reference, TokenKind};
@@ -36,7 +36,7 @@ pub struct Diagnostic {
 }
 
 /// Standard function blocks that may be declared as multi-instances.
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -179,6 +179,31 @@ impl<'a> Checker<'a> {
                 self.err(Location::Io, &detail, "GPIO configured more than once");
             }
         }
+        // On the Pico, two GPIOs share each PWM slice (GPIO 2n and 2n+1, wrapping at 16),
+        // and a slice has one frequency.
+        if p.device.family() == crate::io::Family::Pico {
+            let freq = |m: &IoMode| match m {
+                IoMode::PwmOut { freq_hz } => Some(*freq_hz),
+                IoMode::ServoOut => Some(50),
+                _ => None,
+            };
+            let pwm: Vec<(u8, u32)> = p.io.iter().filter_map(|c| freq(&c.mode).map(|f| (c.gpio, f))).collect();
+            for (i, (ga, fa)) in pwm.iter().enumerate() {
+                for (gb, fb) in &pwm[i + 1..] {
+                    if (ga / 2) % 8 == (gb / 2) % 8 && fa != fb {
+                        let (lo, hi) = if ga < gb { (ga, gb) } else { (gb, ga) };
+                        self.err(
+                            Location::Io,
+                            format!("GPIO{hi}"),
+                            format!(
+                                "shares PWM slice {} with GPIO{lo} but runs at a different frequency ({fb} Hz vs {fa} Hz; servo outputs run at 50 Hz). Use a pin of another slice.",
+                                (ga / 2) % 8
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let mut expected = p.io.clone();
         assign_addresses(&mut expected);
         for ch in &p.io {
@@ -258,10 +283,25 @@ impl<'a> Checker<'a> {
         let ty = b.block_type();
         match &b.kind {
             BlockKind::Db(DataBlock::Global { vars }) => self.var_list(&loc, "", vars, false),
-            BlockKind::Db(DataBlock::Instance { fb }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
-                    self.err(loc, "", format!("instance DB of \"{fb}\", which is not an FB"));
+                    self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
+                }
+                // Start values must name a variable of the instance.
+                let tpo = crate::tpo::TpoType::from_fb(fb);
+                let iface = self.p.block_by_name(fb).and_then(|f| f.code()).map(|c| &c.interface);
+                for sv in start {
+                    let known = match (tpo, iface) {
+                        (Some(t), _) => t.param(&sv.name).is_some(),
+                        (None, Some(i)) => i.find(&sv.name).is_some(),
+                        _ => true,
+                    };
+                    if !known {
+                        self.err(loc.clone(), "", format!("start value for '{}', which \"{fb}\" does not have", sv.name));
+                    } else if sv.value.trim().is_empty() {
+                        self.err(loc.clone(), "", format!("start value for '{}' is empty", sv.name));
+                    }
                 }
             }
             BlockKind::Ob { event, code } => {

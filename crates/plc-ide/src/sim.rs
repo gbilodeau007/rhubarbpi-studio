@@ -293,6 +293,17 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                             ui.add(egui::ProgressBar::new((v as f32 / 27648.0).clamp(0.0, 1.0)).text(format!("{v}")).desired_width(140.0));
                             ui.end_row();
                         }
+                        IoMode::ServoOut => {
+                            any = true;
+                            ui.label(RichText::new(label).monospace());
+                            ui.label(tag_at(&ch.address).unwrap_or_default());
+                            // Shown over the usual 500..2500 µs servo span.
+                            let v = sim.read_word(&ch.address).unwrap_or(0);
+                            let text = if v <= 0 { "no pulses".to_string() } else { format!("{v} µs") };
+                            ui.add(egui::ProgressBar::new(((v as f32 - 500.0) / 2000.0).clamp(0.0, 1.0)).text(text).desired_width(140.0))
+                                .on_hover_text("Servo pulse width; the bar spans 500..2500 µs");
+                            ui.end_row();
+                        }
                         _ => {}
                     }
                 }

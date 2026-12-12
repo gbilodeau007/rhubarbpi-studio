@@ -80,11 +80,15 @@ pub struct App {
     trend_error: Option<String>,
     /// Last failed watch table write.
     write_error: Option<String>,
+    /// Open global libraries, and whether their panel is shown.
+    pub libraries: Vec<crate::library::OpenLibrary>,
+    pub show_libraries: bool,
 }
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
         let mut app = Self::with_project(plc_core::example::example_project(), None);
+        app.libraries = crate::library::load_open_libraries();
         if let Some(path) = path {
             app.open_path(path);
         } else {
@@ -123,13 +127,23 @@ impl App {
             trend_source: None,
             trend_error: None,
             write_error: None,
+            libraries: Vec::new(),
+            show_libraries: false,
         }
+    }
+
+    pub fn set_status(&mut self, s: String) {
+        self.status = s;
     }
 
     fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
         let dialog = self.dialog.take();
+        let libraries = std::mem::take(&mut self.libraries);
+        let show_libraries = self.show_libraries;
         *self = Self::with_project(project, path);
         self.dialog = dialog;
+        self.libraries = libraries;
+        self.show_libraries = show_libraries;
     }
 
     pub fn dirty(&self) -> bool {
@@ -699,6 +713,7 @@ impl App {
             });
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.show_inspector, "Inspector");
+                ui.checkbox(&mut self.show_libraries, "Libraries");
                 ui.separator();
                 egui::widgets::global_theme_preference_buttons(ui);
             });
@@ -752,6 +767,7 @@ impl App {
             if ui.selectable_label(self.device.is_some(), "🖧 Device").on_hover_text("Connect to the PLC, download and run").clicked() {
                 if self.device.is_some() { self.device_action(DeviceAction::Close) } else { self.open_device(ui.ctx()) }
             }
+            ui.toggle_value(&mut self.show_libraries, "📚 Libraries").on_hover_text("Global libraries of blocks and data types");
             ui.separator();
             ui.label(RichText::new(format!("Target: {}", self.project.device.label())).weak());
         });
@@ -948,6 +964,15 @@ impl eframe::App for App {
             });
             if let Some(a) = act {
                 self.sim_action(a);
+            }
+        }
+        if self.show_libraries {
+            let mut act = None;
+            egui::Panel::right("libraries").resizable(true).default_size(330.0).min_size(240.0).show(ui, |ui| {
+                act = crate::library::panel(ui, self);
+            });
+            if let Some(a) = act {
+                self.library_action(a);
             }
         }
         egui::Panel::left("tree").resizable(true).default_size(260.0).min_size(160.0).show(ui, |ui| {

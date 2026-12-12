@@ -58,7 +58,7 @@ pub const TYPE_NAMES: &[&str] = &[
 pub const BUILTINS: &[&str] = &[
     "ABS", "SQRT", "LN", "LOG", "EXP", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "MIN", "MAX", "LIMIT", "SEL",
     "MUX", "SHL", "SHR", "ROL", "ROR", "TRUNC", "ROUND", "LEN", "CONCAT", "LEFT", "RIGHT", "MID", "TON", "TOF", "TP",
-    "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG",
+    "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCSERVO",
 ];
 
 fn is_word_char(c: u8) -> bool {

@@ -139,6 +139,9 @@ impl Gpio for PiGpio {
                 IoKind::PwmOut { freq_hz } => {
                     self.pwm.insert(p.gpio, (pin.into_output_low(), freq_hz.max(1) as f64, u16::MAX));
                 }
+                IoKind::ServoOut => {
+                    self.pwm.insert(p.gpio, (pin.into_output_low(), plc_vm::runtime::SERVO_FREQ_HZ as f64, u16::MAX));
+                }
                 IoKind::AnalogIn => log(&format!("GPIO{}: the Raspberry Pi has no analog inputs", p.gpio)),
             }
         }

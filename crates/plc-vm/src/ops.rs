@@ -143,6 +143,10 @@ pub enum StdFb {
     Ctud,
     RTrig,
     FTrig,
+    /// Technology object: ramp function generator.
+    Rfg,
+    /// Technology object: RC servo.
+    RcServo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

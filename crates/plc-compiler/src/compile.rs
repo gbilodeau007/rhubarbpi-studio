@@ -243,7 +243,7 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
                     }
                 }
             }
-            DataBlock::Instance { fb } => match cx.resolve(&DataType::Named(fb.clone())) {
+            DataBlock::Instance { fb, .. } => match cx.resolve(&DataType::Named(fb.clone())) {
                 Ok(t @ CType::Fb(_)) => t,
                 _ => {
                     errors.push(err(format!("\"{fb}\" is not a function block")));
@@ -259,8 +259,9 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     }
     let stack_base = align_up(next, 8);
     image.resize(stack_base as usize, 0);
-    for (_, at, ty) in &dbs {
+    for (b, at, ty) in &dbs {
         write_init(&cx, &mut image, *at, ty, "", &mut errors);
+        write_start_values(&cx, &mut image, b, *at, ty, &mut errors);
         collect_retain(&cx, *at, ty, false, &mut retain);
     }
 
@@ -509,25 +510,59 @@ fn write_init(cx: &Cx, image: &mut [u8], at: u32, ty: &CType, initial: &str, err
                 }
             }
         }
-        CType::Fb(FbKind::Std(_)) => {}
+        // Technology objects start with their default configuration.
+        CType::Fb(FbKind::Std(s)) => {
+            if let Some(t) = plc_core::tpo::TpoType::from_fb(s.name()) {
+                for prm in t.params() {
+                    let (_, fty, off, _) = s.field(prm.name).expect("TPO parameters match the VM layout");
+                    let _ = write_value(image, at + off, &crate::ctypes::std_field_type(fty), prm.default);
+                }
+            }
+        }
         _ => {
             if initial.trim().is_empty() {
                 return;
             }
-            match crate::codegen::const_value(initial, ty) {
-                Ok(c) => {
-                    let vt = ty.vm_ty().unwrap();
-                    let raw: u64 = match c {
-                        ConstVal::Int(v) => v as u64,
-                        ConstVal::Real(v) => if vt == Ty::F32 { (v as f32).to_bits() as u64 } else { v.to_bits() },
-                        ConstVal::Bool(v) => v as u64,
-                    };
-                    for i in 0..vt.bytes() {
-                        image[(at + i) as usize] = (raw >> (8 * i)) as u8;
-                    }
-                }
-                Err(m) => errors.push(CompileError { block: None, detail: format!("initial value '{initial}'"), message: m }),
+            if let Err(m) = write_value(image, at, ty, initial) {
+                errors.push(CompileError { block: None, detail: format!("initial value '{initial}'"), message: m });
             }
+        }
+    }
+}
+
+/// Writes the constant `text` of scalar type `ty` at byte `at`.
+fn write_value(image: &mut [u8], at: u32, ty: &CType, text: &str) -> Result<(), String> {
+    let c = crate::codegen::const_value(text, ty)?;
+    let vt = ty.vm_ty().ok_or("not a simple value")?;
+    let raw: u64 = match c {
+        ConstVal::Int(v) => v as u64,
+        ConstVal::Real(v) => if vt == Ty::F32 { (v as f32).to_bits() as u64 } else { v.to_bits() },
+        ConstVal::Bool(v) => v as u64,
+    };
+    for i in 0..vt.bytes() {
+        image[(at + i) as usize] = (raw >> (8 * i)) as u8;
+    }
+    Ok(())
+}
+
+/// Applies an instance DB's start values over the FB's initial values.
+fn write_start_values(cx: &Cx, image: &mut [u8], b: &Block, at: u32, ty: &CType, errors: &mut Vec<CompileError>) {
+    let BlockKind::Db(DataBlock::Instance { start, .. }) = &b.kind else { return };
+    for sv in start {
+        let field = match ty {
+            CType::Fb(FbKind::Std(s)) => s.field(&sv.name).map(|(_, t, off, _)| (crate::ctypes::std_field_type(t), off)),
+            CType::Fb(FbKind::User(id)) => cx.layouts[*id].field(&sv.name).filter(|f| !f.is_ptr).map(|f| (f.ty.clone(), f.offset)),
+            _ => None,
+        };
+        let err = |m: String| CompileError { block: Some(b.id), detail: format!("start value of {}", sv.name), message: m };
+        match field {
+            Some((fty, off)) if fty.vm_ty().is_some() => {
+                if let Err(m) = write_value(image, at + off, &fty, &sv.value) {
+                    errors.push(err(m));
+                }
+            }
+            Some(_) => errors.push(err("only simple values can have a start value".into())),
+            None => errors.push(err(format!("\"{}\" has no variable '{}'", b.name, sv.name))),
         }
     }
 }
@@ -597,11 +632,7 @@ impl Compiled {
                 (Access::Member(m), CType::Fb(FbKind::Std(s))) => {
                     let (_, t, off, _) = s.field(m).ok_or_else(|| format!("no parameter '{m}'"))?;
                     addr += bits(off);
-                    ty = match t {
-                        Ty::Bool => CType::BOOL,
-                        Ty::I32 => CType::TIME,
-                        _ => CType::INT,
-                    };
+                    ty = crate::ctypes::std_field_type(t);
                 }
                 (Access::Index(i), CType::Array { lo, hi, elem }) => {
                     let ExprKind::Int(i, _) = i.kind else { return Err("only constant indexes can be watched".into()) };
@@ -637,6 +668,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
             IoMode::DigitalOut => IoKind::DigitalOut,
             IoMode::AnalogIn => IoKind::AnalogIn,
             IoMode::PwmOut { freq_hz } => IoKind::PwmOut { freq_hz },
+            IoMode::ServoOut => IoKind::ServoOut,
         };
         io.push(IoPoint { gpio: ch.gpio, kind, addr });
     }

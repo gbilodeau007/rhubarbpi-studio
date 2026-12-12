@@ -9,6 +9,7 @@ use plc_core::st_lexer::line_col;
 use plc_core::types::Elementary as E;
 use plc_core::{BlockType, Section};
 use plc_vm::layout::{align_up, bits};
+use plc_vm::stdfb::Param;
 use plc_vm::{Base, Cmp, MathFn, Op, StdFb, Ty};
 
 /// A compile-time constant value.
@@ -337,15 +338,16 @@ impl<'a, 'p> Gen<'a, 'p> {
             FbKind::Std(s) => s
                 .fields()
                 .iter()
-                .map(|&(n, ty, off, input)| FbParam {
+                .map(|&(n, ty, off, kind)| FbParam {
                     name: n.into(),
-                    ty: match ty {
-                        Ty::Bool => CType::BOOL,
-                        Ty::I32 => CType::TIME,
-                        _ => CType::INT,
-                    },
+                    ty: crate::ctypes::std_field_type(ty),
                     offset: off,
-                    section: if input { Section::Input } else { Section::Output },
+                    // Configuration is a member, not a call parameter: like a static.
+                    section: match kind {
+                        Param::In => Section::Input,
+                        Param::Out => Section::Output,
+                        Param::Config => Section::Static,
+                    },
                     is_ptr: false,
                 })
                 .collect(),
@@ -1535,12 +1537,13 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn lad_box(&mut self, b: &FuncBox) -> R<()> {
         match &b.kind {
-            BoxKind::Ton | BoxKind::Tof | BoxKind::Tp | BoxKind::Ctu | BoxKind::Ctd => {
-                let want = match b.kind {
+            BoxKind::Ton | BoxKind::Tof | BoxKind::Tp | BoxKind::Ctu | BoxKind::Ctd | BoxKind::Tpo(_) => {
+                let want = match &b.kind {
                     BoxKind::Ton => StdFb::Ton,
                     BoxKind::Tof => StdFb::Tof,
                     BoxKind::Tp => StdFb::Tp,
                     BoxKind::Ctu => StdFb::Ctu,
+                    BoxKind::Tpo(t) => StdFb::from_name(t.fb_name()).expect("every TPO has a standard FB"),
                     _ => StdFb::Ctd,
                 };
                 let v = self.operand_ref(&b.instance)?;

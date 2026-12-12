@@ -10,6 +10,12 @@ use plc_core::*;
 
 pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState, ctx: &mut EditCtx) {
     let Some(block) = p.block(id) else { return };
+    if let BlockKind::Db(db) = &block.kind
+        && let Some(t) = db.tpo()
+    {
+        super::tpo::show(ui, p, id, t, ctx);
+        return;
+    }
     let ty = block.block_type();
     let title = block.title();
     let subtitle = match &block.kind {
@@ -17,7 +23,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState,
         BlockKind::Fc { code } => format!("Function · {}", code.body.language().label()),
         BlockKind::Fb { code } => format!("Function block · {}", code.body.language().label()),
         BlockKind::Db(DataBlock::Global { .. }) => "Global data block".into(),
-        BlockKind::Db(DataBlock::Instance { fb }) => format!("Instance data block of \"{fb}\""),
+        BlockKind::Db(DataBlock::Instance { fb, .. }) => format!("Instance data block of \"{fb}\""),
     };
     ui.horizontal(|ui| {
         editor_header(ui, &title, &subtitle);
@@ -111,7 +117,7 @@ fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
     let choices = type_choices(p, false);
     let fbs: Vec<String> = p.blocks.iter().filter(|b| b.block_type() == BlockType::Fb).map(|b| b.name.clone()).collect();
     let fb_iface = match &p.block(id).unwrap().kind {
-        BlockKind::Db(DataBlock::Instance { fb }) => Some((fb.clone(), p.block_by_name(fb).and_then(|b| b.code()).map(|c| c.interface.clone()))),
+        BlockKind::Db(DataBlock::Instance { fb, .. }) => Some((fb.clone(), p.block_by_name(fb).and_then(|b| b.code()).map(|c| c.interface.clone()))),
         _ => None,
     };
     ui.separator();
@@ -124,7 +130,7 @@ fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
                 let table = VarTable { id: &format!("db_{id}"), show_retain: true, read_only: false, allow_fb: false };
                 ctx.discrete |= table.show(ui, vars, &choices);
             }
-            DataBlock::Instance { fb } => {
+            DataBlock::Instance { fb, .. } => {
                 ui.horizontal(|ui| {
                     ui.label("Instance of:");
                     egui::ComboBox::from_id_salt(("idb", id)).selected_text(format!("\"{fb}\"")).show_ui(ui, |ui| {

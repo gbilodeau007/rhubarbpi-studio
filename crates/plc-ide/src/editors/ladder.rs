@@ -437,7 +437,7 @@ fn suggestions(p: &Project, iface: &Interface) -> Vec<(String, String)> {
         if let BlockKind::Db(db) = &b.kind {
             match db {
                 DataBlock::Global { vars } => v.extend(vars.iter().map(|d| (format!("\"{}\".{}", b.name, d.name), d.data_type.clone()))),
-                DataBlock::Instance { fb } => v.push((format!("\"{}\"", b.name), format!("instance of {fb}"))),
+                DataBlock::Instance { fb, .. } => v.push((format!("\"{}\"", b.name), format!("instance of {fb}"))),
             }
         }
     }
@@ -484,6 +484,33 @@ fn sync_call_pins(p: &mut Project, id: Id) {
     }
 }
 
+/// A technology object of type `t` for a new box: the first one no box refers to yet,
+/// or a new one.
+fn tpo_for_box(p: &mut Project, t: plc_core::tpo::TpoType) -> String {
+    let mut used = std::collections::HashSet::new();
+    for b in &p.blocks {
+        if let Some(Body::Lad(networks)) = b.code().map(|c| &c.body) {
+            for n in networks {
+                n.walk(&mut |_, e| {
+                    if let LadElem::Box(fb) = e {
+                        used.insert(fb.instance.trim().trim_matches('"').to_ascii_lowercase());
+                    }
+                });
+            }
+        }
+    }
+    let free = p.blocks.iter().find(|b| {
+        matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(t)) && !used.contains(&b.name.to_ascii_lowercase())
+    });
+    if let Some(b) = free {
+        return b.name.clone();
+    }
+    let name = p.free_numbered_name(t.short_name());
+    let num = p.free_number(BlockType::Db, 1);
+    p.add_block(&name, num, BlockKind::Db(DataBlock::instance(t.fb_name())));
+    name
+}
+
 /// Builds the element for a template, creating instance data the way TIA does:
 /// a static multi-instance inside an FB, an instance DB elsewhere.
 fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
@@ -501,12 +528,15 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 BoxKind::Ctd => Some("CTD"),
                 _ => None,
             };
-            if let BoxKind::Call(c) = kind {
+            if let BoxKind::Tpo(t) = kind {
+                // Use an object of this type that no box uses yet, or make a new one.
+                b.instance = format!("\"{}\"", tpo_for_box(p, *t));
+            } else if let BoxKind::Call(c) = kind {
                 b.pins = p.call_pins(c);
                 if p.block_by_name(c).map(|x| x.block_type()) == Some(BlockType::Fb) {
                     let name = p.free_name(&format!("{c}_DB"));
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone() }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new() }));
                     b.instance = format!("\"{name}\"");
                 }
             } else if let Some(ty) = std_type {
@@ -519,7 +549,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 } else {
                     let name = (0..).map(|i| format!("{base}_{i}_DB")).find(|n| p.block_by_name(n).is_none() && p.udt_by_name(n).is_none()).unwrap();
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into() }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new() }));
                     b.instance = format!("\"{name}\"");
                 }
             }
@@ -571,6 +601,13 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
             for k in [BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div] {
                 if ui.button(k.title()).clicked() {
                     boxed = Some(Action::Insert(Template::Box(k)));
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new("Technology objects").weak());
+            for t in plc_core::tpo::TpoType::ALL {
+                if ui.button(t.fb_name()).on_hover_text(t.label()).clicked() {
+                    boxed = Some(Action::Insert(Template::Box(BoxKind::Tpo(t))));
                 }
             }
             if !callables.is_empty() {
@@ -1082,7 +1119,7 @@ mod tests {
         let mut st = LadderState { sel: Some(Sel { net: 2, target: Target::Rung }), ..Default::default() };
         apply(&mut p, id, &mut st, Action::Insert(Template::Box(BoxKind::Ton)), &mut ctx());
         let db = p.block_by_name("IEC_Timer_0_DB").expect("instance DB created");
-        assert!(matches!(&db.kind, BlockKind::Db(DataBlock::Instance { fb }) if fb == "TON"));
+        assert!(matches!(&db.kind, BlockKind::Db(DataBlock::Instance { fb, .. }) if fb == "TON"));
     }
 
     #[test]

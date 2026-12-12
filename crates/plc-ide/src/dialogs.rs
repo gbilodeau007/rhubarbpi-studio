@@ -9,12 +9,80 @@ use plc_core::*;
 pub enum Dialog {
     NewProject { name: String, device: Device },
     NewBlock(NewBlock),
+    NewTpo(NewTpo),
+    /// Copying a library item would replace project items that differ.
+    LibraryConflict { lib: usize, name: String, conflicts: Vec<String> },
     Rename { tab: Tab, old: String, name: String },
     ConfirmDelete(Tab),
     Discard(Pending),
     Error(String),
     About,
     Shortcuts,
+}
+
+pub struct NewTpo {
+    ty: plc_core::tpo::TpoType,
+    name: String,
+    name_edited: bool,
+    auto_number: bool,
+    number: u16,
+}
+
+impl NewTpo {
+    fn refresh(&mut self, p: &Project) {
+        if !self.name_edited {
+            self.name = p.free_numbered_name(self.ty.short_name());
+        }
+        if self.auto_number {
+            self.number = p.free_number(BlockType::Db, 1);
+        }
+    }
+
+    fn problem(&self, p: &Project) -> Option<String> {
+        if !is_identifier(&self.name) {
+            return Some("The name must start with a letter or _ and contain only letters, digits and _.".into());
+        }
+        if p.block_by_name(&self.name).is_some() || p.udt_by_name(&self.name).is_some() {
+            return Some(format!("'{}' is already used.", self.name));
+        }
+        if self.number == 0 || p.blocks.iter().any(|b| b.block_type() == BlockType::Db && b.number == self.number) {
+            return Some(format!("DB{} is already used.", self.number));
+        }
+        None
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, p: &Project) {
+        let before = self.ty;
+        ui.label(RichText::new("Type").strong());
+        for t in plc_core::tpo::TpoType::ALL {
+            ui.selectable_value(&mut self.ty, t, t.label()).on_hover_text(t.description());
+        }
+        for planned in plc_core::tpo::PLANNED {
+            ui.add_enabled(false, egui::Button::selectable(false, *planned)).on_disabled_hover_text("Planned: not available yet");
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(self.ty.description()).weak());
+        ui.separator();
+        egui::Grid::new("new_tpo").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Name:");
+            if ui.text_edit_singleline(&mut self.name).changed() {
+                self.name_edited = true;
+            }
+            ui.end_row();
+            ui.label("Data block:");
+            ui.horizontal(|ui| {
+                ui.label("DB");
+                ui.add_enabled(!self.auto_number, egui::DragValue::new(&mut self.number).range(1..=u16::MAX));
+                if ui.checkbox(&mut self.auto_number, "Automatic").changed() {
+                    self.refresh(p);
+                }
+            });
+            ui.end_row();
+        });
+        if self.ty != before {
+            self.refresh(p);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +126,12 @@ impl Dialog {
         };
         nb.refresh(p);
         Dialog::NewBlock(nb)
+    }
+
+    pub fn new_tpo(p: &Project, ty: Option<plc_core::tpo::TpoType>) -> Self {
+        let mut d = NewTpo { ty: ty.unwrap_or(plc_core::tpo::TpoType::Rfg), name: String::new(), name_edited: false, auto_number: true, number: 1 };
+        d.refresh(p);
+        Dialog::NewTpo(d)
     }
 
     pub fn rename(p: &Project, tab: Tab) -> Self {
@@ -140,7 +214,7 @@ impl NewBlock {
             BlockType::Fc => BlockKind::Fc { code: CodeBlock { interface: Interface { return_type: "Void".into(), ..Default::default() }, ..code() } },
             BlockType::Db => BlockKind::Db(match &self.instance_of {
                 None => DataBlock::Global { vars: Vec::new() },
-                Some(fb) => DataBlock::Instance { fb: fb.clone() },
+                Some(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new() },
             }),
         };
         p.add_block(&self.name, self.number, kind)
@@ -273,6 +347,39 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                     keep = false;
                 }
             }
+            Dialog::NewTpo(d) => {
+                ui.heading("Add new technology object");
+                ui.add_space(6.0);
+                d.ui(ui, &app.project);
+                ui.add_space(8.0);
+                let problem = d.problem(&app.project);
+                if let Some(p) = &problem {
+                    ui.label(RichText::new(p).color(crate::style::palette(ui).error));
+                }
+                if buttons(ui, "OK", problem.is_none(), &mut keep) {
+                    let id = app.project.add_block(&d.name, d.number, BlockKind::Db(DataBlock::instance(d.ty.fb_name())));
+                    app.mark_discrete();
+                    app.open_tab(Tab::Block(id));
+                    keep = false;
+                }
+            }
+            Dialog::LibraryConflict { lib, name, conflicts } => {
+                ui.heading("Replace project items?");
+                ui.label(format!(
+                    "The project already has {} with different content from the library:",
+                    if conflicts.len() == 1 { "an item" } else { "items" }
+                ));
+                for c in conflicts.iter() {
+                    ui.label(RichText::new(format!("• {c}")).monospace());
+                }
+                ui.label(RichText::new("Replacing keeps their block numbers. You can undo it with Ctrl+Z.").weak());
+                ui.add_space(8.0);
+                if buttons(ui, "Replace", true, &mut keep) {
+                    let a = crate::library::LibAction::CopyToProject { lib: *lib, name: name.clone(), replace: true };
+                    keep = false;
+                    app.library_action(a);
+                }
+            }
             Dialog::Rename { tab, old, name } => {
                 ui.heading(format!("Rename '{old}'"));
                 ui.add_space(6.0);
@@ -373,7 +480,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 ui.heading("RhubarbPi Studio");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                 ui.label("A ladder and structured text IDE for Raspberry Pi and Raspberry Pi Pico PLCs.");
-                ui.label(RichText::new("Step 1: editors and project model. The simulator, compiler and online monitoring come next.").weak());
+                ui.label(RichText::new("Ladder and ST editors, a simulator, device runtimes, online monitoring, technology objects and global libraries.").weak());
                 ui.add_space(8.0);
                 if ui.button("Close").clicked() {
                     keep = false;

@@ -140,14 +140,14 @@ Hold BOOTSEL while plugging in the Pico and copy the `.uf2` file onto the drive 
 The Pico then shows up as a USB serial port (`/dev/ttyACM0`); your user must be in the `dialout` group.
 
 On the Pico, the program is stored in the last 52 KiB of flash (132 KiB on the Pico 2).
-Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648) and hardware PWM.
+Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM and servo outputs.
 Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The Pico W's wireless chip is not used.
 
 ## What the IDE does
 
 ![PLC tag table with names, types, addresses, comments and the GPIO each input or output is wired to; a Setpoint word at %MW0 is flagged in red, and the inspector warns that it overlaps the Blink bit at %M0.0](docs/screenshots/tags.png)
 
-- **Project tree:** device, program blocks, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
+- **Project tree:** device, program blocks, technology objects, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math) and FC/FB calls.
@@ -156,7 +156,10 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - Call boxes follow changes to the called block's interface.
 - **ST/SCL editor:** syntax highlighting, line numbers, errors marked per line, and snippets.
 - **Device configuration:** a GPIO table for each board (Pi 4/5/Zero 2 W, Pico/Pico W/Pico 2/Pico 2 W).
-  - Pins map to digital in/out, analog in or PWM, with pull-up/down and invert options.
+  - Pins map to digital in/out, analog in, PWM or servo output, with pull-up/down and invert options.
+  - A servo output sends 50 Hz pulses; its word (`%QW`) is the pulse width in µs. On a Pico, two pins on the
+    same PWM slice (GPIO 0/1, 2/3, … 14/15, 16/17, …) must run at the same frequency, so a servo and a 1 kHz PWM
+    output can't share one.
   - Addresses (`%I0.0`, `%Q0.0`, `%IW64`, `%QW64`) are assigned automatically, and tags follow their pin when addresses shift.
 - **PLC tag table:** checks that each tag's type matches its address width, and flags overlapping addresses.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.
@@ -185,6 +188,33 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
 - **Trends:** named charts of up to 4 tags, recorded every PLC cycle (on the device too, by the runtime itself), one lane per tag.
   - Record continuously (scrolling window), or arm a trigger on a tag: rising/falling edge, or a value rising above or falling below a limit.
   - Set the recording length and how much of it comes before the trigger. Hover the chart to read the values at that moment.
+- **Technology objects (TPO):** ready-made objects in their own folder of the project tree, like technology objects
+  in TIA Portal. Each one is a DB holding its configuration; call it from ladder (Box ▾ › Technology objects)
+  or from ST. Its page shows the object as a box with live values on its pins, the configuration (start values,
+  and while online a Write button to change a value in the running PLC), and the servo outputs it can drive.
+  - **Ramp function generator (`TPO_RFG`):** ramps SP_Out towards the setpoint SP, at AccRate moving away from 0
+    and DecRate moving towards it (units per second), limited to MinValue..MaxValue. Run off ramps down to 0;
+    Disable skips the ramp. At_SP is TRUE when the output has reached the setpoint.
+  - **RC servo (`TPO_RCServo`):** moves a hobby servo to Position at limited speed, in degrees (0..Range) or
+    percent. Pulse is the pulse width in µs (MinPulse..MaxPulse, 1000..2000 by default): connect it to a servo
+    output. Move off holds the position; InPos and ActPos report where it is.
+  - Planned: stepper motor, encoders (dial, and motor/machine position) and NeoPixel LED strings.
+
+  ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
+
+  ![Technology object page for an RC servo following a tank level in percent: Move TRUE, Position 63.3 %, the ramped ActPos at 60.5 % and its 1605 µs pulse, the configuration with the unit set to percent, and GPIO16 listed as the servo output it drives; the simulator panel shows the same pulse as a bar](docs/screenshots/tpo-servo.png)
+
+- **Global libraries:** `.pilib` files of blocks (OB, FB, FC, DB) and PLC data types to reuse across projects, like
+  a global library in TIA Portal. Open the Libraries panel from the toolbar.
+  - Right-click a block or data type in the project tree › Add to library. What it needs comes with it: the data
+    types it uses, the FBs and FCs it calls, and the FB of an instance DB. Global DBs and tags stay behind.
+  - Click Add beside a library item to copy it, with what it needs, into the project. Block numbers are kept when
+    they are free. If the project already has an item of that name with different content, you're asked before it
+    is replaced (and Ctrl+Z undoes it).
+  - The open libraries are reopened at the next start.
+
+  <img src="docs/screenshots/library.png" alt="Libraries panel beside the ladder editor: the Machine_parts library open, with the MotorData data type, the Conveyor FB, the Limit_pct FC and the RFG_1 technology object, each with an Add or Update button">
+
 - **Undo/redo**, and saving and loading `.piproj` files (pretty-printed JSON). Saves are atomic, and you're asked before unsaved changes are lost.
 
 ### Ladder shortcuts

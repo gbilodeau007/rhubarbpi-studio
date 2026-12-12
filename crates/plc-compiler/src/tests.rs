@@ -229,8 +229,8 @@ fn fb_multi_instances_and_timers_in_st() {
     };
     let src = "#tmr(IN := #trig, PT := #t, Q => #q);\n#calls := #calls + 1;\n";
     p.add_block("Delay", 1, BlockKind::Fb { code: CodeBlock { interface: iface, body: Body::St(src.into()) } });
-    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into() }));
-    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into() }));
+    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new() }));
+    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new() }));
     let mut s = Sim::new(&p);
     assert_eq!(s.get("\"Dly1\".calls"), 7.0, "initial value of a static");
     s.set("\"A\"", 1.0);
@@ -261,7 +261,7 @@ fn ladder_contacts_coils_edges_and_boxes() {
     ] {
         tag(&mut p, n, t, a);
     }
-    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into() }));
+    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into(), start: Vec::new() }));
     let mut add = FuncBox::new(BoxKind::Add);
     for (pin, op) in [("IN1", "\"Pulses\""), ("IN2", "1"), ("OUT", "\"Pulses\"")] {
         add.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
@@ -488,4 +488,167 @@ fn bit_strings_take_negative_values() {
     assert_eq!(s.get("\"W\""), 65535.0);
     assert_eq!(s.get("\"D\""), 4294967294.0);
     assert!(s.on("\"Same\""));
+}
+
+fn start(name: &str, value: &str) -> StartValue {
+    StartValue { name: name.into(), value: value.into() }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.05
+}
+
+#[test]
+fn rfg_ramps_at_its_rates_and_limits() {
+    let mut p = st_project(&[], "\"RFG_1\"(SP := \"SP\", Run := \"Run\", Disable := \"Dis\", SP_Out => \"Out\", At_SP => \"At\");\n");
+    for (n, t, a) in [("SP", "Real", "%MD0"), ("Run", "Bool", "%M4.0"), ("Dis", "Bool", "%M4.1"), ("At", "Bool", "%M4.2"), ("Out", "Real", "%MD8")] {
+        tag(&mut p, n, t, a);
+    }
+    let rfg = DataBlock::Instance {
+        fb: "TPO_RFG".into(),
+        start: vec![start("AccRate", "10.0"), start("DecRate", "20.0"), start("MaxValue", "50.0"), start("MinValue", "-50.0")],
+    };
+    p.add_block("RFG_1", 1, BlockKind::Db(rfg));
+    p.add_block("RFG_2", 2, BlockKind::Db(DataBlock::instance("TPO_RFG")));
+    let mut s = Sim::new(&p);
+    // Defaults where there is no start value.
+    assert_eq!(s.get("\"RFG_2\".MaxValue"), 100.0);
+    assert_eq!(s.get("\"RFG_2\".AccRate"), 10.0);
+    assert_eq!(s.get("\"RFG_1\".DecRate"), 20.0);
+
+    // The first call only starts the clock.
+    s.run(10);
+    // Away from 0 at AccRate (10/s).
+    s.set("\"SP\"", 30.0);
+    s.set("\"Run\"", 1.0);
+    s.run(1000);
+    assert!(close(s.get("\"Out\""), 10.0), "{}", s.get("\"Out\""));
+    assert!(!s.on("\"At\""));
+    s.run(2100);
+    assert!(close(s.get("\"Out\""), 30.0) && s.on("\"At\""));
+    // The setpoint is limited to MaxValue.
+    s.set("\"SP\"", 100.0);
+    s.run(2100);
+    assert!(close(s.get("\"Out\""), 50.0) && s.on("\"At\""));
+    // Run off: down to 0 at DecRate (20/s).
+    s.set("\"Run\"", 0.0);
+    s.run(1000);
+    assert!(close(s.get("\"Out\""), 30.0), "{}", s.get("\"Out\""));
+    assert!(!s.on("\"At\""));
+    s.run(1600);
+    assert_eq!(s.get("\"Out\""), 0.0);
+    // Negative setpoints ramp away from 0 at AccRate too.
+    s.set("\"SP\"", -20.0);
+    s.set("\"Run\"", 1.0);
+    s.run(1000);
+    assert!(close(s.get("\"Out\""), -10.0), "{}", s.get("\"Out\""));
+    // Disable: no ramp.
+    s.set("\"Dis\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), -20.0);
+    // Through 0: towards it at DecRate, then away at AccRate.
+    s.set("\"Dis\"", 0.0);
+    s.set("\"SP\"", 20.0);
+    s.run(1000);
+    assert!(close(s.get("\"Out\""), 0.0), "{}", s.get("\"Out\""));
+    s.run(1000);
+    assert!(close(s.get("\"Out\""), 10.0), "{}", s.get("\"Out\""));
+    // Configuration can be changed by the program or a watch table.
+    s.set("\"RFG_1\".AccRate", 0.0);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), 20.0, "a rate of 0 jumps");
+}
+
+#[test]
+fn rc_servo_ramps_and_drives_a_servo_output() {
+    use plc_core::ladder::*;
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    for (n, t, a) in [("Move", "Bool", "%M0.0"), ("Done", "Bool", "%M0.1"), ("Pos", "Real", "%MD4"), ("Servo", "Int", "%QW64")] {
+        tag(&mut p, n, t, a);
+    }
+    p.io.push(plc_core::io::IoChannel::new(16, plc_core::io::IoMode::ServoOut));
+    p.reassign_io();
+    p.add_block("Servo_1", 1, BlockKind::Db(DataBlock::instance("TPO_RCServo")));
+    let mut b = FuncBox::new(BoxKind::Tpo(plc_core::tpo::TpoType::RcServo));
+    b.instance = "\"Servo_1\"".into();
+    for (pin, op) in [("Position", "\"Pos\""), ("Pulse", "\"Servo\"")] {
+        b.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
+    }
+    let net = Network {
+        elements: vec![LadElem::contact(ContactKind::No, "\"Move\""), LadElem::Box(b), LadElem::coil(CoilKind::Normal, "\"Done\"")],
+        ..Default::default()
+    };
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![net]);
+    let mut s = Sim::new(&p);
+    s.run(10);
+    assert_eq!(s.get("\"Servo\""), 1000.0, "position 0 = MinPulse");
+    // 90° at the default 90°/s.
+    s.set("\"Pos\"", 90.0);
+    s.set("\"Move\"", 1.0);
+    s.run(500);
+    assert!(close(s.get("\"Servo_1\".ActPos"), 45.0), "{}", s.get("\"Servo_1\".ActPos"));
+    assert!((s.get("\"Servo\"") - 1250.0).abs() <= 1.0);
+    assert!(!s.on("\"Done\""));
+    s.run(600);
+    assert_eq!(s.get("\"Servo\""), 1500.0);
+    assert!(s.on("\"Done\""), "InPos drives the rung");
+    // Move off: hold.
+    s.set("\"Move\"", 0.0);
+    s.set("\"Pos\"", 0.0);
+    s.run(500);
+    assert_eq!(s.get("\"Servo\""), 1500.0);
+    // Beyond the range: limited to 180°.
+    s.set("\"Pos\"", 400.0);
+    s.set("\"Move\"", 1.0);
+    s.run(1100);
+    assert_eq!(s.get("\"Servo\""), 2000.0);
+    // In percent, 0..100 % spans the pulse range.
+    s.set("\"Servo_1\".Unit", 1.0);
+    s.set("\"Pos\"", 25.0);
+    s.set("\"Servo_1\".DecRate", 0.0);
+    s.run(10);
+    assert_eq!(s.get("\"Servo\""), 1250.0);
+    // A servo output turns the pulse width into a 50 Hz duty cycle.
+    assert_eq!(plc_vm::runtime::servo_duty(1500), 2073);
+    assert_eq!(plc_vm::runtime::servo_duty(0), 0);
+}
+
+#[test]
+fn tpo_parameters_match_the_vm_layout() {
+    use plc_core::tpo::TpoType;
+    use plc_vm::stdfb::Param;
+    use plc_vm::StdFb;
+    for t in TpoType::ALL {
+        let s = StdFb::from_name(t.fb_name()).unwrap();
+        let ty_of = |n: &str| crate::ctypes::std_field_type(s.field(n).unwrap_or_else(|| panic!("{n}")).1);
+        for prm in t.params() {
+            let f = s.field(prm.name).unwrap();
+            assert_eq!(f.3, Param::Config, "{}", prm.name);
+            assert_eq!(ty_of(prm.name), crate::ctypes::CType::Elem(prm.data_type.parse::<plc_core::types::DataType>().map(|d| match d {
+                plc_core::types::DataType::Elementary(e) => e,
+                _ => unreachable!(),
+            }).unwrap()));
+        }
+        for pin in t.inputs() {
+            assert_eq!(s.field(pin.name).unwrap().3, Param::In, "{}", pin.name);
+        }
+        for pin in t.outputs() {
+            assert_eq!(s.field(pin.name).unwrap().3, Param::Out, "{}", pin.name);
+        }
+        assert_eq!(s.fields().len(), t.params().len() + t.inputs().len() + t.outputs().len());
+        assert_eq!(s.power_input(), t.power_input());
+        assert_eq!(s.power_output(), t.power_output());
+    }
+}
+
+#[test]
+fn bad_start_values_are_reported() {
+    let mut p = st_project(&[], "");
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("AccRate", "fast")] }));
+    let e = errors(&p);
+    assert!(e.iter().any(|e| e.detail.contains("AccRate")), "{e:?}");
+    let mut p = st_project(&[], "");
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")] }));
+    let d = plc_core::validate::check(&p);
+    assert!(d.iter().any(|d| d.message.contains("'Speed'")), "{d:?}");
 }

@@ -7,6 +7,7 @@ mod trend;
 mod dialogs;
 mod editors;
 mod history;
+mod library;
 mod sim;
 mod style;
 mod tree;

@@ -394,7 +394,34 @@ pub enum DataBlock {
     /// A global DB with its own variables.
     Global { vars: Vec<VarDecl> },
     /// The instance data of a function block: its variables are the FB's interface.
-    Instance { fb: String },
+    /// Start values override the FB's initial values for this instance; technology
+    /// objects keep their configuration in them.
+    Instance {
+        fb: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        start: Vec<StartValue>,
+    },
+}
+
+impl DataBlock {
+    pub fn instance(fb: &str) -> Self {
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new() }
+    }
+
+    /// The technology object this DB is, if it is one.
+    pub fn tpo(&self) -> Option<crate::tpo::TpoType> {
+        match self {
+            DataBlock::Instance { fb, .. } => crate::tpo::TpoType::from_fb(fb),
+            _ => None,
+        }
+    }
+}
+
+/// The start value of one variable of an instance DB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartValue {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -555,6 +582,12 @@ impl Project {
         (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap()
     }
 
+    /// A name not yet used by any block or UDT: `base_1`, `base_2`, ...
+    pub fn free_numbered_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.block_by_name(n).is_some() || self.udt_by_name(n).is_some();
+        (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap()
+    }
+
     /// Pins of a call box for FC/FB `callee`, from its interface: Input and InOut
     /// parameters on the left, Output parameters and an FC's return value on the right.
     pub fn call_pins(&self, callee: &str) -> Vec<crate::ladder::BoxPin> {
@@ -598,7 +631,7 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb }) if fb == old => *fb = new.to_string(),
+                BlockKind::Db(DataBlock::Instance { fb, .. }) if fb == old => *fb = new.to_string(),
                 BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
                 _ => {}
             }
@@ -792,7 +825,7 @@ mod tests {
         p.rename("MotorData", "MotorInfo");
         p.rename("Data", "Values");
         assert!(p.block_by_name("Belt").is_some());
-        assert!(matches!(&p.block_by_name("Conveyor_DB").unwrap().kind, BlockKind::Db(DataBlock::Instance { fb }) if fb == "Belt"));
+        assert!(matches!(&p.block_by_name("Conveyor_DB").unwrap().kind, BlockKind::Db(DataBlock::Instance { fb, .. }) if fb == "Belt"));
         let fb = p.block_by_name("Belt").unwrap().code().unwrap();
         assert_eq!(fb.interface.stat[0].data_type, "\"MotorInfo\"");
         let diags = crate::validate::check(&p);

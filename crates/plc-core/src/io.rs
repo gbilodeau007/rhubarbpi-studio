@@ -187,6 +187,8 @@ pub enum IoMode {
     AnalogIn,
     /// Duty cycle 0..27648 written to a word.
     PwmOut { freq_hz: u32 },
+    /// Hobby servo: 50 Hz pulses whose width in µs is written to a word (0 = no pulses).
+    ServoOut,
 }
 
 impl IoMode {
@@ -196,6 +198,7 @@ impl IoMode {
             IoMode::DigitalOut => "Digital output",
             IoMode::AnalogIn => "Analog input",
             IoMode::PwmOut { .. } => "PWM output",
+            IoMode::ServoOut => "Servo output",
         }
     }
 
@@ -206,7 +209,7 @@ impl IoMode {
             IoMode::DigitalIn { .. } => pin.note != "onboard LED",
             IoMode::DigitalOut => true,
             // Linux can do software PWM on any pin, but the IDE only offers hardware PWM.
-            IoMode::PwmOut { .. } => pin.hw_pwm,
+            IoMode::PwmOut { .. } | IoMode::ServoOut => pin.hw_pwm,
         }
     }
 }
@@ -230,7 +233,7 @@ impl IoChannel {
 
 /// Sorts channels by GPIO and gives each one a process-image address: digital inputs
 /// `%I0.0, %I0.1, ...`, digital outputs `%Q0.0, ...`, analog inputs `%IW64, %IW66, ...`
-/// and PWM outputs `%QW64, %QW66, ...`.
+/// and PWM and servo outputs `%QW64, %QW66, ...`.
 pub fn assign_addresses(channels: &mut [IoChannel]) {
     channels.sort_by_key(|c| c.gpio);
     let (mut di, mut dq, mut ai, mut aq) = (0u32, 0u32, 0u32, 0u32);
@@ -248,7 +251,7 @@ pub fn assign_addresses(channels: &mut [IoChannel]) {
                 ai += 1;
                 Address::word(Area::I, ANALOG_START_BYTE + 2 * (ai - 1))
             }
-            IoMode::PwmOut { .. } => {
+            IoMode::PwmOut { .. } | IoMode::ServoOut => {
                 aq += 1;
                 Address::word(Area::Q, ANALOG_START_BYTE + 2 * (aq - 1))
             }
@@ -290,6 +293,7 @@ mod tests {
         ch.push(IoChannel::new(26, IoMode::AnalogIn));
         ch.push(IoChannel::new(27, IoMode::AnalogIn));
         ch.push(IoChannel::new(16, IoMode::PwmOut { freq_hz: 1000 }));
+        ch.push(IoChannel::new(18, IoMode::ServoOut));
         assign_addresses(&mut ch);
         let addr = |g: u8| ch.iter().find(|c| c.gpio == g).unwrap().address.clone();
         assert_eq!(addr(0), "%I0.0");
@@ -297,6 +301,7 @@ mod tests {
         assert_eq!(addr(8), "%I1.0");
         assert_eq!(addr(15), "%Q0.0");
         assert_eq!(addr(16), "%QW64");
+        assert_eq!(addr(18), "%QW66");
         assert_eq!(addr(26), "%IW64");
         assert_eq!(addr(27), "%IW66");
         assert_eq!(ch[0].gpio, 0);

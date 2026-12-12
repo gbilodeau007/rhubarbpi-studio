@@ -35,6 +35,8 @@ pub enum IoKind {
     AnalogIn,
     /// Duty cycle 0..27648 from a word.
     PwmOut { freq_hz: u32 },
+    /// 50 Hz servo pulses, width in µs from a word (0 = no pulses).
+    ServoOut,
 }
 
 /// One GPIO and the process-image location it is mapped to.
@@ -438,6 +440,7 @@ impl Image {
                     w.u8(3);
                     w.u32(freq_hz);
                 }
+                IoKind::ServoOut => w.u8(4),
             }
         }
 
@@ -535,6 +538,7 @@ impl Image {
                 1 => IoKind::DigitalOut,
                 2 => IoKind::AnalogIn,
                 3 => IoKind::PwmOut { freq_hz: r.u32()? },
+                4 => IoKind::ServoOut,
                 _ => return Err(ImageError::BadValue("I/O mode")),
             };
             io.push(IoPoint { gpio, kind, addr });

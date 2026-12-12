@@ -21,6 +21,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                     .show(ui, |ui| {
                         item(ui, app, "🔌 Device configuration", Tab::Io);
                         program_blocks(ui, app);
+                        technology_objects(ui, app);
                         CollapsingHeader::new("🏷 PLC tags").id_salt("tree_tags").default_open(true).show(ui, |ui| {
                             let n = app.project.tags.len();
                             item(ui, app, &format!("Tag table ({n})"), Tab::Tags);
@@ -41,6 +42,8 @@ fn program_blocks(ui: &mut egui::Ui, app: &mut App) {
             .project
             .blocks
             .iter()
+            // Technology objects have a folder of their own.
+            .filter(|b| !matches!(&b.kind, BlockKind::Db(db) if db.tpo().is_some()))
             .map(|b| {
                 let order = match b.block_type() {
                     BlockType::Ob => 0,
@@ -50,7 +53,7 @@ fn program_blocks(ui: &mut egui::Ui, app: &mut App) {
                 };
                 let lang = match &b.kind {
                     BlockKind::Db(DataBlock::Global { .. }) => "DB".to_string(),
-                    BlockKind::Db(DataBlock::Instance { fb }) => format!("iDB {fb}"),
+                    BlockKind::Db(DataBlock::Instance { fb, .. }) => format!("iDB {fb}"),
                     _ => b.code().map_or(String::new(), |c| c.body.language().label().to_string()),
                 };
                 (order, b.number, b.id, b.title(), lang)
@@ -73,12 +76,13 @@ fn program_blocks(ui: &mut egui::Ui, app: &mut App) {
                 if ui.button("Rename…").clicked() {
                     app.dialog = Some(Dialog::rename(&app.project, tab));
                 }
+                add_to_library_menu(ui, app, id_name(app, tab));
                 if let Some(b) = app.project.block(id)
                     && b.block_type() == BlockType::Fb && ui.button("Create instance DB").clicked() {
                         let fb = b.name.clone();
                         let name = app.project.free_name(&format!("{fb}_DB"));
                         let num = app.project.free_number(BlockType::Db, 1);
-                        let new = app.project.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb }));
+                        let new = app.project.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb, start: Vec::new() }));
                         app.mark_discrete();
                         app.open_tab(Tab::Block(new));
                     }
@@ -108,11 +112,78 @@ fn data_types(ui: &mut egui::Ui, app: &mut App) {
                 if ui.button("Rename…").clicked() {
                     app.dialog = Some(Dialog::rename(&app.project, tab));
                 }
+                add_to_library_menu(ui, app, id_name(app, tab));
                 ui.separator();
                 if ui.button("Delete").clicked() {
                     app.dialog = Some(Dialog::ConfirmDelete(tab));
                 }
             });
+        }
+    });
+}
+
+fn technology_objects(ui: &mut egui::Ui, app: &mut App) {
+    CollapsingHeader::new("⚙ Technology objects").id_salt("tree_tpo").default_open(true).show(ui, |ui| {
+        if ui.selectable_label(false, "➕ Add new object").clicked() {
+            app.dialog = Some(Dialog::new_tpo(&app.project, None));
+        }
+        let mut objs: Vec<_> = app
+            .project
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Db(db) => db.tpo().map(|t| (b.name.to_lowercase(), b.id, b.title(), t)),
+                _ => None,
+            })
+            .collect();
+        objs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, id, title, t) in objs {
+            let tab = Tab::Block(id);
+            let resp = item_with_note(ui, app, &format!("⚙ {title}"), t.short_name(), tab);
+            resp.context_menu(|ui| {
+                if ui.button("Open").clicked() {
+                    app.open_tab(tab);
+                }
+                if ui.button("Rename…").clicked() {
+                    app.dialog = Some(Dialog::rename(&app.project, tab));
+                }
+                add_to_library_menu(ui, app, id_name(app, tab));
+                ui.separator();
+                if ui.button("Delete").clicked() {
+                    app.dialog = Some(Dialog::ConfirmDelete(tab));
+                }
+            });
+        }
+    });
+}
+
+fn id_name(app: &App, tab: Tab) -> String {
+    match tab {
+        Tab::Block(id) => app.project.block(id).map(|b| b.name.clone()),
+        Tab::Udt(id) => app.project.udt(id).map(|u| u.name.clone()),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
+/// "Add to library ▸" with the open libraries.
+fn add_to_library_menu(ui: &mut egui::Ui, app: &mut App, name: String) {
+    ui.menu_button("📚 Add to library", |ui| {
+        if app.libraries.is_empty() {
+            ui.label(RichText::new("No library open.").weak());
+        }
+        let mut pick = None;
+        for (i, l) in app.libraries.iter().enumerate() {
+            if ui.button(&l.lib.name).clicked() {
+                pick = Some(i);
+            }
+        }
+        ui.separator();
+        if ui.button("New library…").clicked() {
+            app.library_action(crate::library::LibAction::New { then_add: Some(name.clone()) });
+        }
+        if let Some(i) = pick {
+            app.library_action(crate::library::LibAction::AddFromProject { lib: i, name });
         }
     });
 }

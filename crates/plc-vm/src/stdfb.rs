@@ -1,18 +1,30 @@
-//! IEC standard function blocks: timers, counters and edge detectors.
+//! IEC standard function blocks (timers, counters, edge detectors) and the technology
+//! objects (TPOs): ramp function generator and RC servo.
 //!
 //! Each has a fixed instance layout. The compiler uses [`fields`] to reach parameters
 //! such as `#tmr.Q`; the VM uses the same offsets.
 
 use crate::ops::{StdFb, Ty};
 
-/// A named field of a standard FB instance: (name, type, byte offset, is_input).
-pub type Field = (&'static str, Ty, u32, bool);
+/// What a field of a standard FB instance is to programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Param {
+    /// Set by the call.
+    In,
+    /// Set by the FB.
+    Out,
+    /// Configuration: not a call parameter, but readable and writable as a member.
+    Config,
+}
+
+/// A named field of a standard FB instance: (name, type, byte offset, kind).
+pub type Field = (&'static str, Ty, u32, Param);
 
 const TIMER: &[Field] = &[
-    ("IN", Ty::Bool, 0, true),
-    ("PT", Ty::I32, 4, true),
-    ("Q", Ty::Bool, 8, false),
-    ("ET", Ty::I32, 12, false),
+    ("IN", Ty::Bool, 0, Param::In),
+    ("PT", Ty::I32, 4, Param::In),
+    ("Q", Ty::Bool, 8, Param::Out),
+    ("ET", Ty::I32, 12, Param::Out),
 ];
 // Internal timer state: start time (i64) at 16, previous IN at 24, running at 25.
 const T_START: u32 = 16;
@@ -20,38 +32,80 @@ const T_PREV: u32 = 24;
 const T_RUN: u32 = 25;
 
 const COUNTER: &[Field] = &[
-    ("CU", Ty::Bool, 0, true),
-    ("CD", Ty::Bool, 1, true),
-    ("R", Ty::Bool, 2, true),
-    ("LD", Ty::Bool, 3, true),
-    ("PV", Ty::I16, 4, true),
-    ("QU", Ty::Bool, 6, false),
-    ("QD", Ty::Bool, 7, false),
-    ("CV", Ty::I16, 8, false),
+    ("CU", Ty::Bool, 0, Param::In),
+    ("CD", Ty::Bool, 1, Param::In),
+    ("R", Ty::Bool, 2, Param::In),
+    ("LD", Ty::Bool, 3, Param::In),
+    ("PV", Ty::I16, 4, Param::In),
+    ("QU", Ty::Bool, 6, Param::Out),
+    ("QD", Ty::Bool, 7, Param::Out),
+    ("CV", Ty::I16, 8, Param::Out),
 ];
 const CTU: &[Field] = &[
-    ("CU", Ty::Bool, 0, true),
-    ("R", Ty::Bool, 2, true),
-    ("PV", Ty::I16, 4, true),
-    ("Q", Ty::Bool, 6, false),
-    ("CV", Ty::I16, 8, false),
+    ("CU", Ty::Bool, 0, Param::In),
+    ("R", Ty::Bool, 2, Param::In),
+    ("PV", Ty::I16, 4, Param::In),
+    ("Q", Ty::Bool, 6, Param::Out),
+    ("CV", Ty::I16, 8, Param::Out),
 ];
 const CTD: &[Field] = &[
-    ("CD", Ty::Bool, 1, true),
-    ("LD", Ty::Bool, 3, true),
-    ("PV", Ty::I16, 4, true),
-    ("Q", Ty::Bool, 7, false),
-    ("CV", Ty::I16, 8, false),
+    ("CD", Ty::Bool, 1, Param::In),
+    ("LD", Ty::Bool, 3, Param::In),
+    ("PV", Ty::I16, 4, Param::In),
+    ("Q", Ty::Bool, 7, Param::Out),
+    ("CV", Ty::I16, 8, Param::Out),
 ];
 const C_PREV_CU: u32 = 10;
 const C_PREV_CD: u32 = 11;
 
-const TRIG: &[Field] = &[("CLK", Ty::Bool, 0, true), ("Q", Ty::Bool, 1, false)];
+const TRIG: &[Field] = &[("CLK", Ty::Bool, 0, Param::In), ("Q", Ty::Bool, 1, Param::Out)];
 const TRIG_MEM: u32 = 2;
 
+const RFG: &[Field] = &[
+    ("SP", Ty::F32, 0, Param::In),
+    ("Run", Ty::Bool, 4, Param::In),
+    ("Disable", Ty::Bool, 5, Param::In),
+    ("SP_Out", Ty::F32, 8, Param::Out),
+    ("At_SP", Ty::Bool, 12, Param::Out),
+    ("AccRate", Ty::F32, 16, Param::Config),
+    ("DecRate", Ty::F32, 20, Param::Config),
+    ("MaxValue", Ty::F32, 24, Param::Config),
+    ("MinValue", Ty::F32, 28, Param::Config),
+];
+// Internal: time of the last call (i64) and whether there was one.
+const RFG_LAST: u32 = 32;
+const RFG_INIT: u32 = 40;
+
+const SERVO: &[Field] = &[
+    ("Move", Ty::Bool, 0, Param::In),
+    ("Position", Ty::F32, 4, Param::In),
+    ("Pulse", Ty::I16, 8, Param::Out),
+    ("InPos", Ty::Bool, 10, Param::Out),
+    ("ActPos", Ty::F32, 12, Param::Out),
+    ("AccRate", Ty::F32, 16, Param::Config),
+    ("DecRate", Ty::F32, 20, Param::Config),
+    ("Range", Ty::F32, 24, Param::Config),
+    ("Unit", Ty::I16, 28, Param::Config),
+    ("MinPulse", Ty::I16, 30, Param::Config),
+    ("MaxPulse", Ty::I16, 32, Param::Config),
+];
+const SERVO_LAST: u32 = 40;
+const SERVO_INIT: u32 = 48;
+
 impl StdFb {
-    pub const ALL: [StdFb; 8] =
-        [StdFb::Ton, StdFb::Tof, StdFb::Tp, StdFb::Ctu, StdFb::Ctd, StdFb::Ctud, StdFb::RTrig, StdFb::FTrig];
+    /// In image encoding order: new kinds go at the end.
+    pub const ALL: [StdFb; 10] = [
+        StdFb::Ton,
+        StdFb::Tof,
+        StdFb::Tp,
+        StdFb::Ctu,
+        StdFb::Ctd,
+        StdFb::Ctud,
+        StdFb::RTrig,
+        StdFb::FTrig,
+        StdFb::Rfg,
+        StdFb::RcServo,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -63,6 +117,8 @@ impl StdFb {
             StdFb::Ctud => "CTUD",
             StdFb::RTrig => "R_TRIG",
             StdFb::FTrig => "F_TRIG",
+            StdFb::Rfg => "TPO_RFG",
+            StdFb::RcServo => "TPO_RCServo",
         }
     }
 
@@ -76,6 +132,8 @@ impl StdFb {
             StdFb::Ton | StdFb::Tof | StdFb::Tp => 32,
             StdFb::Ctu | StdFb::Ctd | StdFb::Ctud => 16,
             StdFb::RTrig | StdFb::FTrig => 8,
+            StdFb::Rfg => 48,
+            StdFb::RcServo => 56,
         }
     }
 
@@ -87,6 +145,8 @@ impl StdFb {
             StdFb::Ctd => CTD,
             StdFb::Ctud => COUNTER,
             StdFb::RTrig | StdFb::FTrig => TRIG,
+            StdFb::Rfg => RFG,
+            StdFb::RcServo => SERVO,
         }
     }
 
@@ -101,6 +161,8 @@ impl StdFb {
             StdFb::Ctu | StdFb::Ctud => "CU",
             StdFb::Ctd => "CD",
             StdFb::RTrig | StdFb::FTrig => "CLK",
+            StdFb::Rfg => "Run",
+            StdFb::RcServo => "Move",
         }
     }
 
@@ -108,6 +170,8 @@ impl StdFb {
     pub fn power_output(self) -> &'static str {
         match self {
             StdFb::Ctud => "QU",
+            StdFb::Rfg => "At_SP",
+            StdFb::RcServo => "InPos",
             _ => "Q",
         }
     }
@@ -123,6 +187,12 @@ pub trait InstanceMem {
     fn set_i16(&mut self, byte: u32, v: i16);
     fn get_i64(&self, byte: u32) -> i64;
     fn set_i64(&mut self, byte: u32, v: i64);
+    fn get_f32(&self, byte: u32) -> f32 {
+        f32::from_bits(self.get_i32(byte) as u32)
+    }
+    fn set_f32(&mut self, byte: u32, v: f32) {
+        self.set_i32(byte, v.to_bits() as i32);
+    }
 }
 
 /// Runs one call of a standard FB on the instance at byte address `at`. `now` is
@@ -138,7 +208,82 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
             m.set_bool(at + 1, q);
             m.set_bool(at + TRIG_MEM, clk);
         }
+        StdFb::Rfg => rfg(m, at, now),
+        StdFb::RcServo => servo(m, at, now),
     }
+}
+
+/// Seconds since the previous call of the instance (0 on the first one).
+fn elapsed_s(m: &mut impl InstanceMem, last_at: u32, init_at: u32, now: i64) -> f32 {
+    let dt = if m.get_bool(init_at) { (now - m.get_i64(last_at)).max(0) } else { 0 };
+    m.set_i64(last_at, now);
+    m.set_bool(init_at, true);
+    dt as f32 / 1000.0
+}
+
+fn limit(v: f32, lo: f32, hi: f32) -> f32 {
+    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    if !v.is_finite() {
+        lo.max(0.0).min(hi)
+    } else if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// One step of a ramp from `cur` towards `target`: at `acc` per second while moving
+/// away from 0, at `dec` while moving towards 0. A rate of 0 or less jumps at once.
+/// A ramp that crosses 0 stops there for this step and continues at `acc`.
+pub fn ramp(cur: f32, target: f32, acc: f32, dec: f32, dt_s: f32) -> f32 {
+    if !cur.is_finite() {
+        return target;
+    }
+    if cur == target {
+        return cur;
+    }
+    let away = (target > cur && cur >= 0.0) || (target < cur && cur <= 0.0);
+    let rate = if away { acc } else { dec };
+    if rate <= 0.0 || !rate.is_finite() {
+        return target;
+    }
+    let step = rate * dt_s;
+    let next = if target > cur { (cur + step).min(target) } else { (cur - step).max(target) };
+    if !away && ((cur > 0.0 && next < 0.0) || (cur < 0.0 && next > 0.0)) { 0.0 } else { next }
+}
+
+fn rfg(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let dt = elapsed_s(m, at + RFG_LAST, at + RFG_INIT, now);
+    let run = m.get_bool(at + 4);
+    let sp = limit(m.get_f32(at), m.get_f32(at + 28), m.get_f32(at + 24));
+    let target = if run { sp } else { 0.0 };
+    let out = if m.get_bool(at + 5) {
+        target
+    } else {
+        ramp(m.get_f32(at + 8), target, m.get_f32(at + 16), m.get_f32(at + 20), dt)
+    };
+    m.set_f32(at + 8, out);
+    m.set_bool(at + 12, run && out == sp);
+}
+
+fn servo(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let first = !m.get_bool(at + SERVO_INIT);
+    let dt = elapsed_s(m, at + SERVO_LAST, at + SERVO_INIT, now);
+    let span = if m.get_i16(at + 28) == 1 { 100.0 } else { m.get_f32(at + 24).max(0.0) };
+    let pos = limit(m.get_f32(at + 4), 0.0, span);
+    // No feedback: on the first call the servo is taken to be at the setpoint already.
+    let mut act = if first { pos } else { limit(m.get_f32(at + 12), 0.0, span) };
+    if m.get_bool(at) {
+        act = ramp(act, pos, m.get_f32(at + 16), m.get_f32(at + 20), dt);
+    }
+    let (lo, hi) = (m.get_i16(at + 30) as f32, m.get_i16(at + 32) as f32);
+    let frac = if span > 0.0 { act / span } else { 0.0 };
+    let pulse = libm::roundf(lo + frac * (hi - lo)).clamp(0.0, i16::MAX as f32);
+    m.set_f32(at + 12, act);
+    m.set_i16(at + 8, pulse as i16);
+    m.set_bool(at + 10, act == pos);
 }
 
 fn timer(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
