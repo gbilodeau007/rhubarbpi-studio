@@ -34,10 +34,7 @@ pub fn const_value(text: &str, ty: &CType) -> Result<ConstVal, String> {
     }
     let bad = || format!("'{text}' is not a valid {} value", e.name());
     let expr = parser::parse_expr(text).map_err(|_| bad())?;
-    let in_range = |v: i128, t: E| {
-        let (lo, hi) = int_range(t);
-        if v < lo || v > hi { Err(format!("{v} is outside the range of {} ({lo}..{hi})", t.name())) } else { Ok(ConstVal::Int(v as i64)) }
-    };
+    let in_range = |v: i128, t: E| fit_int(v, t).map(|v| ConstVal::Int(v as i64));
     match expr.kind {
         ExprKind::Bool(b) if ty.is_bool() => Ok(ConstVal::Bool(b)),
         ExprKind::Int(v @ (0 | 1), None) if ty.is_bool() => Ok(ConstVal::Bool(v == 1)),
@@ -630,10 +627,10 @@ impl<'a, 'p> Gen<'a, 'p> {
         if let ExprKind::Int(v, None) = e.kind
             && let CType::Elem(t) = to
                 && to.is_int() {
-                    let (lo, hi) = int_range(*t);
-                    if v < lo || v > hi {
-                        return self.err(e.span, format!("{v} is outside the range of {} ({lo}..{hi})", t.name()));
-                    }
+                    let v = match fit_int(v, *t) {
+                        Ok(v) => v,
+                        Err(msg) => return self.err(e.span, msg),
+                    };
                     self.emit(Op::PushI(v as i64));
                     return Ok(());
                 }
@@ -658,14 +655,15 @@ impl<'a, 'p> Gen<'a, 'p> {
                 if !ty.is_int() {
                     return self.err(e.span, format!("{} is not an integer type", self.tname(&ty)));
                 }
-                let (lo, hi) = match &ty {
-                    CType::Elem(t) => int_range(*t),
-                    _ => (i64::MIN as i128, u64::MAX as i128),
+                let v = match &ty {
+                    CType::Elem(t) => match fit_int(*v, *t) {
+                        Ok(v) => v,
+                        Err(msg) => return self.err(e.span, msg),
+                    },
+                    _ if (i64::MIN as i128..=u64::MAX as i128).contains(v) => *v,
+                    _ => return self.err(e.span, format!("{v} is out of range")),
                 };
-                if *v < lo || *v > hi {
-                    return self.err(e.span, format!("{v} is out of range"));
-                }
-                self.emit(Op::PushI(*v as i64));
+                self.emit(Op::PushI(v as i64));
                 Ok(ty)
             }
             ExprKind::Real(v, prefix) => {

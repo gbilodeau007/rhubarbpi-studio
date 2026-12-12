@@ -461,3 +461,31 @@ fn runtime_drives_gpio_from_the_program() {
     assert_eq!(hw.pins.get(&15), Some(&false), "outputs off at STOP");
     assert_eq!(hw.pins.get(&25), Some(&false));
 }
+
+#[test]
+fn bit_strings_take_negative_values() {
+    use crate::codegen::{const_value, ConstVal};
+    use plc_core::types::Elementary as E;
+    let word = CType::Elem(E::Word);
+    let dword = CType::Elem(E::DWord);
+    // Watch table values and initial values: stored as two's complement.
+    assert_eq!(const_value("-1", &word), Ok(ConstVal::Int(0xFFFF)));
+    assert_eq!(const_value("-50000", &dword), Ok(ConstVal::Int(0xFFFF_3CB0)));
+    assert_eq!(const_value("-128", &CType::Elem(E::Byte)), Ok(ConstVal::Int(0x80)));
+    assert_eq!(const_value("65535", &word), Ok(ConstVal::Int(0xFFFF)));
+    assert!(const_value("-32769", &word).unwrap_err().contains("-32768..65535"));
+    // Unsigned integers still refuse negatives; signed ones keep their sign.
+    assert!(const_value("-1", &CType::Elem(E::UInt)).is_err());
+    assert_eq!(const_value("-1", &CType::Elem(E::Int)), Ok(ConstVal::Int(-1)));
+
+    // In code: assigning and comparing a negative literal works on the bit pattern.
+    let mut p = st_project(&[], "\"W\" := -1;\n\"D\" := DWORD#-2;\n\"Same\" := \"W\" = -1;\n");
+    tag(&mut p, "W", "Word", "%MW0");
+    tag(&mut p, "D", "DWord", "%MD2");
+    tag(&mut p, "Same", "Bool", "%M6.0");
+    let mut s = Sim::new(&p);
+    s.run(10);
+    assert_eq!(s.get("\"W\""), 65535.0);
+    assert_eq!(s.get("\"D\""), 4294967294.0);
+    assert!(s.on("\"Same\""));
+}

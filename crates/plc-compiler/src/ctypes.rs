@@ -131,6 +131,22 @@ pub fn int_range(e: E) -> (i128, i128) {
     if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) }
 }
 
+/// Checks an integer literal against type `e` and returns the value to store. Bit strings
+/// (BYTE, WORD, DWORD, LWORD) also take negative values, stored as their two's complement:
+/// -1 in a WORD is 16#FFFF.
+pub fn fit_int(v: i128, e: E) -> Result<i128, String> {
+    let (lo, hi) = int_range(e);
+    let bit_string = matches!(e, E::Byte | E::Word | E::DWord | E::LWord);
+    let lo = if bit_string { -(hi + 1) / 2 } else { lo };
+    if v < lo || v > hi {
+        Err(format!("{v} is outside the range of {} ({lo}..{hi})", e.name()))
+    } else if v < 0 && bit_string {
+        Ok(v + hi + 1)
+    } else {
+        Ok(v)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub name: String,
