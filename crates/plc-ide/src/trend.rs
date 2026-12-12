@@ -156,6 +156,31 @@ fn fmt_num(v: f64) -> String {
 }
 
 /// Draws the recording: one lane per tag, a time axis, and the values under the mouse.
+/// Values to label on a lane: the minimum and maximum in view (one value if the line is flat),
+/// none for Bool lanes or when there is no data.
+fn lane_labels(lo: f64, hi: f64, is_bool: bool) -> Vec<f64> {
+    if is_bool || !lo.is_finite() {
+        Vec::new()
+    } else if hi - lo < 1e-9 {
+        vec![lo]
+    } else {
+        vec![lo, hi]
+    }
+}
+
+/// The value range a lane is drawn over: the data range plus 8 % padding, so the curve does not
+/// touch the edges.
+fn lane_scale(lo: f64, hi: f64, is_bool: bool) -> (f64, f64) {
+    if is_bool || !lo.is_finite() {
+        (0.0, 1.0)
+    } else if hi - lo < 1e-9 {
+        (lo - 1.0, hi + 1.0)
+    } else {
+        let pad = (hi - lo) * 0.08;
+        (lo - pad, hi + pad)
+    }
+}
+
 pub fn chart(ui: &mut egui::Ui, run: &TrendRun) {
     let n = run.cfg.tags.len();
     if n == 0 {
@@ -198,18 +223,15 @@ pub fn chart(ui: &mut egui::Ui, run: &TrendRun) {
             lo = lo.min(v);
             hi = hi.max(v);
         }
-        if bools[i] || !lo.is_finite() {
-            (lo, hi) = (0.0, 1.0);
-        } else if hi - lo < 1e-9 {
-            (lo, hi) = (lo - 1.0, hi + 1.0);
-        } else {
-            let pad = (hi - lo) * 0.08;
-            (lo, hi) = (lo - pad, hi + pad);
-        }
+        // The labels show the real minimum and maximum in view; the scale is padded around them.
+        let labels = lane_labels(lo, hi, bools[i]);
+        (lo, hi) = lane_scale(lo, hi, bools[i]);
         let y_of = |v: f64| lane.bottom() - 4.0 - ((v - lo) / (hi - lo)) as f32 * (h - 8.0);
-        if !bools[i] {
-            painter.text(Pos2::new(lane.left() - 4.0, lane.top() + 2.0), egui::Align2::RIGHT_TOP, fmt_num(hi), mono.clone(), vis.weak_text_color());
-            painter.text(Pos2::new(lane.left() - 4.0, lane.bottom() - 2.0), egui::Align2::RIGHT_BOTTOM, fmt_num(lo), mono.clone(), vis.weak_text_color());
+        for v in labels {
+            let y = y_of(v);
+            painter.line_segment([Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)], Stroke::new(1.0, vis.weak_text_color().gamma_multiply(0.25)));
+            let label_y = y.clamp(lane.top() + 7.0, lane.bottom() - 7.0);
+            painter.text(Pos2::new(lane.left() - 4.0, label_y), egui::Align2::RIGHT_CENTER, fmt_num(v), mono.clone(), vis.weak_text_color());
         }
         // Min/max per pixel column keeps long recordings fast and spikes visible.
         let mut pts: Vec<Pos2> = Vec::new();
@@ -309,6 +331,18 @@ pub fn status_label(ui: &mut egui::Ui, run: &TrendRun) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lane_labels_show_real_range() {
+        // Level from 0 to 78.125: labels are the data, the scale is padded around it.
+        assert_eq!(lane_labels(0.0, 78.125, false), vec![0.0, 78.125]);
+        let (lo, hi) = lane_scale(0.0, 78.125, false);
+        assert!(lo < 0.0 && hi > 78.125);
+        // Flat line: a single label at its value.
+        assert_eq!(lane_labels(5.0, 5.0, false), vec![5.0]);
+        // Bool lanes and empty lanes: no labels.
+        assert!(lane_labels(0.0, 1.0, true).is_empty());
+        assert!(lane_labels(f64::INFINITY, f64::NEG_INFINITY, false).is_empty());
+    }
     use super::*;
     use plc_core::types::Elementary as E;
 
