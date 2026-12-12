@@ -16,7 +16,13 @@ Raspberry Pi Pico targets. Written in Rust.
   </tr>
   <tr>
     <td align="center">Watch table: live values, and values to write</td>
-    <td align="center">Trend: four tags recorded every PLC cycle</td>
+    <td align="center">Trend, continuous: four tags recorded every PLC cycle</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/trend-triggered.png" width="60%" alt="Trend in triggered mode: armed on the motor's rising edge, with a quarter of the recording before the trigger, the trigger line in red and the values read out under the mouse"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">Trend, triggered: recorded once when "Motor" starts, with one second before the trigger</td>
   </tr>
 </table>
 
