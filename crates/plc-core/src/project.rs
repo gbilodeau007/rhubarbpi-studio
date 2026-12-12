@@ -408,6 +408,34 @@ pub enum ProjectError {
 }
 
 impl Project {
+    /// Whether two versions of the project compile to the same program: everything the compiler
+    /// reads is equal. Online tools (watch tables, trends), the connection settings, the
+    /// project comment and the id counter don't count.
+    pub fn same_program(&self, other: &Project) -> bool {
+        // Destructured so that a new field must be classified here.
+        let Project {
+            format_version,
+            name,
+            comment: _,
+            device,
+            io,
+            tags,
+            blocks,
+            udts,
+            next_id: _,
+            connection: _,
+            watch_tables: _,
+            trends: _,
+        } = self;
+        *format_version == other.format_version
+            && *name == other.name
+            && *device == other.device
+            && *io == other.io
+            && *tags == other.tags
+            && *blocks == other.blocks
+            && *udts == other.udts
+    }
+
     /// An empty project with a ladder `Main` [OB1].
     pub fn new(name: &str, device: Device) -> Self {
         let mut p = Project {
@@ -716,6 +744,21 @@ mod tests {
         let p = Project::new("Test", Device::Pico);
         assert_eq!(p.blocks.len(), 1);
         assert_eq!(p.blocks[0].title(), "Main [OB1]");
+    }
+
+    #[test]
+    fn online_tools_do_not_change_the_program() {
+        let p = crate::example::example_project();
+        let mut q = p.clone();
+        let w = q.add_watch_table();
+        q.watch_table_mut(w).unwrap().rows[0].modify = "1234".into();
+        q.add_trend();
+        q.connection.host = "192.168.1.20".into();
+        q.comment = "notes".into();
+        assert!(p.same_program(&q));
+        // A tag change is a program change.
+        q.tags[0].address = "%I0.7".into();
+        assert!(!p.same_program(&q));
     }
 
     #[test]

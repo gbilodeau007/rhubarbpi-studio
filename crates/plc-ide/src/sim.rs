@@ -211,7 +211,7 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                 }
         });
     }
-    if sim.downloaded != *project {
+    if !sim.downloaded.same_program(project) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("⚠ The project has changed since the last download.").color(pal.warning));
             if ui.button("⬇ Download").clicked() {

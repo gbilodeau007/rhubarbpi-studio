@@ -397,7 +397,7 @@ impl App {
 
     /// Checksum of the image the project compiles to, recomputed when it changes.
     fn local_image_id(&mut self) -> Option<u32> {
-        if self.device_build.as_ref().is_none_or(|(p, _)| *p != self.project) {
+        if self.device_build.as_ref().is_none_or(|(p, _)| !p.same_program(&self.project)) {
             let build = plc_compiler::compile(&self.project).ok().and_then(|c| {
                 let img = plc_compiler::build_image(&self.project, &c).ok()?;
                 Some((plc_vm::image::checksum(&img.encode()), c))
