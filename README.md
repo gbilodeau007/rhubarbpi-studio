@@ -79,6 +79,8 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ![Trend recorded by a real Pico, every PLC cycle: the onboard LED blinking every 500 ms, and the noise on its unconnected analog input (GPIO26) in raw counts and in percent](docs/screenshots/trend-pico.png)
 
+![Triggered trend on a real Pico: armed to record when the analog input rises above 5250, with half of a 1-second window before the trigger; the spike that fired it lines up with the onboard LED switching on](docs/screenshots/trend-pico-triggered.png)
+
 ![Watch table online with a real Pico: live values of the analog input and its scaled percentage, and four memory values written to the Pico with Modify all ticked (1234, 16#00FF, TRUE and -50000, read back as 16#FFFF3CB0)](docs/screenshots/watch-pico.png)
 
 ![ST editor online with a real Pico: a 500 ms supervision block with live values from the board, such as the level from its analog input, the alarm and state, and a counter counting up](docs/screenshots/st-pico.png)
