@@ -83,6 +83,8 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ![ST editor online with a real Pico: a 500 ms supervision block with live values from the board, such as the level from its analog input, the alarm and state, and a counter counting up](docs/screenshots/st-pico.png)
 
+![Ladder editor online with a real Pico: power flow in green through the conveyor call, the scaling of the analog input (Level = 5117, 18.5 %), and the heartbeat rung driving the onboard LED](docs/screenshots/ladder-pico.png)
+
 ### Raspberry Pi
 
 The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
