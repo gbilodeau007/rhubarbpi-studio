@@ -216,7 +216,6 @@ pub fn chart(ui: &mut egui::Ui, run: &TrendRun) {
         let lane = Rect::from_min_max(Pos2::new(*plot_x.start(), y), Pos2::new(*plot_x.end(), y + h));
         painter.rect_stroke(lane, 0.0, Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
         let color = COLORS[i % COLORS.len()];
-        painter.text(Pos2::new(rect.left() + 8.0, y + 4.0), egui::Align2::LEFT_TOP, &run.cfg.tags[i], font.clone(), color);
         let in_view = run.samples.iter().filter(|(t, _)| *t >= t0 && *t <= t1).filter_map(|(t, v)| v.get(i).map(|v| (*t, *v)));
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for (_, v) in in_view.clone() {
@@ -225,6 +224,15 @@ pub fn chart(ui: &mut egui::Ui, run: &TrendRun) {
         }
         // The labels show the real minimum and maximum in view; the scale is padded around them.
         let labels = lane_labels(lo, hi, bools[i]);
+        // The tag name wraps in the room left of the axis values, so a long name such as
+        // "Conveyor_DB".data.runtime never runs over them.
+        let values_w = labels
+            .iter()
+            .map(|v| painter.layout_no_wrap(fmt_num(*v), mono.clone(), color).size().x)
+            .fold(0.0, f32::max);
+        let name_w = (label_w - 8.0 - 4.0 - values_w - 8.0).max(40.0);
+        let name = painter.layout(run.cfg.tags[i].clone(), font.clone(), color, name_w);
+        painter.galley(Pos2::new(rect.left() + 8.0, y + 4.0), name, color);
         (lo, hi) = lane_scale(lo, hi, bools[i]);
         let y_of = |v: f64| lane.bottom() - 4.0 - ((v - lo) / (hi - lo)) as f32 * (h - 8.0);
         for v in labels {
