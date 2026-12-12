@@ -108,7 +108,10 @@ Without root, the program is stored in `~/.local/share/plc-runtime`. The user ne
 `--no-gpio` runs anywhere, without touching pins; it is handy for trying the IDE against `127.0.0.1`.
 To start the runtime at boot, add a systemd unit with `ExecStart=/usr/local/bin/plc-runtime` and `Restart=always`.
 
-Digital I/O and PWM (software PWM, so any pin works) are supported. The Pi has no analog inputs.
+Digital inputs and outputs work on any free GPIO. PWM outputs are offered on GPIO12, 13, 18 and 19, the pins marked
+PWM0/PWM1 on the Pi. The Pi has no analog inputs.
+
+![Device configuration for a Raspberry Pi 4: GPIO table with header pin numbers and alternate functions (I2C, SPI, UART, PWM), two digital inputs, a PWM output at 1000 Hz on GPIO12 and a digital output; the mode list is open, with Analog input and PWM output greyed out for GPIO4](docs/screenshots/device-config-pi.png)
 
 ### Raspberry Pi Pico / Pico 2
 
