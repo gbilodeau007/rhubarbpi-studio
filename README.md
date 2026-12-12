@@ -60,6 +60,8 @@ When the device runs this project's program, the IDE goes online with it (the st
 **● Online: device …**). The editors show power flow and values, and watch tables and trends work
 on the device just as they do on the simulator. Otherwise, a running simulation is the online source.
 
+![Device panel connected to a Raspberry Pi runtime: program downloaded and in RUN, the same as the project, with the IDE online](docs/screenshots/device.png)
+
 ### Raspberry Pi
 
 The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
