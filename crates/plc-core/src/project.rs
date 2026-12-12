@@ -675,14 +675,18 @@ impl Project {
     /// Re-assigns I/O addresses after the configuration changed, and moves each tag that
     /// pointed at a channel's old address to that channel's new address.
     pub fn reassign_io(&mut self) {
-        let before: Vec<(u8, String)> = self.io.iter().map(|c| (c.gpio, c.address.clone())).collect();
+        let addrs = |c: &crate::io::IoChannel| c.addresses().into_iter().map(|a| a.0).collect::<Vec<_>>();
+        let before: Vec<(u8, Vec<String>)> = self.io.iter().map(|c| (c.gpio, addrs(c))).collect();
         crate::io::assign_addresses(&mut self.io);
         let mut moves: Vec<(String, String)> = Vec::new();
         for c in &self.io {
-            if let Some((_, old)) = before.iter().find(|(g, a)| *g == c.gpio && !a.is_empty())
-                && *old != c.address {
-                    moves.push((old.clone(), c.address.clone()));
+            if let Some((_, old)) = before.iter().find(|(g, _)| *g == c.gpio) {
+                for (o, n) in old.iter().zip(addrs(c)) {
+                    if !o.is_empty() && *o != n {
+                        moves.push((o.clone(), n));
+                    }
                 }
+            }
         }
         // Apply all moves at once, so swapped addresses do not chain.
         for t in &mut self.tags {

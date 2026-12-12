@@ -531,6 +531,21 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
             if let BoxKind::Tpo(t) = kind {
                 // Use an object of this type that no box uses yet, or make a new one.
                 b.instance = format!("\"{}\"", tpo_for_box(p, *t));
+                // Connect the device channel it drives, if there is just one.
+                if let Some((mode, pins)) = t.hardware() {
+                    let kind = std::mem::discriminant(&mode);
+                    let chans: Vec<_> = p.io.iter().filter(|c| std::mem::discriminant(&c.mode) == kind).collect();
+                    if let [ch] = chans[..] {
+                        let addrs = ch.addresses();
+                        for (pin, role) in pins {
+                            let Some(a) = addrs.iter().find(|a| a.1 == *role) else { continue };
+                            let op = p.tag_at(&a.0).map_or(a.0.clone(), |t| format!("\"{}\"", t.name));
+                            if let Some(bp) = b.pins.iter_mut().find(|x| x.name == *pin) {
+                                bp.operand = op;
+                            }
+                        }
+                    }
+                }
             } else if let BoxKind::Call(c) = kind {
                 b.pins = p.call_pins(c);
                 if p.block_by_name(c).map(|x| x.block_type()) == Some(BlockType::Fb) {

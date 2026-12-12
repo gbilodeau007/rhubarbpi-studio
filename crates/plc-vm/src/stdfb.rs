@@ -1,5 +1,5 @@
 //! IEC standard function blocks (timers, counters, edge detectors) and the technology
-//! objects (TPOs): ramp function generator and RC servo.
+//! objects (TPOs): ramp function generator, RC servo, stepper motor and encoders.
 //!
 //! Each has a fixed instance layout. The compiler uses [`fields`] to reach parameters
 //! such as `#tmr.Q`; the VM uses the same offsets.
@@ -92,9 +92,74 @@ const SERVO: &[Field] = &[
 const SERVO_LAST: u32 = 40;
 const SERVO_INIT: u32 = 48;
 
+const STEPPER: &[Field] = &[
+    ("Move", Ty::Bool, 0, Param::In),
+    ("Jog_Fwd", Ty::Bool, 1, Param::In),
+    ("Jog_Bwd", Ty::Bool, 2, Param::In),
+    ("Home", Ty::Bool, 3, Param::In),
+    ("Position", Ty::F32, 4, Param::In),
+    ("ActSteps", Ty::I32, 8, Param::In),
+    ("Target", Ty::I32, 12, Param::Out),
+    ("Speed", Ty::I32, 16, Param::Out),
+    ("ActPos", Ty::F32, 20, Param::Out),
+    ("InPos", Ty::Bool, 24, Param::Out),
+    ("Busy", Ty::Bool, 25, Param::Out),
+    ("StepsPerUnit", Ty::F32, 28, Param::Config),
+    ("MaxSpeed", Ty::F32, 32, Param::Config),
+    ("Acc", Ty::F32, 36, Param::Config),
+    ("Dec", Ty::F32, 40, Param::Config),
+    ("JogSpeed", Ty::F32, 44, Param::Config),
+    ("HomePos", Ty::F32, 48, Param::Config),
+];
+// Internal: speed in steps/s (signed), step count at position 0, previous Home.
+const STEP_V: u32 = 52;
+const STEP_OFFSET: u32 = 56;
+const STEP_PREV_HOME: u32 = 60;
+const STEP_LAST: u32 = 64;
+const STEP_INIT: u32 = 72;
+
+const ENC_DIAL: &[Field] = &[
+    ("Enable", Ty::Bool, 0, Param::In),
+    ("Set", Ty::Bool, 1, Param::In),
+    ("Count", Ty::I32, 4, Param::In),
+    ("SetValue", Ty::F32, 8, Param::In),
+    ("Value", Ty::F32, 12, Param::Out),
+    ("Changed", Ty::Bool, 16, Param::Out),
+    ("CountsPerDetent", Ty::I16, 20, Param::Config),
+    ("AtLimit", Ty::I16, 22, Param::Config),
+    ("Step", Ty::F32, 24, Param::Config),
+    ("MinValue", Ty::F32, 28, Param::Config),
+    ("MaxValue", Ty::F32, 32, Param::Config),
+    ("Initial", Ty::F32, 36, Param::Config),
+];
+// Internal: count at the previous call, counts not yet making a detent, called before.
+const DIAL_LAST: u32 = 40;
+const DIAL_ACC: u32 = 44;
+const DIAL_INIT: u32 = 48;
+
+const ENC_POS: &[Field] = &[
+    ("Enable", Ty::Bool, 0, Param::In),
+    ("Home", Ty::Bool, 1, Param::In),
+    ("Count", Ty::I32, 4, Param::In),
+    ("Position", Ty::F32, 8, Param::Out),
+    ("Velocity", Ty::F32, 12, Param::Out),
+    ("Homed", Ty::Bool, 16, Param::Out),
+    ("CountsPerUnit", Ty::F32, 20, Param::Config),
+    ("HomePos", Ty::F32, 24, Param::Config),
+    ("Direction", Ty::I16, 28, Param::Config),
+    ("VelFilter", Ty::F32, 32, Param::Config),
+];
+// Internal: count at HomePos, count at the previous call, previous Home, homed.
+const POS_OFFSET: u32 = 36;
+const POS_LAST_COUNT: u32 = 40;
+const POS_PREV_HOME: u32 = 44;
+const POS_HOMED: u32 = 45;
+const POS_LAST: u32 = 48;
+const POS_INIT: u32 = 56;
+
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 10] = [
+    pub const ALL: [StdFb; 13] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -105,6 +170,9 @@ impl StdFb {
         StdFb::FTrig,
         StdFb::Rfg,
         StdFb::RcServo,
+        StdFb::Stepper,
+        StdFb::EncDial,
+        StdFb::EncPos,
     ];
 
     pub fn name(self) -> &'static str {
@@ -119,6 +187,9 @@ impl StdFb {
             StdFb::FTrig => "F_TRIG",
             StdFb::Rfg => "TPO_RFG",
             StdFb::RcServo => "TPO_RCServo",
+            StdFb::Stepper => "TPO_Stepper",
+            StdFb::EncDial => "TPO_EncDial",
+            StdFb::EncPos => "TPO_EncPos",
         }
     }
 
@@ -134,6 +205,9 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => 8,
             StdFb::Rfg => 48,
             StdFb::RcServo => 56,
+            StdFb::Stepper => 80,
+            StdFb::EncDial => 56,
+            StdFb::EncPos => 64,
         }
     }
 
@@ -147,6 +221,9 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => TRIG,
             StdFb::Rfg => RFG,
             StdFb::RcServo => SERVO,
+            StdFb::Stepper => STEPPER,
+            StdFb::EncDial => ENC_DIAL,
+            StdFb::EncPos => ENC_POS,
         }
     }
 
@@ -162,7 +239,8 @@ impl StdFb {
             StdFb::Ctd => "CD",
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
-            StdFb::RcServo => "Move",
+            StdFb::RcServo | StdFb::Stepper => "Move",
+            StdFb::EncDial | StdFb::EncPos => "Enable",
         }
     }
 
@@ -171,7 +249,9 @@ impl StdFb {
         match self {
             StdFb::Ctud => "QU",
             StdFb::Rfg => "At_SP",
-            StdFb::RcServo => "InPos",
+            StdFb::RcServo | StdFb::Stepper => "InPos",
+            StdFb::EncDial => "Changed",
+            StdFb::EncPos => "Homed",
             _ => "Q",
         }
     }
@@ -210,6 +290,9 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         }
         StdFb::Rfg => rfg(m, at, now),
         StdFb::RcServo => servo(m, at, now),
+        StdFb::Stepper => stepper(m, at, now),
+        StdFb::EncDial => enc_dial(m, at),
+        StdFb::EncPos => enc_pos(m, at, now),
     }
 }
 
@@ -284,6 +367,139 @@ fn servo(m: &mut impl InstanceMem, at: u32, now: i64) {
     m.set_f32(at + 12, act);
     m.set_i16(at + 8, pulse as i16);
     m.set_bool(at + 10, act == pos);
+}
+
+/// Far enough that the step generator never gets there: for jogging and stopping.
+const FAR: i64 = 1 << 30;
+
+fn stepper(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let first = !m.get_bool(at + STEP_INIT);
+    let dt = elapsed_s(m, at + STEP_LAST, at + STEP_INIT, now);
+    let spu = m.get_f32(at + 28);
+    let spu = if spu.is_finite() && spu != 0.0 { spu } else { 1.0 };
+    let act = m.get_i32(at + 8) as i64;
+    let to_steps = |units: f32| -> i64 { libm::roundf((units * spu).clamp(-1.0e9, 1.0e9)) as i64 };
+    let rate = |v: f32| -> f32 { if v.is_finite() { (v * spu).abs() } else { 0.0 } };
+    // Homing sets the current position to HomePos; it doesn't move the motor.
+    let home = m.get_bool(at + 3);
+    if first || (home && !m.get_bool(at + STEP_PREV_HOME)) {
+        m.set_i32(at + STEP_OFFSET, (act - to_steps(m.get_f32(at + 48))) as i32);
+        m.set_f32(at + STEP_V, 0.0);
+    }
+    m.set_bool(at + STEP_PREV_HOME, home);
+    let offset = m.get_i32(at + STEP_OFFSET) as i64;
+    let vmax = rate(m.get_f32(at + 32));
+    let (acc, dec) = (rate(m.get_f32(at + 36)), rate(m.get_f32(at + 40)));
+    let mut v = m.get_f32(at + STEP_V);
+    if !v.is_finite() {
+        v = 0.0;
+    }
+    let mv = m.get_bool(at);
+    let (fwd, bwd) = (m.get_bool(at + 1), m.get_bool(at + 2));
+    let goal = to_steps(m.get_f32(at + 4)) + offset;
+    // Where to head for, and the speed wanted now (signed, steps/s).
+    let (target, want) = if mv {
+        let rem = (goal - act) as f32;
+        // The fastest speed that still stops at the goal (at once if Dec is 0).
+        let stop = if dec > 0.0 { libm::sqrtf(2.0 * dec * rem.abs()) } else { f32::INFINITY };
+        (goal, rem.signum() * vmax.min(stop) * (rem != 0.0) as i32 as f32)
+    } else if fwd != bwd {
+        let jog = rate(m.get_f32(at + 44)).min(if vmax > 0.0 { vmax } else { f32::INFINITY });
+        let dir = if fwd { 1.0 } else { -1.0 };
+        (act + dir as i64 * FAR, dir * jog)
+    } else {
+        (act + v.signum() as i64 * FAR, 0.0)
+    };
+    v = ramp(v, want, acc, dec, dt);
+    // Still moving the other way: keep going that way while slowing down.
+    let reversing = v != 0.0 && (target - act).signum() != v.signum() as i64;
+    let target = if reversing { act + v.signum() as i64 * FAR } else { target };
+    let mut speed = v.abs();
+    if mv && !reversing && act != goal {
+        // Creep in at the speed that stops within one step, rather than never arriving.
+        let creep = if dec > 0.0 { libm::sqrtf(2.0 * dec) } else { vmax };
+        speed = speed.max(creep.min(vmax));
+    }
+    let speed = libm::roundf(speed).clamp(0.0, 1.0e6) as i32;
+    m.set_f32(at + STEP_V, v);
+    m.set_i32(at + 12, target.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+    m.set_i32(at + 16, speed);
+    m.set_f32(at + 20, (act - offset) as f32 / spu);
+    m.set_bool(at + 24, mv && act == goal);
+    m.set_bool(at + 25, speed > 0 && act != target);
+}
+
+fn enc_dial(m: &mut impl InstanceMem, at: u32) {
+    let count = m.get_i32(at + 4);
+    let (lo, hi) = {
+        let (a, b) = (m.get_f32(at + 28), m.get_f32(at + 32));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    let step = m.get_f32(at + 24);
+    let wrap = m.get_i16(at + 22) == 1;
+    let fit = |v: f32| -> f32 {
+        if wrap && step > 0.0 && v.is_finite() {
+            let span = hi - lo + step;
+            lo + libm::fmodf(libm::fmodf(v - lo, span) + span, span)
+        } else {
+            limit(v, lo, hi)
+        }
+    };
+    let prev = m.get_f32(at + 12);
+    if !m.get_bool(at + DIAL_INIT) {
+        m.set_bool(at + DIAL_INIT, true);
+        m.set_i32(at + DIAL_LAST, count);
+        m.set_i32(at + DIAL_ACC, 0);
+        m.set_f32(at + 12, limit(m.get_f32(at + 36), lo, hi));
+        m.set_bool(at + 16, false);
+        return;
+    }
+    let delta = count.wrapping_sub(m.get_i32(at + DIAL_LAST));
+    m.set_i32(at + DIAL_LAST, count);
+    let mut value = prev;
+    if m.get_bool(at + 1) {
+        value = limit(m.get_f32(at + 8), lo, hi);
+        m.set_i32(at + DIAL_ACC, 0);
+    } else if m.get_bool(at) {
+        let per = (m.get_i16(at + 20) as i32).max(1);
+        let acc = m.get_i32(at + DIAL_ACC).saturating_add(delta);
+        let detents = acc / per;
+        m.set_i32(at + DIAL_ACC, acc - detents * per);
+        if detents != 0 {
+            value = fit(value + detents as f32 * step);
+        }
+    }
+    m.set_f32(at + 12, value);
+    m.set_bool(at + 16, value != prev);
+}
+
+fn enc_pos(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let first = !m.get_bool(at + POS_INIT);
+    let dt = elapsed_s(m, at + POS_LAST, at + POS_INIT, now);
+    let count = m.get_i32(at + 4);
+    let home = m.get_bool(at + 1);
+    if first || (home && !m.get_bool(at + POS_PREV_HOME)) {
+        m.set_i32(at + POS_OFFSET, count);
+        m.set_bool(at + POS_HOMED, !first || home);
+        m.set_i32(at + POS_LAST_COUNT, count);
+    }
+    m.set_bool(at + POS_PREV_HOME, home);
+    let cpu = m.get_f32(at + 20);
+    let cpu = if cpu.is_finite() && cpu != 0.0 { cpu } else { 1.0 };
+    let sign = if m.get_i16(at + 28) == 1 { -1.0 } else { 1.0 };
+    let from_home = count.wrapping_sub(m.get_i32(at + POS_OFFSET));
+    m.set_f32(at + 8, m.get_f32(at + 24) + sign * from_home as f32 / cpu);
+    if dt > 0.0 {
+        let moved = count.wrapping_sub(m.get_i32(at + POS_LAST_COUNT));
+        let raw = sign * moved as f32 / cpu / dt;
+        let tau = m.get_f32(at + 32);
+        let k = if tau > 0.0 && tau.is_finite() { (dt / tau).min(1.0) } else { 1.0 };
+        let v = m.get_f32(at + 12);
+        let v = if v.is_finite() { v } else { 0.0 };
+        m.set_f32(at + 12, v + (raw - v) * k);
+    }
+    m.set_i32(at + POS_LAST_COUNT, count);
+    m.set_bool(at + 16, m.get_bool(at) && m.get_bool(at + POS_HOMED));
 }
 
 fn timer(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {

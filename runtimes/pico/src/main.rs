@@ -18,6 +18,7 @@ use embassy_rp::adc::{self, Adc, Channel as AdcChannel};
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash, ERASE_SIZE};
 use embassy_rp::gpio::{AnyPin, Flex, Level, Pull as GpioPull};
+use embassy_rp::multicore::{spawn_core1, Stack};
 use embassy_rp::peripherals::{FLASH, USB};
 use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_time::{Duration, Instant, Timer};
@@ -140,6 +141,45 @@ impl Storage for FlashStore {
     }
 }
 
+// ---- Fast I/O (core 1) -------------------------------------------------------------
+//
+// Encoders are counted and step pulses made on the second core, in a tight loop, so
+// the PLC scan and USB on core 0 never make them miss a count or a step.
+
+static FAST: plc_vm::hsio::Shared = plc_vm::hsio::Shared::new();
+static mut CORE1_STACK: Stack<4096> = Stack::new();
+
+/// The 64-bit µs timer, read without locks (safe from either core).
+fn micros() -> u64 {
+    #[cfg(not(feature = "rp2350"))]
+    let t = embassy_rp::pac::TIMER;
+    #[cfg(feature = "rp2350")]
+    let t = embassy_rp::pac::TIMER0;
+    loop {
+        let hi = t.timerawh().read();
+        let lo = t.timerawl().read();
+        if t.timerawh().read() == hi {
+            return ((hi as u64) << 32) | lo as u64;
+        }
+    }
+}
+
+fn fast_loop() -> ! {
+    use embassy_rp::pac::SIO;
+    let mut fl = plc_vm::hsio::FastLoop::new();
+    loop {
+        fl.poll(
+            &FAST,
+            micros(),
+            |g| SIO.gpio_in(0).read() & (1 << g) != 0,
+            |g, on| {
+                let out = SIO.gpio_out(0);
+                if on { out.value_set().write_value(1 << g) } else { out.value_clr().write_value(1 << g) }
+            },
+        );
+    }
+}
+
 // ---- Pins -------------------------------------------------------------------------
 
 const PINS: usize = 30;
@@ -195,9 +235,12 @@ impl PicoGpio {
 
 impl Gpio for PicoGpio {
     fn configure(&mut self, io: &[IoPoint]) {
+        // Core 1 lets go of the pins first.
+        FAST.configure(core::iter::empty());
         for g in 0..PINS {
             self.release(g);
         }
+        let mut fast = Vec::new();
         for p in io {
             let g = p.gpio as usize;
             if g >= PINS {
@@ -237,8 +280,39 @@ impl Gpio for PicoGpio {
                 }
                 IoKind::PwmOut { freq_hz } => self.setup_pwm(g, freq_hz),
                 IoKind::ServoOut => self.setup_pwm(g, plc_vm::runtime::SERVO_FREQ_HZ),
+                IoKind::Encoder { b } => {
+                    for n in [p.gpio, b] {
+                        if (n as usize) < PINS {
+                            let mut f = Flex::new(unsafe { AnyPin::steal(n) });
+                            f.set_pull(GpioPull::Up);
+                            f.set_as_input();
+                            self.pins[n as usize] = PinUse::Digital(f);
+                        }
+                    }
+                    fast.push((plc_vm::hsio::KIND_ENCODER, p.gpio, b));
+                }
+                IoKind::Stepper { dir, .. } => {
+                    for n in [p.gpio, dir] {
+                        if (n as usize) < PINS {
+                            let mut f = Flex::new(unsafe { AnyPin::steal(n) });
+                            f.set_level(Level::Low);
+                            f.set_as_output();
+                            self.pins[n as usize] = PinUse::Digital(f);
+                        }
+                    }
+                    fast.push((plc_vm::hsio::KIND_STEPPER, p.gpio, dir));
+                }
             }
         }
+        FAST.configure(fast.into_iter());
+    }
+
+    fn read_count(&mut self, gpio: u8) -> i32 {
+        FAST.count(gpio)
+    }
+
+    fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
+        FAST.set_stepper(gpio, target, speed);
     }
 
     fn read(&mut self, gpio: u8) -> bool {
@@ -284,6 +358,8 @@ async fn main(_spawner: Spawner) {
         unsafe { HEAP_ALLOC.init(&raw mut MEM as usize, HEAP) }
     }
     let p = embassy_rp::init(Default::default());
+    // SAFETY: the stack is only handed to core 1, once.
+    spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, fast_loop);
 
     let hw = PicoGpio { pins: core::array::from_fn(|_| PinUse::Free), adc: Adc::new(p.ADC, Irqs, adc::Config::default()) };
     let store = FlashStore { flash: Flash::new_blocking(p.FLASH) };

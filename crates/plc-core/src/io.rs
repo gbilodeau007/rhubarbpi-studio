@@ -1,10 +1,14 @@
 //! Target devices and their GPIO-to-process-image configuration.
 
-use crate::address::{Address, Area};
+use crate::address::{Address, Area, Width};
 use serde::{Deserialize, Serialize};
 
 /// First byte of analog inputs/outputs in the process image (as on S7-1200 signal boards).
 pub const ANALOG_START_BYTE: u32 = 64;
+/// First byte of encoder and stepper channels, 8 bytes each.
+pub const FAST_START_BYTE: u32 = 128;
+/// Most encoder and stepper channels (matches the runtimes).
+pub const MAX_FAST: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
@@ -189,6 +193,11 @@ pub enum IoMode {
     PwmOut { freq_hz: u32 },
     /// Hobby servo: 50 Hz pulses whose width in µs is written to a word (0 = no pulses).
     ServoOut,
+    /// Quadrature encoder, A on this pin and B on `b`: its count is read into a DInt.
+    Encoder { b: u8 },
+    /// Stepper driver, STEP on this pin and DIR on `dir`: a target position and a
+    /// speed (DInt outputs), and the position reached (DInt input).
+    Stepper { dir: u8 },
 }
 
 impl IoMode {
@@ -199,6 +208,25 @@ impl IoMode {
             IoMode::AnalogIn => "Analog input",
             IoMode::PwmOut { .. } => "PWM output",
             IoMode::ServoOut => "Servo output",
+            IoMode::Encoder { .. } => "Encoder (A/B)",
+            IoMode::Stepper { .. } => "Stepper (STEP/DIR)",
+        }
+    }
+
+    /// The second pin of a two-pin mode, and what it is called.
+    pub fn second_pin(&self) -> Option<(u8, &'static str)> {
+        match *self {
+            IoMode::Encoder { b } => Some((b, "B")),
+            IoMode::Stepper { dir } => Some((dir, "DIR")),
+            _ => None,
+        }
+    }
+
+    pub fn second_pin_mut(&mut self) -> Option<&mut u8> {
+        match self {
+            IoMode::Encoder { b } => Some(b),
+            IoMode::Stepper { dir } => Some(dir),
+            _ => None,
         }
     }
 
@@ -206,8 +234,8 @@ impl IoMode {
     pub fn supported_by(&self, pin: &PinInfo) -> bool {
         match self {
             IoMode::AnalogIn => pin.analog_in,
-            IoMode::DigitalIn { .. } => pin.note != "onboard LED",
-            IoMode::DigitalOut => true,
+            IoMode::DigitalIn { .. } | IoMode::Encoder { .. } => pin.note != "onboard LED",
+            IoMode::DigitalOut | IoMode::Stepper { .. } => true,
             // Linux can do software PWM on any pin, but the IDE only offers hardware PWM.
             IoMode::PwmOut { .. } | IoMode::ServoOut => pin.hw_pwm,
         }
@@ -229,14 +257,35 @@ impl IoChannel {
     pub fn new(gpio: u8, mode: IoMode) -> Self {
         IoChannel { gpio, mode, address: String::new(), comment: String::new() }
     }
+
+    /// Every address the channel uses, with what it holds and its PLC type. Most
+    /// channels have one; a stepper has its target, speed and position.
+    pub fn addresses(&self) -> Vec<(String, &'static str, &'static str)> {
+        let ty = match self.mode {
+            IoMode::DigitalIn { .. } | IoMode::DigitalOut => "Bool",
+            IoMode::AnalogIn | IoMode::PwmOut { .. } | IoMode::ServoOut => "Int",
+            IoMode::Encoder { .. } | IoMode::Stepper { .. } => "DInt",
+        };
+        let mut v = vec![(self.address.clone(), "", ty)];
+        if let IoMode::Stepper { .. } = self.mode
+            && let Ok(a) = self.address.parse::<Address>()
+        {
+            v[0].1 = "target";
+            v.push((Address { area: Area::Q, byte: a.byte + 4, width: Width::DWord }.to_string(), "speed", ty));
+            v.push((Address { area: Area::I, byte: a.byte, width: Width::DWord }.to_string(), "pos", ty));
+        }
+        v
+    }
 }
 
 /// Sorts channels by GPIO and gives each one a process-image address: digital inputs
 /// `%I0.0, %I0.1, ...`, digital outputs `%Q0.0, ...`, analog inputs `%IW64, %IW66, ...`
-/// and PWM and servo outputs `%QW64, %QW66, ...`.
+/// PWM and servo outputs `%QW64, %QW66, ...`, encoders `%ID128, %ID136, ...` and
+/// steppers `%QD128` (target; speed at `%QD132`, position at `%ID128`), sharing the
+/// 8-byte slots from 128 with the encoders.
 pub fn assign_addresses(channels: &mut [IoChannel]) {
     channels.sort_by_key(|c| c.gpio);
-    let (mut di, mut dq, mut ai, mut aq) = (0u32, 0u32, 0u32, 0u32);
+    let (mut di, mut dq, mut ai, mut aq, mut fast) = (0u32, 0u32, 0u32, 0u32, 0u32);
     for c in channels {
         let addr = match c.mode {
             IoMode::DigitalIn { .. } => {
@@ -254,6 +303,11 @@ pub fn assign_addresses(channels: &mut [IoChannel]) {
             IoMode::PwmOut { .. } | IoMode::ServoOut => {
                 aq += 1;
                 Address::word(Area::Q, ANALOG_START_BYTE + 2 * (aq - 1))
+            }
+            IoMode::Encoder { .. } | IoMode::Stepper { .. } => {
+                fast += 1;
+                let area = if matches!(c.mode, IoMode::Encoder { .. }) { Area::I } else { Area::Q };
+                Address { area, byte: FAST_START_BYTE + 8 * (fast - 1), width: Width::DWord }
             }
         };
         c.address = addr.to_string();
@@ -294,6 +348,8 @@ mod tests {
         ch.push(IoChannel::new(27, IoMode::AnalogIn));
         ch.push(IoChannel::new(16, IoMode::PwmOut { freq_hz: 1000 }));
         ch.push(IoChannel::new(18, IoMode::ServoOut));
+        ch.push(IoChannel::new(20, IoMode::Stepper { dir: 21 }));
+        ch.push(IoChannel::new(12, IoMode::Encoder { b: 13 }));
         assign_addresses(&mut ch);
         let addr = |g: u8| ch.iter().find(|c| c.gpio == g).unwrap().address.clone();
         assert_eq!(addr(0), "%I0.0");
@@ -304,6 +360,10 @@ mod tests {
         assert_eq!(addr(18), "%QW66");
         assert_eq!(addr(26), "%IW64");
         assert_eq!(addr(27), "%IW66");
+        assert_eq!(addr(12), "%ID128");
+        assert_eq!(addr(20), "%QD136");
+        let st = ch.iter().find(|c| c.gpio == 20).unwrap().addresses();
+        assert_eq!(st.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["%QD136", "%QD140", "%ID136"]);
         assert_eq!(ch[0].gpio, 0);
     }
 }

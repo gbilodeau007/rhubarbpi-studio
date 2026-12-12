@@ -15,6 +15,8 @@ enum ModeChoice {
     Analog,
     Pwm,
     Servo,
+    Encoder,
+    Stepper,
 }
 
 impl ModeChoice {
@@ -26,9 +28,23 @@ impl ModeChoice {
             Some(IoMode::AnalogIn) => ModeChoice::Analog,
             Some(IoMode::PwmOut { .. }) => ModeChoice::Pwm,
             Some(IoMode::ServoOut) => ModeChoice::Servo,
+            Some(IoMode::Encoder { .. }) => ModeChoice::Encoder,
+            Some(IoMode::Stepper { .. }) => ModeChoice::Stepper,
         }
     }
 
+    const ALL: [ModeChoice; 8] = [
+        ModeChoice::Unused,
+        ModeChoice::In,
+        ModeChoice::Out,
+        ModeChoice::Analog,
+        ModeChoice::Pwm,
+        ModeChoice::Servo,
+        ModeChoice::Encoder,
+        ModeChoice::Stepper,
+    ];
+
+    /// The mode, with the second pin of two-pin modes left at 0 (see [`second_default`]).
     fn mode(self) -> Option<IoMode> {
         match self {
             ModeChoice::Unused => None,
@@ -37,6 +53,8 @@ impl ModeChoice {
             ModeChoice::Analog => Some(IoMode::AnalogIn),
             ModeChoice::Pwm => Some(IoMode::PwmOut { freq_hz: 1000 }),
             ModeChoice::Servo => Some(IoMode::ServoOut),
+            ModeChoice::Encoder => Some(IoMode::Encoder { b: 0 }),
+            ModeChoice::Stepper => Some(IoMode::Stepper { dir: 0 }),
         }
     }
 
@@ -48,8 +66,41 @@ impl ModeChoice {
             ModeChoice::Analog => "Analog input",
             ModeChoice::Pwm => "PWM output",
             ModeChoice::Servo => "Servo output",
+            ModeChoice::Encoder => "Encoder (A/B)",
+            ModeChoice::Stepper => "Stepper (STEP/DIR)",
         }
     }
+}
+
+/// The digital mode the second pin of a two-pin mode works in.
+fn second_mode(m: &IoMode) -> IoMode {
+    match m {
+        IoMode::Encoder { .. } => IoMode::DigitalIn { pull: Pull::Up, inverted: false },
+        _ => IoMode::DigitalOut,
+    }
+}
+
+/// Pins taken by a channel: first pins, and the second pins of two-pin channels.
+fn taken(p: &Project) -> Vec<u8> {
+    p.io.iter().flat_map(|c| std::iter::once(c.gpio).chain(c.mode.second_pin().map(|s| s.0))).collect()
+}
+
+/// Pins that can be the second pin of `mode` on `gpio`: free and able to do it.
+fn second_choices(p: &Project, gpio: u8, mode: &IoMode, current: Option<u8>) -> Vec<u8> {
+    let taken = taken(p);
+    let digital = second_mode(mode);
+    p.device
+        .pins()
+        .iter()
+        .filter(|pin| pin.gpio != gpio && digital.supported_by(pin) && (Some(pin.gpio) == current || !taken.contains(&pin.gpio)))
+        .map(|pin| pin.gpio)
+        .collect()
+}
+
+/// The pin after `gpio` if it's free, else the first free one.
+fn second_default(p: &Project, gpio: u8, mode: &IoMode) -> u8 {
+    let c = second_choices(p, gpio, mode, None);
+    c.iter().copied().find(|g| *g > gpio).or(c.first().copied()).unwrap_or(gpio.wrapping_add(1))
 }
 
 pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
@@ -73,7 +124,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
         ui.label(RichText::new(note).weak());
     });
     ui.label(
-        RichText::new("Addresses are assigned in GPIO order: digital inputs %I0.0…, outputs %Q0.0…, analog inputs %IW64…, PWM outputs %QW64… (0–27648).")
+        RichText::new(
+            "Addresses are assigned in GPIO order: digital inputs %I0.0…, outputs %Q0.0…, analog inputs %IW64…, PWM and servo outputs %QW64…, \
+             encoders %ID128… (count) and steppers %QD128… (target, then speed; position at %ID of the same number).",
+        )
             .weak()
             .small(),
     );
@@ -82,7 +136,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
 
     let pal = palette(ui);
     let mut changed = false;
-    let mut add_tag: Option<(String, &'static str)> = None;
+    let mut add_tags: Vec<(String, &'static str, &'static str)> = Vec::new();
     let pins = p.device.pins();
     egui::ScrollArea::vertical().id_salt("io").auto_shrink([false, false]).show(ui, |ui| {
         egui::Grid::new("io_grid").striped(true).num_columns(8).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -97,16 +151,36 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                 ui.label(pin.header_pin.map_or("—".into(), |h| h.to_string()));
                 ui.label(RichText::new(pin.note).color(pal.muted));
 
+                // The second pin of an encoder or stepper is set on that channel's row.
+                let owner = p.io.iter().find_map(|c| c.mode.second_pin().filter(|s| s.0 == pin.gpio && c.gpio != pin.gpio).map(|s| (c.gpio, s.1)));
+                if let (Some((g, what)), None) = (owner, idx) {
+                    ui.label(RichText::new(format!("{what} of GPIO{g}")).color(pal.muted)).on_hover_text("Change it on that pin's row");
+                    for _ in 0..4 {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                    continue;
+                }
+
                 let mut choice = cur;
-                egui::ComboBox::from_id_salt(("io_mode", pin.gpio)).width(120.0).selected_text(cur.label()).show_ui(ui, |ui| {
-                    for c in [ModeChoice::Unused, ModeChoice::In, ModeChoice::Out, ModeChoice::Analog, ModeChoice::Pwm, ModeChoice::Servo] {
-                        let ok = c.mode().is_none_or(|m| m.supported_by(pin));
+                egui::ComboBox::from_id_salt(("io_mode", pin.gpio)).width(140.0).selected_text(cur.label()).show_ui(ui, |ui| {
+                    for c in ModeChoice::ALL {
+                        let ok = c.mode().is_none_or(|m| {
+                            m.supported_by(pin) && (m.second_pin().is_none() || !second_choices(p, pin.gpio, &m, None).is_empty())
+                        });
                         ui.add_enabled_ui(ok, |ui| ui.selectable_value(&mut choice, c, c.label()));
                     }
                 });
                 if choice != cur {
                     changed = true;
-                    match (idx, choice.mode()) {
+                    let mode = choice.mode().map(|mut m| {
+                        let second = second_default(p, pin.gpio, &m);
+                        if let Some(s) = m.second_pin_mut() {
+                            *s = second;
+                        }
+                        m
+                    });
+                    match (idx, mode) {
                         (Some(i), None) => {
                             p.io.remove(i);
                         }
@@ -117,8 +191,13 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                 }
 
                 let idx = p.io.iter().position(|c| c.gpio == pin.gpio);
-                match idx.map(|i| &mut p.io[i]) {
-                    Some(ch) => {
+                let choices = idx.and_then(|i| {
+                    let m = p.io[i].mode;
+                    m.second_pin().map(|s| second_choices(p, pin.gpio, &m, Some(s.0)))
+                });
+                match idx {
+                    Some(i) => {
+                        let ch = &mut p.io[i];
                         ui.horizontal(|ui| match &mut ch.mode {
                             IoMode::DigitalIn { pull, inverted } => {
                                 egui::ComboBox::from_id_salt(("pull", pin.gpio)).width(70.0).selected_text(format!("Pull: {pull:?}")).show_ui(ui, |ui| {
@@ -136,21 +215,49 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                                     "Write the pulse width in µs (e.g. 1000..2000) to this word, or connect the Pulse output of a TPO_RCServo. 0 = no pulses.",
                                 );
                             }
-                            _ => {}
-                        });
-                        ui.monospace(&ch.address);
-                        let addr = ch.address.clone();
-                        let ty = if matches!(ch.mode, IoMode::AnalogIn | IoMode::PwmOut { .. } | IoMode::ServoOut) { "Int" } else { "Bool" };
-                        match p.tags.iter_mut().find(|t| t.address.eq_ignore_ascii_case(&addr)) {
-                            Some(t) => {
-                                ui.add(TextEdit::singleline(&mut t.name).desired_width(130.0).min_size(egui::vec2(130.0, 0.0)));
-                            }
-                            None => {
-                                if ui.small_button("➕ Tag").on_hover_text("Create a PLC tag for this address").clicked() {
-                                    add_tag = Some((addr, ty));
+                            m @ (IoMode::Encoder { .. } | IoMode::Stepper { .. }) => {
+                                let (role, help) = if matches!(m, IoMode::Encoder { .. }) {
+                                    ("A here, B:", "A is this pin; pick the pin for B. Both get a pull-up. The count goes up when A leads B.")
+                                } else {
+                                    ("STEP here, DIR:", "STEP is this pin; pick the pin for DIR (high = forward).")
+                                };
+                                ui.label(RichText::new(role).weak()).on_hover_text(help);
+                                if let Some(sp) = m.second_pin_mut() {
+                                    let before = *sp;
+                                    egui::ComboBox::from_id_salt(("second", pin.gpio)).width(80.0).selected_text(format!("GPIO{sp}")).show_ui(ui, |ui| {
+                                        for g in choices.clone().unwrap_or_default() {
+                                            ui.selectable_value(sp, g, format!("GPIO{g}"));
+                                        }
+                                    });
+                                    if *sp != before {
+                                        changed = true;
+                                    }
                                 }
                             }
-                        }
+                            _ => {}
+                        });
+                        let addrs = ch.addresses();
+                        ui.vertical(|ui| {
+                            for (a, role, _) in &addrs {
+                                let text = if role.is_empty() { a.clone() } else { format!("{a} {role}") };
+                                ui.add(egui::Label::new(RichText::new(text).monospace()).extend());
+                            }
+                        });
+                        ui.vertical(|ui| {
+                            for (a, role, ty) in &addrs {
+                                match p.tags.iter_mut().find(|t| t.address.eq_ignore_ascii_case(a)) {
+                                    Some(t) => {
+                                        ui.add(TextEdit::singleline(&mut t.name).desired_width(130.0).min_size(egui::vec2(130.0, 0.0)));
+                                    }
+                                    None => {
+                                        if ui.small_button("➕ Tag").on_hover_text(format!("Create a PLC tag for {a}")).clicked() {
+                                            add_tags.push((a.clone(), ty, role));
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        let ch = &mut p.io[i];
                         ui.add(TextEdit::singleline(&mut ch.comment).desired_width(200.0).min_size(egui::vec2(200.0, 0.0)));
                     }
                     None => {
@@ -168,9 +275,9 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
         p.reassign_io();
         ctx.discrete = true;
     }
-    if let Some((address, ty)) = add_tag {
-        let gpio = p.io.iter().find(|c| c.address == address).map_or(0, |c| c.gpio);
-        let base = format!("GPIO{gpio}");
+    for (address, ty, role) in add_tags {
+        let gpio = p.io.iter().find(|c| c.addresses().iter().any(|a| a.0 == address)).map_or(0, |c| c.gpio);
+        let base = if role.is_empty() { format!("GPIO{gpio}") } else { format!("GPIO{gpio}_{role}") };
         let name = std::iter::once(base.clone()).chain((1..).map(|i| format!("{base}_{i}"))).find(|n| p.tag(n).is_none()).unwrap();
         p.tags.push(Tag { name, data_type: ty.into(), address, ..Default::default() });
         ctx.discrete = true;

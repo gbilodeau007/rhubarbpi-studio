@@ -7,7 +7,6 @@ use crate::dialogs::Dialog;
 use crate::style::{palette, Palette};
 use crate::widgets::editor_header;
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Vec2};
-use plc_core::io::IoMode;
 use plc_core::ladder::{BoxKind, LadElem};
 use plc_core::tpo::{TpoParam, TpoType};
 use plc_core::*;
@@ -51,15 +50,17 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         );
         ui.add_space(4.0);
         config_table(ui, &pal, p, id, t, &name, ctx);
-        if t == TpoType::RcServo {
+        let wiring = if t.hardware().is_some() {
             ui.add_space(10.0);
-            servo_outputs(ui, &pal, p, ctx);
-        }
+            hardware(ui, &pal, p, t, &name, ctx)
+        } else {
+            Vec::new()
+        };
         ui.add_space(10.0);
         ui.heading("Use it in the program");
         ui.label(format!("Ladder: Box ▾ › Technology objects › {}, with \"{name}\" as the instance. Power flow drives {}; {} continues the rung.", t.fb_name(), t.power_input(), t.power_output()));
         ui.label("Structured text:");
-        let mut example = t.st_example(&name);
+        let mut example = rewire(&t.st_example(&name), &wiring);
         ui.add(TextEdit::multiline(&mut example).code_editor().desired_rows(2).desired_width(560.0).interactive(true));
         used_in(ui, &pal, p, &name, ctx);
     });
@@ -159,6 +160,61 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
             painter.line_segment([shaft, shaft + Vec2::angled(-0.6) * case.height() * 0.75], Stroke::new(3.0, pal.literal));
             painter.line_segment([Pos2::new(case.left() - 8.0, case.top() + 4.0), Pos2::new(case.left(), case.top() + 4.0)], stroke);
             painter.line_segment([Pos2::new(case.right(), case.top() + 4.0), Pos2::new(case.right() + 8.0, case.top() + 4.0)], stroke);
+        }
+        TpoType::Stepper => {
+            // A speed profile: ramp up, run, ramp down, then the step pulses under it.
+            let x = |f: f32| pic.left() + f * pic.width();
+            let y = |f: f32| pic.top() + (1.0 - f) * pic.height() * 0.55;
+            let prof = [(0.0, 0.0), (0.25, 1.0), (0.7, 1.0), (0.95, 0.0)];
+            painter.add(egui::Shape::line(prof.iter().map(|(a, b)| Pos2::new(x(*a), y(*b))).collect(), stroke));
+            let (lo, hi) = (pic.bottom(), pic.bottom() - pic.height() * 0.25);
+            let mut pts = vec![Pos2::new(x(0.0), lo)];
+            let mut f = 0.0f32;
+            while f < 0.95 {
+                // Pulses closer together where the speed is higher.
+                let v = if f < 0.25 { f / 0.25 } else if f < 0.7 { 1.0 } else { (0.95 - f) / 0.25 };
+                let gap = 0.035 / v.max(0.35);
+                pts.extend([Pos2::new(x(f), lo), Pos2::new(x(f), hi), Pos2::new(x(f + 0.008), hi), Pos2::new(x(f + 0.008), lo)]);
+                f += gap;
+            }
+            pts.push(Pos2::new(x(1.0), lo));
+            painter.add(egui::Shape::line(pts, Stroke::new(1.0, pal.muted)));
+        }
+        TpoType::EncDial => {
+            // A knob with detents and a pointer.
+            let c = pic.center();
+            let r = pic.height() * 0.42;
+            painter.circle_stroke(c, r, stroke);
+            for i in 0..20 {
+                let a = i as f32 / 20.0 * std::f32::consts::TAU;
+                painter.line_segment([c + Vec2::angled(a) * (r + 3.0), c + Vec2::angled(a) * (r + 7.0)], Stroke::new(1.0, pal.muted));
+            }
+            painter.line_segment([c, c + Vec2::angled(-2.2) * (r - 4.0)], Stroke::new(3.0, pal.literal));
+            painter.text(c + Vec2::new(r + 30.0, 0.0), Align2::CENTER_CENTER, "± Step", FontId::proportional(11.0), pal.muted);
+        }
+        TpoType::EncPos => {
+            // A slotted encoder disc and the A/B signals, a quarter period apart.
+            let c = Pos2::new(pic.left() + pic.height() * 0.5, pic.center().y);
+            let r = pic.height() * 0.45;
+            painter.circle_stroke(c, r, stroke);
+            for i in 0..12 {
+                let a = i as f32 / 12.0 * std::f32::consts::TAU;
+                painter.line_segment([c + Vec2::angled(a) * (r * 0.55), c + Vec2::angled(a) * (r * 0.9)], Stroke::new(2.0, pal.literal));
+            }
+            let x0 = c.x + r + 14.0;
+            let w = pic.right() - x0;
+            for (k, label) in ["A", "B"].iter().enumerate() {
+                let base = pic.top() + 8.0 + k as f32 * pic.height() * 0.5;
+                let (lo, hi) = (base + pic.height() * 0.3, base);
+                let shift = k as f32 * 0.25;
+                let mut pts = Vec::new();
+                for i in 0..5 {
+                    let f = |q: f32| x0 + ((i as f32 + q + shift) / 4.5).min(1.0) * w;
+                    pts.extend([Pos2::new(f(0.0), lo), Pos2::new(f(0.0), hi), Pos2::new(f(0.5), hi), Pos2::new(f(0.5), lo)]);
+                }
+                painter.add(egui::Shape::line(pts, Stroke::new(1.0, pal.muted)));
+                painter.text(Pos2::new(x0 - 6.0, (lo + hi) / 2.0), Align2::RIGHT_CENTER, *label, FontId::proportional(10.0), pal.muted);
+            }
         }
     }
 }
@@ -278,30 +334,136 @@ fn option_label(prm: &TpoParam, v: &str) -> Option<String> {
     prm.options.get(i).map(|o| format!("{i} ({o})"))
 }
 
-fn servo_outputs(ui: &mut egui::Ui, pal: &Palette, p: &Project, ctx: &mut EditCtx) {
-    ui.heading("Servo outputs");
-    let outs: Vec<_> = p.io.iter().filter(|c| c.mode == IoMode::ServoOut).collect();
-    if outs.is_empty() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("⚠ No GPIO is set to Servo output yet. Set one in the device configuration, then connect Pulse to it.").color(pal.warning));
+/// The I/O channels the object can work with, and how to connect it to the first
+/// one. Returns (pin, operand) pairs for that channel.
+fn hardware(ui: &mut egui::Ui, pal: &Palette, p: &Project, t: TpoType, name: &str, ctx: &mut EditCtx) -> Vec<(&'static str, String)> {
+    let Some((mode, pins)) = t.hardware() else { return Vec::new() };
+    let kind = std::mem::discriminant(&mode);
+    ui.heading(format!("{} channels", mode.label()));
+    let mut chans: Vec<_> = p.io.iter().filter(|c| std::mem::discriminant(&c.mode) == kind).collect();
+    // The channel the program already connects to this object comes first.
+    let used = operands_of(p, name);
+    let connected = |c: &plc_core::io::IoChannel| {
+        c.addresses().iter().any(|(a, _, _)| {
+            used.contains(&a.to_ascii_lowercase()) || p.tag_at(a).is_some_and(|t| used.contains(&format!("\"{}\"", t.name).to_ascii_lowercase()))
+        })
+    };
+    chans.sort_by_key(|c| !connected(c));
+    let first_connected = chans.first().is_some_and(|c| connected(c));
+    if chans.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ No GPIO is set to {} yet. Set one in the device configuration, then connect {} to it.",
+                    mode.label(),
+                    pins.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")
+                ))
+                .color(pal.warning),
+            );
             if ui.button("🔌 Device configuration").clicked() {
                 ctx.open = Some(Tab::Io);
             }
         });
-        return;
+        return Vec::new();
     }
-    ui.label("Connect Pulse to one of these (50 Hz, the pulse width in µs):");
-    egui::Grid::new("servo_outs").num_columns(3).spacing([10.0, 2.0]).show(ui, |ui| {
-        for c in outs {
-            ui.label(RichText::new(format!("GPIO{}", c.gpio)).monospace());
-            ui.label(RichText::new(&c.address).monospace());
-            match p.tag_at(&c.address) {
-                Some(t) => ui.label(RichText::new(format!("\"{}\"", t.name)).monospace().color(pal.global)),
-                None => ui.label(RichText::new("no tag").weak()),
+    ui.label(match t {
+        TpoType::RcServo => "Connect Pulse to one of these (50 Hz, the pulse width in µs):",
+        TpoType::Stepper => "Connect ActSteps, Target and Speed to one of these: the device makes the steps and stops exactly on Target.",
+        _ => "Connect Count to one of these: the device counts 4 per line, up when A leads B.",
+    });
+    let mut wiring = Vec::new();
+    egui::Grid::new(("hw_chans", t.fb_name())).num_columns(4).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+        for h in ["Channel", "Connect", "Address", "PLC tag"] {
+            ui.label(RichText::new(h).weak());
+        }
+        ui.end_row();
+        for (i, c) in chans.iter().enumerate() {
+            let addrs = c.addresses();
+            let mut gpios = match c.mode.second_pin() {
+                Some((g, what)) => format!("GPIO{} + {what} GPIO{g}", c.gpio),
+                None => format!("GPIO{}", c.gpio),
             };
-            ui.end_row();
+            if i == 0 && first_connected {
+                gpios.push_str("  ✔ connected");
+            }
+            for (n, (pin, role)) in pins.iter().enumerate() {
+                ui.label(RichText::new(if n == 0 { gpios.clone() } else { String::new() }).monospace());
+                let Some((addr, _, _)) = addrs.iter().find(|a| a.1 == *role) else {
+                    ui.end_row();
+                    continue;
+                };
+                let dir = if t.inputs().iter().any(|x| x.name == *pin) { "◀" } else { "▶" };
+                ui.label(RichText::new(format!("{pin} {dir}")).monospace());
+                ui.label(RichText::new(addr).monospace());
+                match p.tag_at(addr) {
+                    Some(tag) => {
+                        ui.label(RichText::new(format!("\"{}\"", tag.name)).monospace().color(pal.global));
+                        if i == 0 {
+                            wiring.push((*pin, format!("\"{}\"", tag.name)));
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("no tag").weak());
+                        if i == 0 {
+                            wiring.push((*pin, addr.clone()));
+                        }
+                    }
+                }
+                ui.end_row();
+            }
         }
     });
+    wiring
+}
+
+/// Operands (lowercase) on the calls of instance `name`: ladder box pins, and quoted
+/// names and addresses in ST blocks that call it.
+fn operands_of(p: &Project, name: &str) -> Vec<String> {
+    let quoted = format!("\"{name}\"").to_ascii_lowercase();
+    let mut out = Vec::new();
+    for b in &p.blocks {
+        let Some(code) = b.code() else { continue };
+        match &code.body {
+            Body::Lad(networks) => {
+                for n in networks {
+                    n.walk(&mut |_, e| {
+                        if let LadElem::Box(fb) = e
+                            && fb.instance.trim().eq_ignore_ascii_case(&quoted)
+                        {
+                            out.extend(fb.pins.iter().map(|p| p.operand.trim().to_ascii_lowercase()));
+                        }
+                    });
+                }
+            }
+            Body::St(src) => {
+                let low = src.to_ascii_lowercase();
+                // Each statement calling the instance, up to its semicolon.
+                let mut rest = low.as_str();
+                while let Some(i) = rest.find(&quoted) {
+                    let stmt = &rest[i..rest[i..].find(';').map_or(rest.len(), |e| i + e)];
+                    out.extend(stmt.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')').map(|w| w.to_string()));
+                    rest = &rest[i + quoted.len()..];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Puts the given operands on the pins of an example call.
+fn rewire(call: &str, wiring: &[(&str, String)]) -> String {
+    let mut out = call.to_string();
+    for (pin, op) in wiring {
+        for arrow in [":=", "=>"] {
+            let key = format!("{pin} {arrow} ");
+            if let Some(i) = out.find(&key) {
+                let start = i + key.len();
+                let end = out[start..].find([',', ')']).map_or(out.len(), |e| start + e);
+                out.replace_range(start..end, op);
+            }
+        }
+    }
+    out
 }
 
 /// The blocks that use this object, with a button to open each.

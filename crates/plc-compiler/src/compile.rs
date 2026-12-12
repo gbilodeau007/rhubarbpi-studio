@@ -515,7 +515,7 @@ fn write_init(cx: &Cx, image: &mut [u8], at: u32, ty: &CType, initial: &str, err
             if let Some(t) = plc_core::tpo::TpoType::from_fb(s.name()) {
                 for prm in t.params() {
                     let (_, fty, off, _) = s.field(prm.name).expect("TPO parameters match the VM layout");
-                    let _ = write_value(image, at + off, &crate::ctypes::std_field_type(fty), prm.default);
+                    let _ = write_value(image, at + off, &crate::ctypes::std_field_type(*s, fty), prm.default);
                 }
             }
         }
@@ -550,7 +550,7 @@ fn write_start_values(cx: &Cx, image: &mut [u8], b: &Block, at: u32, ty: &CType,
     let BlockKind::Db(DataBlock::Instance { start, .. }) = &b.kind else { return };
     for sv in start {
         let field = match ty {
-            CType::Fb(FbKind::Std(s)) => s.field(&sv.name).map(|(_, t, off, _)| (crate::ctypes::std_field_type(t), off)),
+            CType::Fb(FbKind::Std(s)) => s.field(&sv.name).map(|(_, t, off, _)| (crate::ctypes::std_field_type(*s, t), off)),
             CType::Fb(FbKind::User(id)) => cx.layouts[*id].field(&sv.name).filter(|f| !f.is_ptr).map(|f| (f.ty.clone(), f.offset)),
             _ => None,
         };
@@ -632,7 +632,7 @@ impl Compiled {
                 (Access::Member(m), CType::Fb(FbKind::Std(s))) => {
                     let (_, t, off, _) = s.field(m).ok_or_else(|| format!("no parameter '{m}'"))?;
                     addr += bits(off);
-                    ty = crate::ctypes::std_field_type(t);
+                    ty = crate::ctypes::std_field_type(*s, t);
                 }
                 (Access::Index(i), CType::Array { lo, hi, elem }) => {
                     let ExprKind::Int(i, _) = i.kind else { return Err("only constant indexes can be watched".into()) };
@@ -669,6 +669,11 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
             IoMode::AnalogIn => IoKind::AnalogIn,
             IoMode::PwmOut { freq_hz } => IoKind::PwmOut { freq_hz },
             IoMode::ServoOut => IoKind::ServoOut,
+            IoMode::Encoder { b } => IoKind::Encoder { b },
+            IoMode::Stepper { dir } => {
+                let pos = ch.addresses().get(2).map(|a| tag_address(&a.0)).transpose().map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
+                IoKind::Stepper { dir, pos: pos.unwrap_or(addr) }
+            }
         };
         io.push(IoPoint { gpio: ch.gpio, kind, addr });
     }

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,86 @@ impl Storage for Files {
     }
 }
 
+// ---- Fast I/O ----------------------------------------------------------------------
+
+/// Encoder counts and stepper targets, shared with the fast I/O thread.
+static FAST: plc_vm::hsio::Shared = plc_vm::hsio::Shared::new();
+
+/// A thread that counts encoders and makes step pulses, outside the PLC scan. It
+/// spins on one core for as long as the program has encoders or steppers.
+struct FastThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FastThread {
+    /// Starts the thread for the program's encoders and steppers, if it has any.
+    /// Without `gpio`, steppers still count their steps (for testing).
+    fn start(io: &[IoPoint], gpio: Option<&rppal::gpio::Gpio>) -> Option<FastThread> {
+        use plc_vm::hsio::{KIND_ENCODER, KIND_STEPPER};
+        let chans: Vec<(u8, u8, u8)> = io
+            .iter()
+            .filter_map(|p| match p.kind {
+                IoKind::Encoder { b } => Some((KIND_ENCODER, p.gpio, b)),
+                IoKind::Stepper { dir, .. } => Some((KIND_STEPPER, p.gpio, dir)),
+                _ => None,
+            })
+            .collect();
+        FAST.configure(chans.iter().copied());
+        if chans.is_empty() {
+            return None;
+        }
+        let mut inputs = HashMap::new();
+        let mut outputs = HashMap::new();
+        if let Some(g) = gpio {
+            for &(kind, a, b) in &chans {
+                for n in [a, b] {
+                    match g.get(n) {
+                        Ok(pin) if kind == KIND_ENCODER => {
+                            inputs.insert(n, pin.into_input_pullup());
+                        }
+                        Ok(pin) => {
+                            outputs.insert(n, pin.into_output_low());
+                        }
+                        Err(e) => log(&format!("GPIO{n}: {e}")),
+                    }
+                }
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let handle = std::thread::Builder::new()
+            .name("fast-io".into())
+            .spawn(move || {
+                let mut fl = plc_vm::hsio::FastLoop::new();
+                while !flag.load(Ordering::Relaxed) {
+                    fl.poll(
+                        &FAST,
+                        clock(),
+                        |g| inputs.get(&g).is_some_and(|p: &rppal::gpio::InputPin| p.is_high()),
+                        |g, on| {
+                            if let Some(p) = outputs.get_mut(&g) {
+                                if on { p.set_high() } else { p.set_low() }
+                            }
+                        },
+                    );
+                    std::thread::yield_now();
+                }
+            })
+            .ok()?;
+        Some(FastThread { stop, handle: Some(handle) })
+    }
+}
+
+impl Drop for FastThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 // ---- GPIO -------------------------------------------------------------------------
 
 #[derive(Default)]
@@ -95,6 +176,7 @@ struct PiGpio {
     outputs: HashMap<u8, rppal::gpio::OutputPin>,
     /// PWM pins and their frequency; software PWM, so any pin works.
     pwm: HashMap<u8, (rppal::gpio::OutputPin, f64, u16)>,
+    fast: Option<FastThread>,
 }
 
 impl PiGpio {
@@ -115,6 +197,8 @@ impl Gpio for PiGpio {
         self.inputs.clear();
         self.outputs.clear();
         self.pwm.clear();
+        self.fast = None;
+        self.fast = FastThread::start(io, self.gpio.as_ref());
         let Some(g) = &self.gpio else { return };
         for p in io {
             let pin = match g.get(p.gpio) {
@@ -143,6 +227,8 @@ impl Gpio for PiGpio {
                     self.pwm.insert(p.gpio, (pin.into_output_low(), plc_vm::runtime::SERVO_FREQ_HZ as f64, u16::MAX));
                 }
                 IoKind::AnalogIn => log(&format!("GPIO{}: the Raspberry Pi has no analog inputs", p.gpio)),
+                // Owned by the fast I/O thread.
+                IoKind::Encoder { .. } | IoKind::Stepper { .. } => {}
             }
         }
     }
@@ -178,14 +264,34 @@ impl Gpio for PiGpio {
             }
         }
     }
+
+    fn read_count(&mut self, gpio: u8) -> i32 {
+        FAST.count(gpio)
+    }
+
+    fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
+        FAST.set_stepper(gpio, target, speed);
+    }
 }
 
-/// Without hardware: keeps the output values, reads inputs as off.
+/// Without hardware: keeps the output values, reads inputs as off. Steppers count
+/// their steps as if they had moved.
 #[derive(Default)]
-struct NoGpio;
+struct NoGpio {
+    fast: Option<FastThread>,
+}
 
 impl Gpio for NoGpio {
-    fn configure(&mut self, _: &[IoPoint]) {}
+    fn configure(&mut self, io: &[IoPoint]) {
+        self.fast = None;
+        self.fast = FastThread::start(io, None);
+    }
+    fn read_count(&mut self, gpio: u8) -> i32 {
+        FAST.count(gpio)
+    }
+    fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
+        FAST.set_stepper(gpio, target, speed);
+    }
     fn read(&mut self, _: u8) -> bool {
         false
     }
@@ -323,7 +429,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let r = if args.no_gpio { serve(NoGpio, &args) } else { serve(PiGpio::open(), &args) };
+    let r = if args.no_gpio { serve(NoGpio::default(), &args) } else { serve(PiGpio::open(), &args) };
     if let Err(e) = r {
         eprintln!("plc-runtime: {e}");
         std::process::exit(1);

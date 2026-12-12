@@ -7,6 +7,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod hsio;
 pub mod image;
 pub mod layout;
 pub mod ops;

@@ -140,7 +140,9 @@ Hold BOOTSEL while plugging in the Pico and copy the `.uf2` file onto the drive 
 The Pico then shows up as a USB serial port (`/dev/ttyACM0`); your user must be in the `dialout` group.
 
 On the Pico, the program is stored in the last 52 KiB of flash (132 KiB on the Pico 2).
-Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM and servo outputs.
+Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM, servo outputs, quadrature encoders
+and stepper drivers. Encoders and steppers run on the Pico's second core, so the PLC scan never makes them miss a
+count or a step.
 Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The Pico W's wireless chip is not used.
 
 ## What the IDE does
@@ -157,10 +159,17 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
 - **ST/SCL editor:** syntax highlighting, line numbers, errors marked per line, and snippets.
 - **Device configuration:** a GPIO table for each board (Pi 4/5/Zero 2 W, Pico/Pico W/Pico 2/Pico 2 W).
   - Pins map to digital in/out, analog in, PWM or servo output, with pull-up/down and invert options.
+  - Encoders (A/B) and steppers (STEP/DIR) take two pins; the second is picked on the first pin's row.
+    An encoder's count is a DInt at `%ID128…` (4 counts per line, up when A leads B). A stepper has a target
+    position (`%QD128`) and a speed in steps/s (`%QD132`) as outputs, and the steps made so far (`%ID128`) as an
+    input; the device makes the pulses (up to 50 kHz) and stops exactly on the target. Up to 15 encoders and
+    steppers in all.
   - A servo output sends 50 Hz pulses; its word (`%QW`) is the pulse width in µs. On a Pico, two pins on the
     same PWM slice (GPIO 0/1, 2/3, … 14/15, 16/17, …) must run at the same frequency, so a servo and a 1 kHz PWM
     output can't share one.
   - Addresses (`%I0.0`, `%Q0.0`, `%IW64`, `%QW64`) are assigned automatically, and tags follow their pin when addresses shift.
+
+  ![Device configuration for a Pico with a stepper on GPIO10 (DIR on GPIO11) using %QD128 target, %QD132 speed and %ID128 position, each with a tag; a KY-040 knob on GPIO12/13 at %ID136, a belt encoder on GPIO18/19 at %ID144, and the second pins shown as "DIR of GPIO10" and "B of GPIO12"](docs/screenshots/device-config-motion.png)
 - **PLC tag table:** checks that each tag's type matches its address width, and flags overlapping addresses.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.
 - **Compiler (Ctrl+B):** compiles ladder and ST to bytecode for the PLC virtual machine. Type errors are reported with their line or network.
@@ -198,9 +207,23 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - **RC servo (`TPO_RCServo`):** moves a hobby servo to Position at limited speed, in degrees (0..Range) or
     percent. Pulse is the pulse width in µs (MinPulse..MaxPulse, 1000..2000 by default): connect it to a servo
     output. Move off holds the position; InPos and ActPos report where it is.
-  - Planned: stepper motor, encoders (dial, and motor/machine position) and NeoPixel LED strings.
+  - **Stepper motor (`TPO_Stepper`):** positions a stepper on a step/direction driver (A4988, DRV8825, TMC…) in
+    units of your choice (StepsPerUnit), with MaxSpeed, Acc and Dec. Move goes to Position and stops exactly on
+    the step; Jog_Fwd/Jog_Bwd run at JogSpeed; Home makes the current position HomePos. Connect ActSteps, Target
+    and Speed to a Stepper channel: inserting the box in ladder does it for you when there is one.
+  - **Encoder, dial type (`TPO_EncDial`):** a knob such as a KY-040 steps Value by Step per click, between
+    MinValue and MaxValue, stopping or wrapping at the ends; Set loads SetValue.
+  - **Encoder, motor/machine position (`TPO_EncPos`):** turns an encoder count into Position and Velocity in
+    units (CountsPerUnit), with homing and a smoothing filter.
+  - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
+    move towards their target at the commanded speed.
+  - Planned: NeoPixel LED strings.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
+
+  ![Technology object page for a stepper motor, online with the simulator, mid-move: the TPO_Stepper box with Move TRUE, Position 140 mm and ActSteps 11324, braking at 1480 steps/s towards Target 11200; the configuration (80 steps/mm, 50 mm/s, 100 mm/s²) and the Stepper channel on GPIO10 + DIR GPIO11, marked connected. The simulator panel shows the stepper moving back at 1480 steps/s](docs/screenshots/tpo-stepper.png)
+
+  ![Technology object page for a belt encoder, online with the simulator: the encoder spinning at 320 counts/s reads 8.0 mm/s at 40 counts/mm, at 32.75 mm from where it was homed; the page lists both Encoder channels, with GPIO18 + B GPIO19 marked connected](docs/screenshots/tpo-encoder.png)
 
   ![Technology object page for an RC servo following a tank level in percent: Move TRUE, Position 63.3 %, the ramped ActPos at 60.5 % and its 1605 µs pulse, the configuration with the unit set to percent, and GPIO16 listed as the servo output it drives; the simulator panel shows the same pulse as a bar](docs/screenshots/tpo-servo.png)
 

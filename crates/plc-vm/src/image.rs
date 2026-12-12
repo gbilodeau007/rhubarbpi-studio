@@ -37,6 +37,23 @@ pub enum IoKind {
     PwmOut { freq_hz: u32 },
     /// 50 Hz servo pulses, width in µs from a word (0 = no pulses).
     ServoOut,
+    /// Quadrature encoder: A on `gpio`, B on `b`; the count goes to a DInt at `addr`.
+    Encoder { b: u8 },
+    /// Stepper driver: STEP on `gpio`, DIR on `dir`. The target position (DInt) is at
+    /// `addr` and the speed in steps/s (DInt) right after it; the position made so far
+    /// is written to the DInt at `pos`.
+    Stepper { dir: u8, pos: u32 },
+}
+
+impl IoKind {
+    /// The second pin of a two-pin channel.
+    pub fn second_pin(&self) -> Option<u8> {
+        match *self {
+            IoKind::Encoder { b } => Some(b),
+            IoKind::Stepper { dir, .. } => Some(dir),
+            _ => None,
+        }
+    }
 }
 
 /// One GPIO and the process-image location it is mapped to.
@@ -441,6 +458,15 @@ impl Image {
                     w.u32(freq_hz);
                 }
                 IoKind::ServoOut => w.u8(4),
+                IoKind::Encoder { b } => {
+                    w.u8(5);
+                    w.u8(b);
+                }
+                IoKind::Stepper { dir, pos } => {
+                    w.u8(6);
+                    w.u8(dir);
+                    w.u32(pos);
+                }
             }
         }
 
@@ -539,6 +565,8 @@ impl Image {
                 2 => IoKind::AnalogIn,
                 3 => IoKind::PwmOut { freq_hz: r.u32()? },
                 4 => IoKind::ServoOut,
+                5 => IoKind::Encoder { b: r.u8()? },
+                6 => IoKind::Stepper { dir: r.u8()?, pos: r.u32()? },
                 _ => return Err(ImageError::BadValue("I/O mode")),
             };
             io.push(IoPoint { gpio, kind, addr });

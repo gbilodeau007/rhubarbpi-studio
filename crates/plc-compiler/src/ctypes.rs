@@ -25,10 +25,12 @@ pub enum FbKind {
 }
 
 /// The type programs see for a field of a standard FB.
-pub fn std_field_type(ty: Ty) -> CType {
+pub fn std_field_type(fb: plc_vm::StdFb, ty: Ty) -> CType {
+    use plc_vm::StdFb;
     match ty {
         Ty::Bool => CType::BOOL,
-        Ty::I32 => CType::TIME,
+        Ty::I32 if matches!(fb, StdFb::Ton | StdFb::Tof | StdFb::Tp) => CType::TIME,
+        Ty::I32 => CType::DINT,
         Ty::F32 => CType::REAL,
         _ => CType::INT,
     }

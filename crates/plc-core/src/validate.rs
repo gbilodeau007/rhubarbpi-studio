@@ -36,7 +36,7 @@ pub struct Diagnostic {
 }
 
 /// Standard function blocks that may be declared as multi-instances.
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -178,6 +178,31 @@ impl<'a> Checker<'a> {
             if !seen.insert(ch.gpio) {
                 self.err(Location::Io, &detail, "GPIO configured more than once");
             }
+        }
+        // The second pin of encoders and steppers.
+        let mut fast = 0;
+        for ch in &p.io {
+            let Some((g, what)) = ch.mode.second_pin() else { continue };
+            fast += 1;
+            let detail = format!("GPIO{}", ch.gpio);
+            let digital = if matches!(ch.mode, IoMode::Encoder { .. }) {
+                IoMode::DigitalIn { pull: crate::io::Pull::Up, inverted: false }
+            } else {
+                IoMode::DigitalOut
+            };
+            match p.device.pin(g) {
+                _ if g == ch.gpio => self.err(Location::Io, &detail, format!("{what} needs a pin of its own")),
+                None => self.err(Location::Io, &detail, format!("{what} pin GPIO{g} is not available on {}", p.device.label())),
+                Some(pin) if !digital.supported_by(&pin) => self.err(Location::Io, &detail, format!("GPIO{g} can't be the {what} pin")),
+                _ => {
+                    if !seen.insert(g) {
+                        self.err(Location::Io, &detail, format!("{what} pin GPIO{g} is also used by another channel"));
+                    }
+                }
+            }
+        }
+        if fast > crate::io::MAX_FAST {
+            self.err(Location::Io, "", format!("{fast} encoders and steppers; at most {} are supported", crate::io::MAX_FAST));
         }
         // On the Pico, two GPIOs share each PWM slice (GPIO 2n and 2n+1, wrapping at 16),
         // and a slice has one frequency.

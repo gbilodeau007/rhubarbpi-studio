@@ -620,7 +620,7 @@ fn tpo_parameters_match_the_vm_layout() {
     use plc_vm::StdFb;
     for t in TpoType::ALL {
         let s = StdFb::from_name(t.fb_name()).unwrap();
-        let ty_of = |n: &str| crate::ctypes::std_field_type(s.field(n).unwrap_or_else(|| panic!("{n}")).1);
+        let ty_of = |n: &str| crate::ctypes::std_field_type(s, s.field(n).unwrap_or_else(|| panic!("{n}")).1);
         for prm in t.params() {
             let f = s.field(prm.name).unwrap();
             assert_eq!(f.3, Param::Config, "{}", prm.name);
@@ -651,4 +651,236 @@ fn bad_start_values_are_reported() {
     p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")] }));
     let d = plc_core::validate::check(&p);
     assert!(d.iter().any(|d| d.message.contains("'Speed'")), "{d:?}");
+}
+
+/// Board stand-in for fast I/O: encoder counts set by the test, steppers that step
+/// like the runtimes' step generator.
+#[derive(Default)]
+struct FastHw {
+    counts: std::collections::HashMap<u8, i32>,
+    steppers: std::collections::HashMap<u8, plc_vm::hsio::StepGen>,
+}
+
+impl plc_vm::runtime::Gpio for FastHw {
+    fn configure(&mut self, _: &[plc_vm::image::IoPoint]) {}
+    fn read(&mut self, _: u8) -> bool {
+        false
+    }
+    fn read_analog(&mut self, _: u8) -> u16 {
+        0
+    }
+    fn write(&mut self, _: u8, _: bool) {}
+    fn write_pwm(&mut self, _: u8, _: u16) {}
+    fn read_count(&mut self, gpio: u8) -> i32 {
+        match self.steppers.get(&gpio) {
+            Some(g) => g.pos,
+            None => self.counts.get(&gpio).copied().unwrap_or(0),
+        }
+    }
+    fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
+        self.steppers.entry(gpio).or_default().set(target, speed);
+    }
+}
+
+impl Sim {
+    /// Runs like a device: inputs, cycle, outputs every 10 ms, with the step
+    /// generators running in between at 1 µs resolution.
+    fn run_hw(&mut self, ms: i64, io: &[plc_vm::image::IoPoint], hw: &mut FastHw) {
+        let end = self.now + ms;
+        while self.now < end {
+            plc_vm::runtime::read_inputs(&mut self.plc, io, hw);
+            self.plc.cycle(self.now + 10).unwrap_or_else(|f| panic!("PLC fault: {f:?}"));
+            plc_vm::runtime::write_outputs(&self.plc, io, hw);
+            for us in 0..10_000u64 {
+                for g in hw.steppers.values_mut() {
+                    g.poll(self.now as u64 * 1000 + us);
+                }
+            }
+            self.now += 10;
+        }
+    }
+}
+
+#[test]
+fn stepper_positions_exactly_jogs_and_homes() {
+    use plc_core::io::{IoChannel, IoMode};
+    let mut p = st_project(
+        &[],
+        "\"Stepper_1\"(Move := \"Go\", Jog_Fwd := \"Fwd\", Home := \"Home\", Position := \"Pos_SP\", ActSteps := \"St_pos\",\n    Target => \"St_target\", Speed => \"St_speed\", ActPos => \"Act\", InPos => \"InPos\", Busy => \"Busy\");\n",
+    );
+    p.io.push(IoChannel::new(2, IoMode::Stepper { dir: 3 }));
+    p.reassign_io();
+    let addrs = p.io[0].addresses();
+    assert_eq!(addrs[0].0, "%QD128");
+    for (n, a) in [("St_target", &addrs[0].0), ("St_speed", &addrs[1].0), ("St_pos", &addrs[2].0)] {
+        tag(&mut p, n, "DInt", a);
+    }
+    for (n, t, a) in [("Go", "Bool", "%M0.0"), ("Fwd", "Bool", "%M0.1"), ("Home", "Bool", "%M0.2"), ("InPos", "Bool", "%M0.3"), ("Busy", "Bool", "%M0.4"), ("Pos_SP", "Real", "%MD4"), ("Act", "Real", "%MD8")] {
+        tag(&mut p, n, t, a);
+    }
+    let cfg = ["StepsPerUnit=100.0", "MaxSpeed=10.0", "Acc=20.0", "Dec=20.0", "JogSpeed=1.0", "HomePos=2.0"];
+    let start = cfg.iter().map(|kv| kv.split_once('=').map(|(k, v)| start(k, v)).unwrap()).collect();
+    p.add_block("Stepper_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_Stepper".into(), start }));
+    let mut s = Sim::new(&p);
+    let image = crate::build_image(&p, &s.c).unwrap();
+    let mut hw = FastHw::default();
+    s.run_hw(50, &image.io, &mut hw);
+    assert_eq!(s.get("\"Act\""), 2.0, "starts at HomePos");
+
+    // 5 units forward: 500 steps, at most 1000 steps/s.
+    s.set("\"Pos_SP\"", 7.0);
+    s.set("\"Go\"", 1.0);
+    let mut top = 0.0f64;
+    for _ in 0..30 {
+        s.run_hw(100, &image.io, &mut hw);
+        top = top.max(s.get("\"St_speed\""));
+    }
+    assert_eq!(hw.steppers[&2].pos, 500);
+    assert!(top <= 1000.0 && top > 500.0, "top speed {top}");
+    s.run_hw(20, &image.io, &mut hw);
+    assert!(s.on("\"InPos\"") && !s.on("\"Busy\""));
+    assert_eq!(s.get("\"Act\""), 7.0);
+
+    // Back past the start: negative steps.
+    s.set("\"Pos_SP\"", 1.5);
+    s.run_hw(3000, &image.io, &mut hw);
+    assert_eq!(hw.steppers[&2].pos, -50);
+    assert!(s.on("\"InPos\""));
+    assert_eq!(s.get("\"St_pos\""), -50.0);
+
+    // Jog forward for a second at 1 unit/s (100 steps/s), then stop.
+    s.set("\"Go\"", 0.0);
+    s.set("\"Fwd\"", 1.0);
+    s.run_hw(1000, &image.io, &mut hw);
+    s.set("\"Fwd\"", 0.0);
+    s.run_hw(200, &image.io, &mut hw);
+    let jogged = hw.steppers[&2].pos + 50;
+    assert!((90..=105).contains(&jogged), "jogged {jogged} steps");
+    assert!(!s.on("\"Busy\"") && !s.on("\"InPos\""));
+
+    // Home: here becomes HomePos (2.0), without moving.
+    let here = hw.steppers[&2].pos;
+    s.set("\"Home\"", 1.0);
+    s.run_hw(20, &image.io, &mut hw);
+    assert_eq!(s.get("\"Act\""), 2.0);
+    assert_eq!(hw.steppers[&2].pos, here);
+    s.set("\"Home\"", 0.0);
+    s.set("\"Pos_SP\"", 3.0);
+    s.set("\"Go\"", 1.0);
+    s.run_hw(2000, &image.io, &mut hw);
+    assert_eq!(hw.steppers[&2].pos, here + 100);
+
+    // Turning the reverse round mid-move: it slows down before reversing.
+    s.set("\"Pos_SP\"", 13.0);
+    s.run_hw(400, &image.io, &mut hw);
+    let ahead = hw.steppers[&2].pos;
+    s.set("\"Pos_SP\"", 3.0);
+    s.run_hw(100, &image.io, &mut hw);
+    assert!(hw.steppers[&2].pos > ahead, "still going forward while braking");
+    s.run_hw(3000, &image.io, &mut hw);
+    assert_eq!(hw.steppers[&2].pos, here + 100);
+
+    // STOP switches the step output off.
+    plc_vm::runtime::outputs_off(&image.io, &mut hw);
+    s.set("\"Pos_SP\"", 50.0);
+    for us in 0..100_000 {
+        hw.steppers.get_mut(&2).unwrap().poll(10_000_000_000 + us);
+    }
+    assert_eq!(hw.steppers[&2].pos, here + 100);
+}
+
+#[test]
+fn encoder_dial_steps_a_value() {
+    use plc_core::io::{IoChannel, IoMode};
+    let mut p = st_project(&[], "\"Dial_1\"(Enable := \"En\", Set := \"Set\", SetValue := 50.0, Count := \"Knob\", Value => \"Val\", Changed => \"Chg\");\n");
+    p.io.push(IoChannel::new(4, IoMode::Encoder { b: 5 }));
+    p.reassign_io();
+    assert_eq!(p.io[0].address, "%ID128");
+    for (n, t, a) in [("Knob", "DInt", "%ID128"), ("En", "Bool", "%M0.0"), ("Set", "Bool", "%M0.1"), ("Chg", "Bool", "%M0.2"), ("Val", "Real", "%MD4")] {
+        tag(&mut p, n, t, a);
+    }
+    let start = vec![start("Step", "0.5"), start("MinValue", "-1.0"), start("MaxValue", "2.0"), start("Initial", "1.0")];
+    p.add_block("Dial_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncDial".into(), start }));
+    let mut s = Sim::new(&p);
+    let image = crate::build_image(&p, &s.c).unwrap();
+    let mut hw = FastHw::default();
+    hw.counts.insert(4, 1000);
+    s.run_hw(20, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 1.0, "Initial");
+    assert_eq!(s.get("\"Knob\""), 1000.0);
+    // Disabled: turns are ignored.
+    hw.counts.insert(4, 1008);
+    s.run_hw(20, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 1.0);
+    // Two clicks up (8 counts), with 3 counts left over that make no click.
+    s.set("\"En\"", 1.0);
+    hw.counts.insert(4, 1019);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 2.0);
+    assert!(s.on("\"Chg\""));
+    s.run_hw(10, &image.io, &mut hw);
+    assert!(!s.on("\"Chg\""), "for one cycle");
+    // The leftover counts complete the next click; at MaxValue it stops.
+    hw.counts.insert(4, 1020);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 2.0);
+    // Down through the bottom: stops at MinValue.
+    hw.counts.insert(4, 1020 - 40);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), -1.0);
+    // Wrapping: one click down from the bottom goes to the top.
+    s.set("\"Dial_1\".AtLimit", 1.0);
+    hw.counts.insert(4, 1020 - 44);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 2.0);
+    hw.counts.insert(4, 1020 - 40);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), -1.0);
+    // Set, limited to the range.
+    s.set("\"Set\"", 1.0);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), 2.0);
+    // The count wraps around at 32 bits without a jump.
+    s.set("\"Set\"", 0.0);
+    s.set("\"Dial_1\".AtLimit", 0.0);
+    s.set("\"Dial_1\".MinValue", -100.0);
+    hw.counts.insert(4, i32::MAX - 1);
+    s.run_hw(10, &image.io, &mut hw);
+    let v = s.get("\"Val\"");
+    hw.counts.insert(4, (i32::MAX - 1).wrapping_add(4));
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(s.get("\"Val\""), (v + 0.5).min(2.0));
+}
+
+#[test]
+fn encoder_position_and_speed() {
+    let mut p = st_project(&[], "\"EncPos_1\"(Enable := TRUE, Home := \"Home\", Count := \"Cnt\", Position => \"Pos\", Velocity => \"Vel\", Homed => \"Homed\");\n");
+    for (n, t, a) in [("Cnt", "DInt", "%MD0"), ("Home", "Bool", "%M4.0"), ("Homed", "Bool", "%M4.1"), ("Pos", "Real", "%MD8"), ("Vel", "Real", "%MD12")] {
+        tag(&mut p, n, t, a);
+    }
+    let start = vec![start("CountsPerUnit", "100.0"), start("HomePos", "10.0"), start("VelFilter", "0.0")];
+    p.add_block("EncPos_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncPos".into(), start }));
+    let mut s = Sim::new(&p);
+    s.set("\"Cnt\"", -500.0);
+    s.run(10);
+    assert_eq!(s.get("\"Pos\""), 10.0, "starts at HomePos");
+    assert!(!s.on("\"Homed\""));
+    // 2 units/s: 2 counts per 10 ms cycle.
+    for _ in 0..50 {
+        s.set("\"Cnt\"", s.get("\"Cnt\"") + 2.0);
+        s.run(10);
+    }
+    assert!(close(s.get("\"Pos\""), 11.0), "{}", s.get("\"Pos\""));
+    assert!(close(s.get("\"Vel\""), 2.0), "{}", s.get("\"Vel\""));
+    // Home here.
+    s.set("\"Home\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Pos\""), 10.0);
+    assert!(s.on("\"Homed\""));
+    assert_eq!(s.get("\"Vel\""), 0.0);
+    // Reversed counting.
+    s.set("\"EncPos_1\".Direction", 1.0);
+    s.set("\"Cnt\"", s.get("\"Cnt\"") + 100.0);
+    s.run(10);
+    assert_eq!(s.get("\"Pos\""), 9.0);
 }

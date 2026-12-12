@@ -14,6 +14,12 @@ pub enum TpoType {
     Rfg,
     /// Hobby (RC) servo: ramps a position and turns it into a pulse width.
     RcServo,
+    /// Stepper motor on a step/direction driver: positioning, jogging, homing.
+    Stepper,
+    /// Encoder used as a dial: turning it steps a value up or down.
+    EncDial,
+    /// Encoder on a motor or machine: position and speed in engineering units.
+    EncPos,
 }
 
 /// One configuration value of a TPO.
@@ -86,14 +92,103 @@ const SERVO_OUTPUTS: &[TpoPin] = &[
     pin("ActPos", "Real", "The position being commanded now, ramped."),
 ];
 
+const STEPPER_PARAMS: &[TpoParam] = &[
+    param("StepsPerUnit", "Real", "200.0", "steps/unit", "Steps for one unit of travel, e.g. 200 full steps × 16 microsteps per revolution = 3200 steps/rev."),
+    param("MaxSpeed", "Real", "5.0", "units/s", "Top speed when positioning."),
+    param("Acc", "Real", "10.0", "units/s²", "Acceleration. 0 = full speed at once."),
+    param("Dec", "Real", "10.0", "units/s²", "Deceleration. 0 = stop at once."),
+    param("JogSpeed", "Real", "1.0", "units/s", "Speed when jogging (at most MaxSpeed)."),
+    param("HomePos", "Real", "0.0", "units", "The position set by Home."),
+];
+const STEPPER_INPUTS: &[TpoPin] = &[
+    pin("Move", "Bool", "TRUE: go to Position and stay there. FALSE: stop (with Dec), unless jogging."),
+    pin("Jog_Fwd", "Bool", "While Move is off: run forward at JogSpeed."),
+    pin("Jog_Bwd", "Bool", "While Move is off: run backward at JogSpeed."),
+    pin("Home", "Bool", "Rising edge: the current position becomes HomePos (the motor doesn't move)."),
+    pin("Position", "Real", "Target position, in units."),
+    pin("ActSteps", "DInt", "Steps made: connect the position input (%ID) of the Stepper channel."),
+];
+const STEPPER_OUTPUTS: &[TpoPin] = &[
+    pin("Target", "DInt", "Target step: connect the target output (%QD) of the Stepper channel."),
+    pin("Speed", "DInt", "Step rate in steps/s: connect the speed output (%QD) of the Stepper channel."),
+    pin("ActPos", "Real", "The motor's position, in units."),
+    pin("InPos", "Bool", "TRUE when Move is on and the motor is at Position."),
+    pin("Busy", "Bool", "TRUE while the motor is moving."),
+];
+
+const DIAL_PARAMS: &[TpoParam] = &[
+    param("CountsPerDetent", "Int", "4", "counts", "Encoder counts per click of the knob (4 for most, 2 for some)."),
+    TpoParam {
+        name: "AtLimit",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "What happens past MinValue or MaxValue: stop there, or wrap around to the other end.",
+        options: &["stop", "wrap"],
+    },
+    param("Step", "Real", "1.0", "units", "How much one click changes Value."),
+    param("MinValue", "Real", "0.0", "units", "Lowest value."),
+    param("MaxValue", "Real", "100.0", "units", "Highest value."),
+    param("Initial", "Real", "0.0", "units", "Value after a cold start."),
+];
+const DIAL_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: turning the knob changes Value. FALSE: turns are ignored."),
+    pin("Set", "Bool", "TRUE: Value is set to SetValue."),
+    pin("Count", "DInt", "Encoder count: connect the Encoder channel (%ID)."),
+    pin("SetValue", "Real", "Value to set with Set."),
+];
+const DIAL_OUTPUTS: &[TpoPin] = &[
+    pin("Value", "Real", "The dialled value, MinValue..MaxValue."),
+    pin("Changed", "Bool", "TRUE for one cycle when Value has changed."),
+];
+
+const ENCPOS_PARAMS: &[TpoParam] = &[
+    param("CountsPerUnit", "Real", "4.0", "counts/unit", "Encoder counts per unit: 4 per line, e.g. a 600-line encoder gives 2400 counts/rev."),
+    param("HomePos", "Real", "0.0", "units", "The position set by Home (and at start-up)."),
+    TpoParam {
+        name: "Direction",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "Count direction: normal (up when A leads B) or reversed.",
+        options: &["normal", "reversed"],
+    },
+    param("VelFilter", "Real", "0.1", "s", "Time constant smoothing Velocity. 0 = no smoothing."),
+];
+const ENCPOS_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: Homed is reported. Position and Velocity are always updated."),
+    pin("Home", "Bool", "Rising edge: the current position becomes HomePos."),
+    pin("Count", "DInt", "Encoder count: connect the Encoder channel (%ID)."),
+];
+const ENCPOS_OUTPUTS: &[TpoPin] = &[
+    pin("Position", "Real", "Position in units."),
+    pin("Velocity", "Real", "Speed in units/s."),
+    pin("Homed", "Bool", "TRUE when enabled and homed since start-up."),
+];
+
 impl TpoType {
-    pub const ALL: [TpoType; 2] = [TpoType::Rfg, TpoType::RcServo];
+    pub const ALL: [TpoType; 5] = [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos];
+
+    /// The I/O channel it works with, and which pin connects to which of the
+    /// channel's addresses (by the role [`crate::io::IoChannel::addresses`] gives).
+    pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
+        use crate::io::IoMode;
+        match self {
+            TpoType::Rfg => None,
+            TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
+            TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
+            TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
+        }
+    }
 
     /// The built-in FB that implements it, used as the instance DB's type.
     pub fn fb_name(self) -> &'static str {
         match self {
             TpoType::Rfg => "TPO_RFG",
             TpoType::RcServo => "TPO_RCServo",
+            TpoType::Stepper => "TPO_Stepper",
+            TpoType::EncDial => "TPO_EncDial",
+            TpoType::EncPos => "TPO_EncPos",
         }
     }
 
@@ -105,6 +200,9 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Ramp function generator (RFG)",
             TpoType::RcServo => "RC servo",
+            TpoType::Stepper => "Stepper motor",
+            TpoType::EncDial => "Encoder, dial type",
+            TpoType::EncPos => "Encoder, motor/machine position",
         }
     }
 
@@ -113,6 +211,9 @@ impl TpoType {
         match self {
             TpoType::Rfg => "RFG",
             TpoType::RcServo => "RCServo",
+            TpoType::Stepper => "Stepper",
+            TpoType::EncDial => "Dial",
+            TpoType::EncPos => "EncPos",
         }
     }
 
@@ -126,6 +227,19 @@ impl TpoType {
                 "Moves a hobby servo to Position at a limited speed and outputs the pulse width for a Servo output \
                  (50 Hz, MinPulse..MaxPulse µs). When Move is off, the servo holds its position."
             }
+            TpoType::Stepper => {
+                "Drives a stepper motor through a step/direction driver (A4988, DRV8825, TMC…) on a Stepper channel. \
+                 Move goes to Position with ramps (Acc, Dec) and stops exactly on the step; Jog runs at JogSpeed; \
+                 Home sets the position. The pulses are made outside the PLC scan, up to 50 kHz."
+            }
+            TpoType::EncDial => {
+                "Turns a rotary encoder knob (such as a KY-040) into a value: each click steps Value by Step, \
+                 between MinValue and MaxValue, stopping or wrapping at the ends."
+            }
+            TpoType::EncPos => {
+                "Turns the count of an encoder on a motor or machine into a position and speed in units \
+                 (mm, degrees, revolutions…). Home sets the position. Counting runs outside the PLC scan."
+            }
         }
     }
 
@@ -133,6 +247,9 @@ impl TpoType {
         match self {
             TpoType::Rfg => RFG_PARAMS,
             TpoType::RcServo => SERVO_PARAMS,
+            TpoType::Stepper => STEPPER_PARAMS,
+            TpoType::EncDial => DIAL_PARAMS,
+            TpoType::EncPos => ENCPOS_PARAMS,
         }
     }
 
@@ -144,6 +261,9 @@ impl TpoType {
         match self {
             TpoType::Rfg => RFG_INPUTS,
             TpoType::RcServo => SERVO_INPUTS,
+            TpoType::Stepper => STEPPER_INPUTS,
+            TpoType::EncDial => DIAL_INPUTS,
+            TpoType::EncPos => ENCPOS_INPUTS,
         }
     }
 
@@ -151,6 +271,9 @@ impl TpoType {
         match self {
             TpoType::Rfg => RFG_OUTPUTS,
             TpoType::RcServo => SERVO_OUTPUTS,
+            TpoType::Stepper => STEPPER_OUTPUTS,
+            TpoType::EncDial => DIAL_OUTPUTS,
+            TpoType::EncPos => ENCPOS_OUTPUTS,
         }
     }
 
@@ -158,7 +281,8 @@ impl TpoType {
     pub fn power_input(self) -> &'static str {
         match self {
             TpoType::Rfg => "Run",
-            TpoType::RcServo => "Move",
+            TpoType::RcServo | TpoType::Stepper => "Move",
+            TpoType::EncDial | TpoType::EncPos => "Enable",
         }
     }
 
@@ -166,7 +290,9 @@ impl TpoType {
     pub fn power_output(self) -> &'static str {
         match self {
             TpoType::Rfg => "At_SP",
-            TpoType::RcServo => "InPos",
+            TpoType::RcServo | TpoType::Stepper => "InPos",
+            TpoType::EncDial => "Changed",
+            TpoType::EncPos => "Homed",
         }
     }
 
@@ -179,12 +305,17 @@ impl TpoType {
             TpoType::RcServo => {
                 format!("\"{instance}\"(Move := TRUE, Position := \"Angle_SP\",\n    Pulse => \"Servo_1\", InPos => \"Servo_InPos\");")
             }
+            TpoType::Stepper => format!(
+                "\"{instance}\"(Move := \"Go\", Position := \"Pos_SP\", ActSteps := \"Stepper_pos\",\n    Target => \"Stepper_target\", Speed => \"Stepper_speed\", InPos => \"In_Position\");"
+            ),
+            TpoType::EncDial => format!("\"{instance}\"(Enable := TRUE, Count := \"Knob\",\n    Value => \"Setpoint\");"),
+            TpoType::EncPos => format!("\"{instance}\"(Enable := TRUE, Home := \"Home_Switch\", Count := \"Encoder\",\n    Position => \"Act_Pos\", Velocity => \"Act_Speed\");"),
         }
     }
 }
 
 /// TPOs planned in the spec but not built yet, shown greyed out in the IDE.
-pub const PLANNED: &[&str] = &["Stepper motor", "Encoder, dial type", "Encoder, motor/machine position", "NeoPixel LED string"];
+pub const PLANNED: &[&str] = &["NeoPixel LED string"];
 
 #[cfg(test)]
 mod tests {

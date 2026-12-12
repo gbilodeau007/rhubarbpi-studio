@@ -340,7 +340,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 .iter()
                 .map(|&(n, ty, off, kind)| FbParam {
                     name: n.into(),
-                    ty: crate::ctypes::std_field_type(ty),
+                    ty: crate::ctypes::std_field_type(s, ty),
                     offset: off,
                     // Configuration is a member, not a call parameter: like a static.
                     section: match kind {

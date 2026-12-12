@@ -30,6 +30,49 @@ pub struct Sim {
     pub cycle_us: f64,
     /// Program fault, described, with where it happened.
     pub fault: Option<(String, Option<(Id, SrcLoc)>)>,
+    /// Simulated encoders and steppers, by first GPIO.
+    pub encoders: Vec<SimEncoder>,
+    pub steppers: Vec<SimStepper>,
+}
+
+/// An encoder in the simulation: turned by hand from the panel, or spinning.
+pub struct SimEncoder {
+    pub gpio: u8,
+    addr: u32,
+    pub count: i32,
+    /// Counts per second while spinning.
+    pub spin: f64,
+    frac: f64,
+}
+
+/// A stepper in the simulation: steps towards its target at the commanded speed.
+pub struct SimStepper {
+    pub gpio: u8,
+    out: u32,
+    pos_addr: u32,
+    pub pos: i32,
+    pub target: i32,
+    pub speed: u32,
+    frac: f64,
+}
+
+impl SimStepper {
+    /// Steps made in `dt` seconds, like the device's step generator.
+    fn advance(&mut self, dt: f64) {
+        let left = (self.target as i64 - self.pos as i64).unsigned_abs();
+        if left == 0 || self.speed == 0 {
+            self.frac = 0.0;
+            return;
+        }
+        self.frac += self.speed.min(plc_vm::hsio::MAX_STEP_HZ) as f64 * dt;
+        let n = (self.frac.floor() as u64).min(left);
+        self.frac -= n as f64;
+        let n = n as i64 * if self.target > self.pos { 1 } else { -1 };
+        self.pos = (self.pos as i64 + n) as i32;
+        if self.pos == self.target {
+            self.frac = 0.0;
+        }
+    }
 }
 
 /// What the panel asks the app to do.
@@ -60,7 +103,25 @@ impl Sim {
             samples: Vec::new(),
             cycle_us: 0.0,
             fault: None,
+            encoders: Vec::new(),
+            steppers: Vec::new(),
         };
+        // Encoder counts and stepper positions carry over a download, as in the field.
+        for ch in &project.io {
+            let addrs: Vec<u32> = ch.addresses().iter().filter_map(|a| tag_address(&a.0).ok()).collect();
+            let read = |plc: &Plc, a: u32| plc.vm.read(Ty::I32, a).unwrap_or(0) as i32;
+            match ch.mode {
+                IoMode::Encoder { .. } if !addrs.is_empty() => {
+                    let count = read(&s.plc, addrs[0]);
+                    s.encoders.push(SimEncoder { gpio: ch.gpio, addr: addrs[0], count, spin: 0.0, frac: 0.0 });
+                }
+                IoMode::Stepper { .. } if addrs.len() == 3 => {
+                    let pos = read(&s.plc, addrs[2]);
+                    s.steppers.push(SimStepper { gpio: ch.gpio, out: addrs[0], pos_addr: addrs[2], pos, target: pos, speed: 0, frac: 0.0 });
+                }
+                _ => {}
+            }
+        }
         s.start(false);
         s
     }
@@ -94,6 +155,35 @@ impl Sim {
 
     pub fn stop(&mut self) {
         self.plc.stop();
+        for st in &mut self.steppers {
+            st.speed = 0;
+        }
+    }
+
+    /// Copies encoder counts and stepper positions into the inputs.
+    fn fast_inputs(&mut self) {
+        for e in &self.encoders {
+            let _ = self.plc.vm.write(Ty::I32, e.addr, e.count as u32 as u64);
+        }
+        for st in &self.steppers {
+            let _ = self.plc.vm.write(Ty::I32, st.pos_addr, st.pos as u32 as u64);
+        }
+    }
+
+    /// Takes the stepper targets and speeds from the outputs, then lets `dt` seconds
+    /// of motion and spinning pass.
+    fn fast_outputs(&mut self, dt: f64) {
+        for st in &mut self.steppers {
+            st.target = self.plc.vm.read(Ty::I32, st.out).unwrap_or(0) as i32;
+            st.speed = (self.plc.vm.read(Ty::I32, st.out + 32).unwrap_or(0) as i32).max(0) as u32;
+            st.advance(dt);
+        }
+        for e in &mut self.encoders {
+            e.frac += e.spin * dt;
+            let n = e.frac.trunc();
+            e.frac -= n;
+            e.count = e.count.wrapping_add(n as i32);
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -123,13 +213,16 @@ impl Sim {
         let now = self.now();
         let mut n = 0;
         while self.next_cycle <= now && n < 200 {
+            self.fast_inputs();
             let t = Instant::now();
             let r = self.plc.cycle(self.next_cycle);
             self.cycle_us = t.elapsed().as_secs_f64() * 1e6;
             if let Err(f) = r {
                 self.record_fault(f);
+                self.stop();
                 return;
             }
+            self.fast_outputs(self.period_ms as f64 / 1000.0);
             if !self.probe.is_empty() {
                 let values = self.probe.iter().map(|(a, t)| self.plc.vm.read(*t, *a).unwrap_or(0)).collect();
                 self.samples.push(Sample { t_ms: self.next_cycle as u32, values });
@@ -254,6 +347,27 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                             });
                             ui.end_row();
                         }
+                        IoMode::Encoder { .. } => {
+                            any = true;
+                            ui.label(RichText::new(label).monospace()).on_hover_text("Encoder: count (4 per click of a knob)");
+                            ui.label(tag_at(&ch.address).unwrap_or_default());
+                            if let Some(e) = sim.encoders.iter_mut().find(|e| e.gpio == ch.gpio) {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("◀").on_hover_text("One click back (−4)").clicked() {
+                                        e.count = e.count.wrapping_sub(4);
+                                    }
+                                    ui.add(egui::DragValue::new(&mut e.count).speed(1.0)).on_hover_text("The count: drag or type");
+                                    if ui.small_button("▶").on_hover_text("One click forward (+4)").clicked() {
+                                        e.count = e.count.wrapping_add(4);
+                                    }
+                                    ui.add(egui::DragValue::new(&mut e.spin).speed(10.0).range(-100_000.0..=100_000.0).prefix("spin ").suffix("/s"))
+                                        .on_hover_text("Turn continuously, in counts per second (like an encoder on a motor)");
+                                });
+                            } else {
+                                ui.label(RichText::new("download to simulate").weak());
+                            }
+                            ui.end_row();
+                        }
                         IoMode::AnalogIn => {
                             any = true;
                             ui.label(RichText::new(label).monospace());
@@ -302,6 +416,24 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                             let text = if v <= 0 { "no pulses".to_string() } else { format!("{v} µs") };
                             ui.add(egui::ProgressBar::new(((v as f32 - 500.0) / 2000.0).clamp(0.0, 1.0)).text(text).desired_width(140.0))
                                 .on_hover_text("Servo pulse width; the bar spans 500..2500 µs");
+                            ui.end_row();
+                        }
+                        IoMode::Stepper { dir } => {
+                            any = true;
+                            ui.label(RichText::new(label).monospace()).on_hover_text(format!("Stepper: STEP on GPIO{}, DIR on GPIO{dir}", ch.gpio));
+                            ui.label(tag_at(&ch.address).unwrap_or_default());
+                            match sim.steppers.iter().find(|st| st.gpio == ch.gpio) {
+                                Some(st) => {
+                                    let moving = st.speed > 0 && st.pos != st.target;
+                                    let arrow = if !moving { "■" } else if st.target > st.pos { "▶" } else { "◀" };
+                                    let text = if moving { format!("{arrow} {} · {}/s", st.pos, st.speed) } else { format!("{arrow} {} steps", st.pos) };
+                                    ui.label(RichText::new(text).monospace().color(if moving { pal.live_on } else { pal.text }))
+                                        .on_hover_text(format!("Position {} steps; target {}; speed {} steps/s", st.pos, st.target, st.speed));
+                                }
+                                None => {
+                                    ui.label(RichText::new("download to simulate").weak());
+                                }
+                            }
                             ui.end_row();
                         }
                         _ => {}

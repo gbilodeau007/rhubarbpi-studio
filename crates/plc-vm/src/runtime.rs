@@ -28,6 +28,12 @@ pub trait Gpio {
     fn write(&mut self, gpio: u8, on: bool);
     /// Duty cycle 0..=27648.
     fn write_pwm(&mut self, gpio: u8, duty: u16);
+    /// An encoder's count, or the steps a stepper has made, by its first pin.
+    fn read_count(&mut self, _gpio: u8) -> i32 {
+        0
+    }
+    /// Where a stepper should go (steps) and how fast (steps/s; 0 stops it).
+    fn write_stepper(&mut self, _gpio: u8, _target: i32, _speed: u32) {}
 }
 
 /// A Gpio that does nothing: for running a runtime without hardware.
@@ -58,6 +64,12 @@ pub fn read_inputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio) {
                 let v = raw * ANALOG_FULL_SCALE / 4095;
                 let _ = plc.vm.write(Ty::I16, p.addr, v as u64);
             }
+            IoKind::Encoder { .. } => {
+                let _ = plc.vm.write(Ty::I32, p.addr, hw.read_count(p.gpio) as u32 as u64);
+            }
+            IoKind::Stepper { pos, .. } => {
+                let _ = plc.vm.write(Ty::I32, pos, hw.read_count(p.gpio) as u32 as u64);
+            }
             _ => {}
         }
     }
@@ -76,6 +88,11 @@ pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
                 let us = plc.vm.read(Ty::I16, p.addr).unwrap_or(0) as i16 as i64;
                 hw.write_pwm(p.gpio, servo_duty(us));
             }
+            IoKind::Stepper { .. } => {
+                let target = plc.vm.read(Ty::I32, p.addr).unwrap_or(0) as i32;
+                let speed = plc.vm.read(Ty::I32, p.addr + 32).unwrap_or(0) as i32;
+                hw.write_stepper(p.gpio, target, speed.max(0) as u32);
+            }
             _ => {}
         }
     }
@@ -87,6 +104,7 @@ pub fn outputs_off(io: &[IoPoint], hw: &mut impl Gpio) {
         match p.kind {
             IoKind::DigitalOut => hw.write(p.gpio, false),
             IoKind::PwmOut { .. } | IoKind::ServoOut => hw.write_pwm(p.gpio, 0),
+            IoKind::Stepper { .. } => hw.write_stepper(p.gpio, 0, 0),
             _ => {}
         }
     }

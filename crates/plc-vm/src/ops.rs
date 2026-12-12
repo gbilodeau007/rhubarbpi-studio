@@ -147,6 +147,12 @@ pub enum StdFb {
     Rfg,
     /// Technology object: RC servo.
     RcServo,
+    /// Technology object: stepper motor on a step/direction driver.
+    Stepper,
+    /// Technology object: encoder used as a dial (a knob that sets a value).
+    EncDial,
+    /// Technology object: encoder measuring a motor or machine position.
+    EncPos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
