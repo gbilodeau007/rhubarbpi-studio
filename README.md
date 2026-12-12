@@ -81,6 +81,8 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ![Watch table online with a real Pico: live values of the analog input and its scaled percentage, and four memory values written to the Pico with Modify all ticked (1234, 16#00FF, TRUE and -50000, read back as 16#FFFF3CB0)](docs/screenshots/watch-pico.png)
 
+![ST editor online with a real Pico: a 500 ms supervision block with live values from the board, such as the level from its analog input, the alarm and state, and a counter counting up](docs/screenshots/st-pico.png)
+
 ### Raspberry Pi
 
 The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
