@@ -7,6 +7,8 @@ Raspberry Pi Pico targets. Written in Rust.
 
 ![Ladder editor, online with the simulator: power flow in green and live values next to each operand](docs/screenshots/ladder.png)
 
+![ST editor, online with the simulator: syntax highlighting, and the live value of each variable beside its line](docs/screenshots/st.png)
+
 <table>
   <tr>
     <td><img src="docs/screenshots/watch.png" alt="Watch table showing live values, with modify values ready to write"></td>
