@@ -2,6 +2,7 @@
 name = "plc-runtime-pi"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "RhubarbPi Studio runtime for Raspberry Pi (runs as a Linux service)"
 
 [[bin]]

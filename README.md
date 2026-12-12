@@ -149,3 +149,7 @@ runtimes/
   pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk
   pico/       embassy firmware for RP2040/RP2350: USB serial, GPIO/ADC/PWM, program in flash
 ```
+
+## License
+
+MIT; see [LICENSE](LICENSE).

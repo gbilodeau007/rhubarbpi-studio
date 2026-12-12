@@ -2,6 +2,7 @@
 name = "plc-vm"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 libm = "0.2.16"
