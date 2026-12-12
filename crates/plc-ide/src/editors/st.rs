@@ -98,12 +98,18 @@ pub fn show(
                     gutter_resp.on_hover_text(msgs.join("\n"));
                 }
             }
+            // Split the width between the code and the monitor column: the code keeps its natural
+            // width, the values get the rest (at least MIN_COLUMN; beyond that the view scrolls).
+            const MIN_COLUMN: f32 = 90.0;
+            const COLUMN_EXTRA: f32 = 24.0; // spacing, frame margins and editor padding
+            let code_w = ui.ctx().fonts_mut(|f| f.layout_job(highlight(src, &pal, &font)).size().x) + 16.0;
+            let column_w = (ui.available_width() - code_w - COLUMN_EXTRA).max(MIN_COLUMN);
             let out = TextEdit::multiline(src)
                 .id_salt("st_edit")
                 .font(font.clone())
                 .code_editor()
                 .lock_focus(true)
-                .desired_width(if online.is_some() { (ui.available_width() - 230.0).max(300.0) } else { f32::INFINITY })
+                .desired_width(if online.is_some() { (ui.available_width() - column_w - COLUMN_EXTRA).max(code_w) } else { f32::INFINITY })
                 .desired_rows(30)
                 .layouter(&mut layouter)
                 .show(ui);
@@ -111,25 +117,28 @@ pub fn show(
                 state.cursor = Some(r.primary.index.0);
             }
             if let Some((on, block)) = online {
-                // Monitor column: the values of the variables on each line.
+                // Monitor column: the values of the variables on each line, shortened to fit.
+                let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&font, '0')).max(1.0);
+                let max_chars = ((column_w - 12.0) / char_w).floor().max(8.0) as usize;
                 let mut job = LayoutJob::default();
-                let small = FontId::monospace(14.0);
+                let mut full_lines: Vec<String> = Vec::new();
                 for line in src.split('\n') {
-                    let mut first = true;
+                    let mut entries: Vec<(String, String, egui::Color32)> = Vec::new();
                     for op in line_operands(line) {
                         let Some(v) = on.value(block, &op) else { continue };
                         let (text, color) = match v {
                             LiveValue::Bool(b) => (if b { "TRUE" } else { "FALSE" }.to_string(), if b { pal.live_on } else { pal.muted }),
                             LiveValue::Text(t) => (t, pal.literal),
                         };
-                        if !first {
-                            job.append("  ", 0.0, TextFormat::simple(small.clone(), pal.muted));
-                        }
-                        first = false;
-                        job.append(&format!("{op}="), 0.0, TextFormat::simple(small.clone(), pal.muted));
-                        job.append(&text, 0.0, TextFormat::simple(small.clone(), color));
+                        entries.push((op, text, color));
                     }
-                    job.append("\n", 0.0, TextFormat::simple(small.clone(), pal.muted));
+                    let pairs: Vec<(String, String)> = entries.iter().map(|(o, t, _)| (o.clone(), t.clone())).collect();
+                    for (text, value_of) in fit_line(&pairs, max_chars) {
+                        let color = value_of.map_or(pal.muted, |i| entries[i].2);
+                        job.append(&text, 0.0, TextFormat::simple(font.clone(), color));
+                    }
+                    job.append("\n", 0.0, TextFormat::simple(font.clone(), pal.muted));
+                    full_lines.push(join_entries(&pairs, false));
                 }
                 job.wrap.max_width = f32::INFINITY;
                 let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
@@ -137,11 +146,74 @@ pub fn show(
                 egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     // Align with the text inside the editor's frame.
                     ui.add_space(2.0);
-                    ui.label(galley);
+                    let resp = ui.label(galley).interact(egui::Sense::hover());
+                    // Hovering a line shows its values in full.
+                    if let Some(pos) = resp.hover_pos() {
+                        let line = ((pos.y - resp.rect.top()) / row_h) as usize;
+                        if let Some(full) = full_lines.get(line).filter(|f| !f.is_empty()) {
+                            resp.on_hover_text(full.as_str());
+                        }
+                    }
                 });
             }
         });
     });
+}
+
+/// `"Data".level_pct` → `level_pct`, `#motor.speed` → `speed`, `"Start"` → `Start`; `#a` and `%MW2` stay.
+fn short_label(op: &str) -> String {
+    let last = op.rsplit('.').next().unwrap_or(op);
+    last.trim_matches('"').to_string()
+}
+
+fn join_entries(entries: &[(String, String)], short: bool) -> String {
+    entries
+        .iter()
+        .map(|(op, v)| format!("{}={v}", if short { short_label(op) } else { op.clone() }))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// Lays out one line of the monitor column in at most `max_chars` characters: full operand names
+/// if they fit, else short names, else values only, cut with "…" if still too long. Returns text
+/// pieces, each tagged with the entry whose value it shows (`None` for names and separators), so
+/// values keep their colour. The full text is shown on hover.
+fn fit_line(entries: &[(String, String)], max_chars: usize) -> Vec<(String, Option<usize>)> {
+    let fits = |short| join_entries(entries, short).chars().count() <= max_chars;
+    let (labels, short) = if fits(false) { (true, false) } else if fits(true) { (true, true) } else { (false, false) };
+    let mut pieces: Vec<(String, Option<usize>)> = Vec::new();
+    for (i, (op, v)) in entries.iter().enumerate() {
+        let sep = if i > 0 { "  " } else { "" };
+        if labels {
+            let label = if short { short_label(op) } else { op.clone() };
+            pieces.push((format!("{sep}{label}="), None));
+        } else if i > 0 {
+            pieces.push((sep.to_string(), None));
+        }
+        pieces.push((v.clone(), Some(i)));
+    }
+    // Cut to fit, ending with "…".
+    let total: usize = pieces.iter().map(|p| p.0.chars().count()).sum();
+    if total <= max_chars {
+        return pieces;
+    }
+    let mut left = max_chars.saturating_sub(1);
+    let mut out = Vec::new();
+    for (text, tag) in pieces {
+        if left == 0 {
+            break;
+        }
+        let n = text.chars().count();
+        if n <= left {
+            left -= n;
+            out.push((text, tag));
+        } else {
+            out.push((text.chars().take(left).collect(), tag));
+            left = 0;
+        }
+    }
+    out.push(("…".to_string(), None));
+    out
 }
 
 /// Operands referenced on a line: `#a`, `"Tag"`, `"DB".x.y`, `%MW2`.
@@ -218,6 +290,27 @@ mod tests {
     fn operands_on_a_line() {
         assert_eq!(line_operands("#a := \"DB\".x.y + #a + %MW2; // #c"), vec!["#a", "\"DB\".x.y", "%MW2"]);
         assert_eq!(line_operands("#arr[#i] := #tmr(IN := #b);"), vec!["#i", "#b"]);
+    }
+
+    #[test]
+    fn monitor_column_fits() {
+        let e = vec![("\"Data\".level_pct".to_string(), "100".to_string()), ("\"Data\".alarm_high".to_string(), "TRUE".to_string())];
+        let text = |p: Vec<(String, Option<usize>)>| p.into_iter().map(|p| p.0).collect::<String>();
+        // Room enough: full names.
+        assert_eq!(text(fit_line(&e, 80)), "\"Data\".level_pct=100  \"Data\".alarm_high=TRUE");
+        // Less room: short names.
+        assert_eq!(text(fit_line(&e, 30)), "level_pct=100  alarm_high=TRUE");
+        // Even less: values only (names on hover).
+        assert_eq!(text(fit_line(&e, 20)), "100  TRUE");
+        // Tiny: cut, and never longer than asked.
+        let cut = text(fit_line(&e, 7));
+        assert_eq!(cut, "100  T…");
+        assert_eq!(cut.chars().count(), 7);
+        // Values keep their entry tag for colouring.
+        assert!(fit_line(&e, 80).iter().any(|p| p.0 == "TRUE" && p.1 == Some(1)));
+        assert_eq!(short_label("#a"), "#a");
+        assert_eq!(short_label("%MW2"), "%MW2");
+        assert_eq!(short_label("#motor.speed"), "speed");
     }
 
     #[test]
