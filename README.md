@@ -117,6 +117,8 @@ PWM0/PWM1 on the Pi. The Pi has no analog inputs.
 
 ![Trend for a Raspberry Pi 4 target, recorded in the simulator: the motor starts and its run time ramps up, the Fan_speed PWM output steps from 0 to 13824 and 27648 as it is written from a watch table, then the motor stops and the fan goes back to 0](docs/screenshots/trend-pi.png)
 
+![ST editor for a Raspberry Pi 4 target, online with the simulator: a 500 ms block that ramps the fan up while the motor runs, with live values in the column beside the code (fan at 62.5 %, Fan_speed PWM output at 17280, state 1 "ramping up") and the same output as a bar in the simulator panel](docs/screenshots/st-pi.png)
+
 ### Raspberry Pi Pico / Pico 2
 
 The firmware can be downloaded ready-built (see [Download](#download)). Its source is in `runtimes/pico`, outside the workspace because it builds for the microcontroller:
