@@ -120,6 +120,8 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
 
 ## What the IDE does
 
+![PLC tag table with names, types, addresses, comments and the GPIO each input or output is wired to; a Setpoint word at %MW0 is flagged in red, and the inspector warns that it overlaps the Blink bit at %M0.0](docs/screenshots/tags.png)
+
 - **Project tree:** device, program blocks, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
