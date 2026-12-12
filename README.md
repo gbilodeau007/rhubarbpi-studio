@@ -150,6 +150,9 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
 
 - **Watch tables (VAT):** named tables of operands (`"Motor"`, `%MW10`, `"Data".motors[2].speed`), saved with the project.
   Each row shows its live value and can be modified on its own; "Modify all ticked" writes several at once.
+
+  <img src="docs/screenshots/watch-modify.png" alt="Watch table after Modify all ticked: the four ticked memory rows now read back the values written (16#04D2 for 1234, 16#00FF, TRUE, 16#000186A0 for 100000), next to live tags such as Motor and the motor run time">
+
 - **Trends:** named charts of up to 4 tags, recorded every PLC cycle (on the device too, by the runtime itself), one lane per tag.
   - Record continuously (scrolling window), or arm a trigger on a tag: rising/falling edge, or a value rising above or falling below a limit.
   - Set the recording length and how much of it comes before the trigger. Hover the chart to read the values at that moment.
