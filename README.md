@@ -5,6 +5,25 @@ Raspberry Pi Pico targets. Written in Rust.
 
 **Status: all four steps done:** IDE, simulator, device runtime, and online monitoring of the device.
 
+## Download
+
+Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
+For the current release, **v0.1.0**:
+
+| For | Download |
+| --- | --- |
+| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.1.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.1.0/rhubarbpi-studio-linux-x86_64-v0.1.0.tar.gz) |
+| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.1.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.1.0/rhubarbpi-runtime-pi-aarch64-v0.1.0.tar.gz) |
+| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.1.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.1.0/rhubarbpi-runtime-pi-armv7-v0.1.0.tar.gz) |
+| Raspberry Pi Pico / Pico W (RP2040) | [rhubarbpi-pico-rp2040-v0.1.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.1.0/rhubarbpi-pico-rp2040-v0.1.0.uf2) |
+| Raspberry Pi Pico 2 / Pico 2 W (RP2350) | [rhubarbpi-pico2-rp2350-v0.1.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.1.0/rhubarbpi-pico2-rp2350-v0.1.0.uf2) |
+
+- **IDE:** unpack it and run `rhubarbpi-studio`. It needs glibc 2.39 or newer (Ubuntu 24.04, Linux Mint 22, Debian 13 or later); on older systems, build from source as shown below.
+- **Raspberry Pi:** `uname -m` on the Pi tells you which file: `aarch64` means 64-bit, `armv7l` means 32-bit. Unpack it on the Pi and run `sudo ./plc-runtime` (see [Raspberry Pi](#raspberry-pi) below).
+- **Pico:** hold BOOTSEL while plugging it in, then copy the `.uf2` file onto the drive that appears. This replaces whatever was on the Pico (see [Raspberry Pi Pico / Pico 2](#raspberry-pi-pico--pico-2) below).
+
+The release notes list what has been tested on real hardware, and the SHA-256 checksums.
+
 ## Build and run
 
 ```bash
@@ -30,7 +49,7 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ### Raspberry Pi
 
-The runtime is one static binary, cross-compiled here (no toolchain needed on the Pi):
+The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
 
 ```bash
 rustup target add aarch64-unknown-linux-musl     # 64-bit Raspberry Pi OS
@@ -53,7 +72,7 @@ Digital I/O and PWM (software PWM, so any pin works) are supported. The Pi has n
 
 ### Raspberry Pi Pico / Pico 2
 
-The firmware lives in `runtimes/pico`. It is outside the workspace because it builds for the microcontroller:
+The firmware can be downloaded ready-built (see [Download](#download)). Its source is in `runtimes/pico`, outside the workspace because it builds for the microcontroller:
 
 ```bash
 cd runtimes/pico
