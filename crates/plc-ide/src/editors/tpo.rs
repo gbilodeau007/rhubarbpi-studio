@@ -50,7 +50,11 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         );
         ui.add_space(4.0);
         config_table(ui, &pal, p, id, t, &name, ctx);
-        let wiring = if t.hardware().is_some() {
+        let wiring = if t == TpoType::NeoPixel {
+            ui.add_space(10.0);
+            led_pin(ui, &pal, p, id, &name, ctx);
+            Vec::new()
+        } else if t.hardware().is_some() {
             ui.add_space(10.0);
             hardware(ui, &pal, p, t, &name, ctx)
         } else {
@@ -216,6 +220,72 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 painter.text(Pos2::new(x0 - 6.0, (lo + hi) / 2.0), Align2::RIGHT_CENTER, *label, FontId::proportional(10.0), pal.muted);
             }
         }
+        TpoType::NeoPixel => {
+            // A strip of LEDs in rainbow colours, with the data line in.
+            let n = 8;
+            let pitch = pic.width() / n as f32;
+            let strip = Rect::from_center_size(pic.center(), Vec2::new(pic.width(), pitch * 1.1));
+            painter.rect_stroke(strip, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            for i in 0..n {
+                let c = Pos2::new(strip.left() + pitch * (i as f32 + 0.5), strip.center().y);
+                let [r, g, b] = hue_rgb(i as f32 / n as f32);
+                painter.circle_filled(c, pitch * 0.32, Color32::from_rgb(r, g, b));
+            }
+            painter.text(Pos2::new(strip.left(), strip.bottom() + 8.0), Align2::LEFT_CENTER, "DIN ▶", FontId::proportional(10.0), pal.muted);
+        }
+    }
+}
+
+/// A saturated colour for a hue of 0..1.
+pub fn hue_rgb(h: f32) -> [u8; 3] {
+    let c = egui::ecolor::Hsva::new(h, 1.0, 1.0, 1.0).to_srgb();
+    [c[0], c[1], c[2]]
+}
+
+/// Picks the NeoPixel channel this object drives (its Pin start value).
+fn led_pin(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    ui.heading("NeoPixel LEDs channels");
+    let chans: Vec<u8> = p.io.iter().filter(|c| c.mode == plc_core::io::IoMode::NeoPixel).map(|c| c.gpio).collect();
+    let cur = p.block(id).and_then(Project::neopixel_pin).unwrap_or(-1);
+    if chans.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(match p.device.family() {
+                    plc_core::io::Family::RaspberryPi => "⚠ No GPIO is set to NeoPixel LEDs yet. On a Raspberry Pi it is GPIO10 (SPI0 MOSI); enable SPI with raspi-config.",
+                    plc_core::io::Family::Pico => "⚠ No GPIO is set to NeoPixel LEDs yet. Any pin works; up to 4 strings.",
+                })
+                .color(pal.warning),
+            );
+            if ui.button("🔌 Device configuration").clicked() {
+                ctx.open = Some(Tab::Io);
+            }
+        });
+        return;
+    }
+    ui.label("Connect the string's data input (DIN) to one of these. Power the LEDs from 5 V; tie the grounds together.");
+    let mut pick = None;
+    egui::Grid::new(("neo_chans", name)).num_columns(3).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+        for g in &chans {
+            let mine = cur == *g as i64;
+            ui.label(RichText::new(format!("GPIO{g}{}", if mine { "  ✔ connected" } else { "" })).monospace());
+            let others: Vec<String> = p.neopixels_on(*g).iter().filter(|b| b.id != id).map(|b| format!("\"{}\"", b.name)).collect();
+            if others.is_empty() {
+                ui.label("");
+            } else {
+                ui.label(RichText::new(format!("used by {}", others.join(", "))).color(pal.warning));
+            }
+            if !mine && ui.small_button("Use this pin").clicked() {
+                pick = Some(*g as i64);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(g) = pick
+        && let Some(start) = start_value(p, id)
+    {
+        start.retain(|s| !s.name.eq_ignore_ascii_case("Pin"));
+        start.push(StartValue { name: "Pin".into(), value: g.to_string() });
+        ctx.discrete = true;
     }
 }
 
@@ -257,6 +327,10 @@ fn config_table(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: Tp
         }
         ui.end_row();
         for prm in t.params() {
+            // Picked under "NeoPixel LEDs channels".
+            if t == TpoType::NeoPixel && prm.name == "Pin" {
+                continue;
+            }
             ui.label(RichText::new(prm.name).monospace());
             let current = start.iter().find(|s| s.name.eq_ignore_ascii_case(prm.name)).map(|s| s.value.clone());
             let mut text = current.clone().unwrap_or_default();

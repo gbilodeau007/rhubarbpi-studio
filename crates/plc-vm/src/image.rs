@@ -43,6 +43,9 @@ pub enum IoKind {
     /// `addr` and the speed in steps/s (DInt) right after it; the position made so far
     /// is written to the DInt at `pos`.
     Stepper { dir: u8, pos: u32 },
+    /// NeoPixel (WS2812) data line. `addr` is the pixel buffer of a TPO_NeoPixel
+    /// instance: the LED count (u16), then 3 bytes per LED in wire order from byte 4.
+    NeoPixel,
 }
 
 impl IoKind {
@@ -467,6 +470,7 @@ impl Image {
                     w.u8(dir);
                     w.u32(pos);
                 }
+                IoKind::NeoPixel => w.u8(7),
             }
         }
 
@@ -567,6 +571,7 @@ impl Image {
                 4 => IoKind::ServoOut,
                 5 => IoKind::Encoder { b: r.u8()? },
                 6 => IoKind::Stepper { dir: r.u8()?, pos: r.u32()? },
+                7 => IoKind::NeoPixel,
                 _ => return Err(ImageError::BadValue("I/O mode")),
             };
             io.push(IoPoint { gpio, kind, addr });

@@ -31,6 +31,7 @@ pub fn std_field_type(fb: plc_vm::StdFb, ty: Ty) -> CType {
         Ty::Bool => CType::BOOL,
         Ty::I32 if matches!(fb, StdFb::Ton | StdFb::Tof | StdFb::Tp) => CType::TIME,
         Ty::I32 => CType::DINT,
+        Ty::U32 => CType::Elem(E::DWord),
         Ty::F32 => CType::REAL,
         _ => CType::INT,
     }

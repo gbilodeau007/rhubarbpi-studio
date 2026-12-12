@@ -696,6 +696,21 @@ impl Project {
         }
     }
 
+    /// The Pin start value of a TPO_NeoPixel instance DB (-1 when not set).
+    pub fn neopixel_pin(b: &Block) -> Option<i64> {
+        match &b.kind {
+            BlockKind::Db(DataBlock::Instance { fb, start }) if fb.eq_ignore_ascii_case("TPO_NeoPixel") => Some(
+                start.iter().find(|sv| sv.name.eq_ignore_ascii_case("Pin")).and_then(|sv| sv.value.trim().parse().ok()).unwrap_or(-1),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The TPO_NeoPixel instance DBs whose Pin is `gpio`.
+    pub fn neopixels_on(&self, gpio: u8) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| Self::neopixel_pin(b) == Some(gpio as i64)).collect()
+    }
+
     /// The PLC tag mapped to exactly `address`, if any.
     pub fn tag_at(&self, address: &str) -> Option<&Tag> {
         self.tags.iter().find(|t| !address.is_empty() && t.address.eq_ignore_ascii_case(address))

@@ -649,12 +649,25 @@ impl Compiled {
     }
 }
 
+/// The TPO_NeoPixel instance DB whose Pin start value is `gpio`.
+pub fn neopixel_for(p: &Project, gpio: u8) -> Option<String> {
+    p.neopixels_on(gpio).first().map(|b| b.name.clone())
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
     use plc_vm::image::{self as img, IoKind, IoPoint};
     let mut io = Vec::new();
     for ch in &p.io {
+        if ch.mode == IoMode::NeoPixel {
+            // The pixel buffer of the TPO_NeoPixel whose Pin is this GPIO.
+            let db = neopixel_for(p, ch.gpio).ok_or_else(|| format!("GPIO{}: no TPO_NeoPixel has Pin = {}", ch.gpio, ch.gpio))?;
+            let (count, _) = c.resolve(&format!("\"{db}\".Count"), None).map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
+            let base = count - 8 * plc_vm::StdFb::NeoPixel.field("Count").map_or(0, |f| f.2);
+            io.push(IoPoint { gpio: ch.gpio, kind: IoKind::NeoPixel, addr: base + 8 * plc_vm::stdfb::NEO_HEADER });
+            continue;
+        }
         let addr = tag_address(&ch.address).map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
         let kind = match ch.mode {
             IoMode::DigitalIn { pull, inverted } => IoKind::DigitalIn {
@@ -674,6 +687,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
                 let pos = ch.addresses().get(2).map(|a| tag_address(&a.0)).transpose().map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
                 IoKind::Stepper { dir, pos: pos.unwrap_or(addr) }
             }
+            IoMode::NeoPixel => unreachable!(),
         };
         io.push(IoPoint { gpio: ch.gpio, kind, addr });
     }

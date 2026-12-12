@@ -20,6 +20,8 @@ pub enum TpoType {
     EncDial,
     /// Encoder on a motor or machine: position and speed in engineering units.
     EncPos,
+    /// NeoPixel (WS2812) LED string: colours and effects.
+    NeoPixel,
 }
 
 /// One configuration value of a TPO.
@@ -166,8 +168,33 @@ const ENCPOS_OUTPUTS: &[TpoPin] = &[
     pin("Homed", "Bool", "TRUE when enabled and homed since start-up."),
 ];
 
+const NEO_PARAMS: &[TpoParam] = &[
+    param("Count", "Int", "8", "LEDs", "Number of LEDs in the string (at most 300)."),
+    param("Brightness", "Real", "30.0", "%", "Scales every colour. Mind the power supply: a white LED at 100 % draws about 60 mA."),
+    param("Speed", "Real", "1.0", "", "Blink: blinks per second. Chase: LEDs per second. Rainbow: turns per second."),
+    TpoParam {
+        name: "ColorOrder",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "Byte order the LEDs expect: GRB for WS2812B and most strings, RGB for some.",
+        options: &["GRB", "RGB"],
+    },
+    param("Pin", "Int", "-1", "GPIO", "The GPIO of the NeoPixel channel driving the string; set it on this page. Applies at the next download."),
+];
+const NEO_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: show the mode. FALSE: all LEDs off."),
+    pin("Mode", "Int", "0 off, 1 solid, 2 blink (Color/Color2), 3 bar graph of Value %, 4 chase, 5 rainbow, 6 manual (Set/Index)."),
+    pin("Color", "DWord", "Main colour, 16#RRGGBB (e.g. 16#FF0000 red)."),
+    pin("Color2", "DWord", "Second colour: blink's off phase, the bar's background, the chase's background."),
+    pin("Value", "Real", "Bar graph: how much of the string is lit, 0..100 %."),
+    pin("Index", "Int", "Manual: the LED to set with Set (0 = first; -1 = all)."),
+    pin("Set", "Bool", "Manual: TRUE stores Color in LED Index. Call it in a loop to set several LEDs."),
+];
+const NEO_OUTPUTS: &[TpoPin] = &[pin("Active", "Bool", "TRUE when enabled.")];
+
 impl TpoType {
-    pub const ALL: [TpoType; 5] = [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos];
+    pub const ALL: [TpoType; 6] = [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos, TpoType::NeoPixel];
 
     /// The I/O channel it works with, and which pin connects to which of the
     /// channel's addresses (by the role [`crate::io::IoChannel::addresses`] gives).
@@ -178,6 +205,8 @@ impl TpoType {
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
+            // Linked by its Pin setting rather than by wiring.
+            TpoType::NeoPixel => Some((IoMode::NeoPixel, &[])),
         }
     }
 
@@ -189,6 +218,7 @@ impl TpoType {
             TpoType::Stepper => "TPO_Stepper",
             TpoType::EncDial => "TPO_EncDial",
             TpoType::EncPos => "TPO_EncPos",
+            TpoType::NeoPixel => "TPO_NeoPixel",
         }
     }
 
@@ -203,6 +233,7 @@ impl TpoType {
             TpoType::Stepper => "Stepper motor",
             TpoType::EncDial => "Encoder, dial type",
             TpoType::EncPos => "Encoder, motor/machine position",
+            TpoType::NeoPixel => "NeoPixel LED string",
         }
     }
 
@@ -214,6 +245,7 @@ impl TpoType {
             TpoType::Stepper => "Stepper",
             TpoType::EncDial => "Dial",
             TpoType::EncPos => "EncPos",
+            TpoType::NeoPixel => "Strip",
         }
     }
 
@@ -240,6 +272,10 @@ impl TpoType {
                 "Turns the count of an encoder on a motor or machine into a position and speed in units \
                  (mm, degrees, revolutions…). Home sets the position. Counting runs outside the PLC scan."
             }
+            TpoType::NeoPixel => {
+                "Drives a string of NeoPixel (WS2812B) LEDs on a NeoPixel channel: one colour, blinking, a bar graph, \
+                 a running light, a rainbow, or each LED set by the program. The device sends the colours when they change."
+            }
         }
     }
 
@@ -250,6 +286,7 @@ impl TpoType {
             TpoType::Stepper => STEPPER_PARAMS,
             TpoType::EncDial => DIAL_PARAMS,
             TpoType::EncPos => ENCPOS_PARAMS,
+            TpoType::NeoPixel => NEO_PARAMS,
         }
     }
 
@@ -264,6 +301,7 @@ impl TpoType {
             TpoType::Stepper => STEPPER_INPUTS,
             TpoType::EncDial => DIAL_INPUTS,
             TpoType::EncPos => ENCPOS_INPUTS,
+            TpoType::NeoPixel => NEO_INPUTS,
         }
     }
 
@@ -274,6 +312,7 @@ impl TpoType {
             TpoType::Stepper => STEPPER_OUTPUTS,
             TpoType::EncDial => DIAL_OUTPUTS,
             TpoType::EncPos => ENCPOS_OUTPUTS,
+            TpoType::NeoPixel => NEO_OUTPUTS,
         }
     }
 
@@ -282,7 +321,7 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Run",
             TpoType::RcServo | TpoType::Stepper => "Move",
-            TpoType::EncDial | TpoType::EncPos => "Enable",
+            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel => "Enable",
         }
     }
 
@@ -293,6 +332,7 @@ impl TpoType {
             TpoType::RcServo | TpoType::Stepper => "InPos",
             TpoType::EncDial => "Changed",
             TpoType::EncPos => "Homed",
+            TpoType::NeoPixel => "Active",
         }
     }
 
@@ -310,12 +350,15 @@ impl TpoType {
             ),
             TpoType::EncDial => format!("\"{instance}\"(Enable := TRUE, Count := \"Knob\",\n    Value => \"Setpoint\");"),
             TpoType::EncPos => format!("\"{instance}\"(Enable := TRUE, Home := \"Home_Switch\", Count := \"Encoder\",\n    Position => \"Act_Pos\", Velocity => \"Act_Speed\");"),
+            TpoType::NeoPixel => format!(
+                "// A green bar graph of the level, on a dim blue background:\n\"{instance}\"(Enable := TRUE, Mode := 3, Value := \"Level_pct\",\n    Color := 16#00FF00, Color2 := 16#000010);\n// Or set LEDs one by one (#i: an Int in Temp):\nFOR #i := 0 TO 7 DO\n    \"{instance}\"(Enable := TRUE, Mode := 6, Index := #i, Color := 16#FF8000, Set := TRUE);\nEND_FOR;"
+            ),
         }
     }
 }
 
 /// TPOs planned in the spec but not built yet, shown greyed out in the IDE.
-pub const PLANNED: &[&str] = &["NeoPixel LED string"];
+pub const PLANNED: &[&str] = &[];
 
 #[cfg(test)]
 mod tests {

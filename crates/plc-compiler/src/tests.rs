@@ -659,6 +659,7 @@ fn bad_start_values_are_reported() {
 struct FastHw {
     counts: std::collections::HashMap<u8, i32>,
     steppers: std::collections::HashMap<u8, plc_vm::hsio::StepGen>,
+    pixels: std::collections::HashMap<u8, Vec<u8>>,
 }
 
 impl plc_vm::runtime::Gpio for FastHw {
@@ -679,6 +680,9 @@ impl plc_vm::runtime::Gpio for FastHw {
     }
     fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
         self.steppers.entry(gpio).or_default().set(target, speed);
+    }
+    fn write_pixels(&mut self, gpio: u8, bytes: &[u8]) {
+        self.pixels.insert(gpio, bytes.to_vec());
     }
 }
 
@@ -883,4 +887,92 @@ fn encoder_position_and_speed() {
     s.set("\"Cnt\"", s.get("\"Cnt\"") + 100.0);
     s.run(10);
     assert_eq!(s.get("\"Pos\""), 9.0);
+}
+
+#[test]
+fn neopixel_effects_reach_the_string() {
+    use plc_core::io::{IoChannel, IoMode};
+    let mut p = st_project(
+        &[("i", "Int")],
+        "IF \"Mode\" = 6 THEN\n    FOR #i := 0 TO 3 DO\n        \"Strip_1\"(Enable := \"En\", Mode := 6, Index := #i, Color := SHL(IN := DWORD#16#10, N := #i), Set := TRUE);\n    END_FOR;\nELSE\n    \"Strip_1\"(Enable := \"En\", Mode := \"Mode\", Color := 16#FF8000, Color2 := 16#000010, Value := \"Val\");\nEND_IF;\n",
+    );
+    for (n, t, a) in [("En", "Bool", "%M0.0"), ("Mode", "Int", "%MW2"), ("Val", "Real", "%MD4")] {
+        tag(&mut p, n, t, a);
+    }
+    p.io.push(IoChannel::new(4, IoMode::NeoPixel));
+    p.reassign_io();
+    let start = vec![start("Count", "4"), start("Brightness", "100.0"), start("Speed", "2.0"), start("Pin", "4")];
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start }));
+    assert!(plc_core::validate::check(&p).iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{:?}", plc_core::validate::check(&p));
+    let mut s = Sim::new(&p);
+    let image = crate::build_image(&p, &s.c).unwrap();
+    assert!(image.io.iter().any(|io| io.kind == plc_vm::image::IoKind::NeoPixel));
+    let mut hw = FastHw::default();
+    let px = |hw: &FastHw| hw.pixels[&4].chunks(3).map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>();
+    // Disabled: dark.
+    s.set("\"Mode\"", 1.0);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(px(&hw), vec![[0, 0, 0]; 4]);
+    // Solid orange, sent as GRB.
+    s.set("\"En\"", 1.0);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(px(&hw), vec![[0x80, 0xFF, 0]; 4]);
+    // RGB order, half brightness.
+    s.set("\"Strip_1\".ColorOrder", 1.0);
+    s.set("\"Strip_1\".Brightness", 50.0);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(px(&hw), vec![[128, 64, 0]; 4]);
+    s.set("\"Strip_1\".ColorOrder", 0.0);
+    s.set("\"Strip_1\".Brightness", 100.0);
+    // Bar graph: 62.5 % of 4 LEDs is two and a half.
+    s.set("\"Mode\"", 3.0);
+    s.set("\"Val\"", 62.5);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(px(&hw), vec![[0x80, 0xFF, 0], [0x80, 0xFF, 0], [0x40, 0x80, 8], [0, 0, 0x10]]);
+    // Chase at 2 LEDs/s: the head moves two LEDs a second, with a tail.
+    s.set("\"Mode\"", 4.0);
+    s.run_hw(10, &image.io, &mut hw);
+    let head = |hw: &FastHw| px(hw).iter().position(|c| *c == [0x80, 0xFF, 0]).unwrap();
+    let h0 = head(&hw);
+    s.run_hw(500, &image.io, &mut hw);
+    assert_eq!(head(&hw), (h0 + 1) % 4);
+    assert_eq!(px(&hw)[(h0 + 4) % 4], [0x33, 0x66, 0x0A], "tail: 40 % of the way to Color");
+    // Blink at 2 Hz: Color, then Color2, a quarter second apart.
+    s.set("\"Mode\"", 2.0);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..10 {
+        s.run_hw(50, &image.io, &mut hw);
+        seen.insert(px(&hw)[0]);
+    }
+    assert_eq!(seen.len(), 2);
+    // Rainbow: every LED a different colour.
+    s.set("\"Mode\"", 5.0);
+    s.run_hw(10, &image.io, &mut hw);
+    let c = px(&hw);
+    assert!(c[0] != c[1] && c[1] != c[2] && c[2] != c[3]);
+    // Manual: LED i gets 16#10 << i.
+    s.set("\"Mode\"", 6.0);
+    s.run_hw(10, &image.io, &mut hw);
+    assert_eq!(px(&hw), vec![[0, 0, 0x10], [0, 0, 0x20], [0, 0, 0x40], [0, 0, 0x80]]);
+    // STOP switches the string off.
+    plc_vm::runtime::outputs_off(&image.io, &mut hw);
+    assert!(hw.pixels[&4].is_empty());
+}
+
+#[test]
+fn neopixel_pins_are_checked() {
+    use plc_core::io::{IoChannel, IoMode};
+    use plc_core::validate::{check as validate, Severity};
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    p.io.push(IoChannel::new(4, IoMode::NeoPixel));
+    let errors = |p: &Project| validate(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
+    assert!(errors(&p).iter().any(|m| m.contains("no TPO_NeoPixel has Pin = 4")));
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")] }));
+    assert!(errors(&p).is_empty(), "{:?}", errors(&p));
+    p.add_block("Strip_2", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")] }));
+    assert!(errors(&p).iter().any(|m| m.contains("2 TPO_NeoPixel objects")));
+    // On a Pi, only SPI0 MOSI (GPIO10) can drive a string.
+    let pi = plc_core::io::Device::RaspberryPi4;
+    assert!(IoMode::NeoPixel.supported_by(&pi.pin(10).unwrap()));
+    assert!(!IoMode::NeoPixel.supported_by(&pi.pin(4).unwrap()));
 }

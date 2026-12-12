@@ -33,6 +33,8 @@ pub struct Sim {
     /// Simulated encoders and steppers, by first GPIO.
     pub encoders: Vec<SimEncoder>,
     pub steppers: Vec<SimStepper>,
+    /// NeoPixel strings: GPIO and the address of their pixel buffer.
+    pub leds: Vec<(u8, u32)>,
 }
 
 /// An encoder in the simulation: turned by hand from the panel, or spinning.
@@ -105,7 +107,11 @@ impl Sim {
             fault: None,
             encoders: Vec::new(),
             steppers: Vec::new(),
+            leds: Vec::new(),
         };
+        if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
+            s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
+        }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
             let addrs: Vec<u32> = ch.addresses().iter().filter_map(|a| tag_address(&a.0).ok()).collect();
@@ -259,6 +265,39 @@ fn lamp(ui: &mut egui::Ui, on: bool) {
     let c = rect.center();
     let fill = if on { Color32::from_rgb(40, 200, 70) } else { ui.visuals().extreme_bg_color };
     ui.painter().circle(c, 6.0, fill, egui::Stroke::new(1.0, ui.visuals().weak_text_color()));
+}
+
+/// The colours of a NeoPixel string as RGB, as the LEDs would show them.
+fn led_colors(sim: &Sim, addr: u32) -> Vec<[u8; 3]> {
+    if !sim.running() {
+        return Vec::new();
+    }
+    let mem = &sim.plc.vm.mem;
+    let base = addr - 8 * plc_vm::stdfb::NEO_HEADER;
+    let rgb_order = sim.plc.vm.read(Ty::I16, base + 8 * 32).unwrap_or(0) == 1;
+    plc_vm::runtime::pixel_bytes(mem, addr)
+        .chunks(3)
+        .map(|c| if rgb_order { [c[0], c[1], c[2]] } else { [c[1], c[0], c[2]] })
+        .collect()
+}
+
+/// A row of LEDs, wrapping. The eye sees LED light roughly as gamma 1/2.2: a LED at
+/// 30 % looks far brighter than 30 % grey, so the drawing applies it.
+fn led_strip(ui: &mut egui::Ui, colors: &[[u8; 3]]) {
+    let n = colors.len().max(1);
+    let d = 11.0;
+    let per_row = ((ui.available_width() / d) as usize).clamp(8, 40);
+    let rows = n.div_ceil(per_row);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(per_row.min(n) as f32 * d, rows as f32 * d), Sense::hover());
+    let shown = |v: u8| ((v as f32 / 255.0).powf(1.0 / 2.2) * 255.0) as u8;
+    for i in 0..n {
+        let c = rect.min + Vec2::new((i % per_row) as f32 * d + d / 2.0, (i / per_row) as f32 * d + d / 2.0);
+        let fill = match colors.get(i) {
+            Some(&[r, g, b]) if r | g | b != 0 => Color32::from_rgb(shown(r), shown(g), shown(b)),
+            _ => ui.visuals().extreme_bg_color,
+        };
+        ui.painter().circle(c, d / 2.0 - 1.0, fill, egui::Stroke::new(0.5, ui.visuals().weak_text_color()));
+    }
 }
 
 /// The simulator panel.
@@ -430,6 +469,19 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                                     ui.label(RichText::new(text).monospace().color(if moving { pal.live_on } else { pal.text }))
                                         .on_hover_text(format!("Position {} steps; target {}; speed {} steps/s", st.pos, st.target, st.speed));
                                 }
+                                None => {
+                                    ui.label(RichText::new("download to simulate").weak());
+                                }
+                            }
+                            ui.end_row();
+                        }
+                        IoMode::NeoPixel => {
+                            any = true;
+                            let strip = project.neopixels_on(ch.gpio).first().map(|b| b.name.clone());
+                            ui.label(RichText::new(format!("GPIO{}", ch.gpio)).monospace()).on_hover_text("NeoPixel LED string");
+                            ui.label(strip.map(|n| format!("\"{n}\"")).unwrap_or_default());
+                            match sim.leds.iter().find(|l| l.0 == ch.gpio) {
+                                Some(&(_, addr)) => led_strip(ui, &led_colors(sim, addr)),
                                 None => {
                                     ui.label(RichText::new("download to simulate").weak());
                                 }

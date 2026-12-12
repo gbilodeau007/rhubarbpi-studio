@@ -36,7 +36,7 @@ pub struct Diagnostic {
 }
 
 /// Standard function blocks that may be declared as multi-instances.
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -201,6 +201,17 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let strings: Vec<u8> = p.io.iter().filter(|c| c.mode == IoMode::NeoPixel).map(|c| c.gpio).collect();
+        for g in &strings {
+            match p.neopixels_on(*g).len() {
+                0 => self.err(Location::Io, format!("GPIO{g}"), format!("no TPO_NeoPixel has Pin = {g}: add a NeoPixel technology object and pick this pin")),
+                1 => {}
+                n => self.err(Location::Io, format!("GPIO{g}"), format!("{n} TPO_NeoPixel objects have Pin = {g}; one string can have only one")),
+            }
+        }
+        if strings.len() > crate::io::MAX_LED_STRINGS {
+            self.err(Location::Io, "", format!("{} NeoPixel strings; at most {} are supported", strings.len(), crate::io::MAX_LED_STRINGS));
+        }
         if fast > crate::io::MAX_FAST {
             self.err(Location::Io, "", format!("{fast} encoders and steppers; at most {} are supported", crate::io::MAX_FAST));
         }
@@ -326,6 +337,14 @@ impl<'a> Checker<'a> {
                         self.err(loc.clone(), "", format!("start value for '{}', which \"{fb}\" does not have", sv.name));
                     } else if sv.value.trim().is_empty() {
                         self.err(loc.clone(), "", format!("start value for '{}' is empty", sv.name));
+                    }
+                }
+                if let Some(pin) = Project::neopixel_pin(b) {
+                    let channel = u8::try_from(pin).ok().and_then(|g| self.p.io.iter().find(|c| c.gpio == g));
+                    if pin < 0 {
+                        self.warn(loc.clone(), "Pin", "not connected to a NeoPixel channel; pick one on the object's page");
+                    } else if !channel.is_some_and(|c| c.mode == crate::io::IoMode::NeoPixel) {
+                        self.warn(loc.clone(), "Pin", format!("GPIO{pin} is not set to NeoPixel LEDs in the device configuration"));
                     }
                 }
             }

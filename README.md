@@ -167,6 +167,9 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - A servo output sends 50 Hz pulses; its word (`%QW`) is the pulse width in µs. On a Pico, two pins on the
     same PWM slice (GPIO 0/1, 2/3, … 14/15, 16/17, …) must run at the same frequency, so a servo and a 1 kHz PWM
     output can't share one.
+  - A NeoPixel channel drives a string of WS2812B LEDs, set from its `TPO_NeoPixel` object (no process image
+    address). On a Pico, any pin and up to 4 strings; on a Raspberry Pi, one string on GPIO10 (SPI0 MOSI:
+    enable SPI with `sudo raspi-config`).
   - Addresses (`%I0.0`, `%Q0.0`, `%IW64`, `%QW64`) are assigned automatically, and tags follow their pin when addresses shift.
 
   ![Device configuration for a Pico with a stepper on GPIO10 (DIR on GPIO11) using %QD128 target, %QD132 speed and %ID128 position, each with a tag; a KY-040 knob on GPIO12/13 at %ID136, a belt encoder on GPIO18/19 at %ID144, and the second pins shown as "DIR of GPIO10" and "B of GPIO12"](docs/screenshots/device-config-motion.png)
@@ -215,15 +218,22 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
     MinValue and MaxValue, stopping or wrapping at the ends; Set loads SetValue.
   - **Encoder, motor/machine position (`TPO_EncPos`):** turns an encoder count into Position and Velocity in
     units (CountsPerUnit), with homing and a smoothing filter.
+  - **NeoPixel LED string (`TPO_NeoPixel`):** up to 300 WS2812B LEDs. Mode picks the effect: solid Color,
+    blinking between Color and Color2, a bar graph of Value % (the LED at the edge partly lit), a chase, a
+    rainbow, or manual, where Set stores Color in LED Index (-1 = all). Brightness scales every colour (mind the
+    5 V supply: about 60 mA per LED at full white); Speed sets the blink, chase or rainbow rate; ColorOrder is
+    GRB or RGB. The page picks the NeoPixel channel it drives. The device sends the colours only when they
+    change, in the background (PIO and DMA on a Pico, SPI on a Pi), so a long string doesn't slow the scan.
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
-    move towards their target at the commanded speed.
-  - Planned: NeoPixel LED strings.
+    move towards their target at the commanded speed; LED strings are drawn as they would light.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
   ![Technology object page for a stepper motor, online with the simulator, mid-move: the TPO_Stepper box with Move TRUE, Position 140 mm and ActSteps 11324, braking at 1480 steps/s towards Target 11200; the configuration (80 steps/mm, 50 mm/s, 100 mm/s²) and the Stepper channel on GPIO10 + DIR GPIO11, marked connected. The simulator panel shows the stepper moving back at 1480 steps/s](docs/screenshots/tpo-stepper.png)
 
   ![Technology object page for a belt encoder, online with the simulator: the encoder spinning at 320 counts/s reads 8.0 mm/s at 40 counts/mm, at 32.75 mm from where it was homed; the page lists both Encoder channels, with GPIO18 + B GPIO19 marked connected](docs/screenshots/tpo-encoder.png)
+
+  ![Technology object page for a NeoPixel string, online with the simulator: the TPO_NeoPixel box in bar-graph mode (Mode 3, green on dim blue) with Value 66.9 %, and its configuration of 10 LEDs at 30 % brightness. The simulator panel shows that string with six LEDs lit green and most of a seventh, and a second string of 24 LEDs in rainbow mode while the motor runs](docs/screenshots/tpo-neopixel.png)
 
   ![Technology object page for an RC servo following a tank level in percent: Move TRUE, Position 63.3 %, the ramped ActPos at 60.5 % and its 1605 µs pulse, the configuration with the unit set to percent, and GPIO16 listed as the servo output it drives; the simulator panel shows the same pulse as a bar](docs/screenshots/tpo-servo.png)
 

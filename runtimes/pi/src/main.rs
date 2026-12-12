@@ -177,6 +177,83 @@ struct PiGpio {
     /// PWM pins and their frequency; software PWM, so any pin works.
     pwm: HashMap<u8, (rppal::gpio::OutputPin, f64, u16)>,
     fast: Option<FastThread>,
+    leds: Option<LedThread>,
+}
+
+/// SPI bit rate for NeoPixels: three SPI bits per LED bit gives WS2812's 800 kHz.
+const LED_SPI_HZ: u32 = 2_400_000;
+
+/// A NeoPixel frame as SPI bytes: each LED bit becomes 110 (one) or 100 (zero), then
+/// ~300 µs low to latch.
+fn ws2812_spi(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + bytes.len() * 3 + 90);
+    out.push(0);
+    for &b in bytes {
+        let mut bits: u32 = 0;
+        for i in (0..8).rev() {
+            bits = (bits << 3) | if b >> i & 1 == 1 { 0b110 } else { 0b100 };
+        }
+        out.extend_from_slice(&bits.to_be_bytes()[1..]);
+    }
+    out.resize(out.len() + 90, 0);
+    out
+}
+
+/// Sends NeoPixel frames on SPI0 (MOSI = GPIO10) from its own thread, so a long string
+/// does not hold up the scan.
+struct LedThread {
+    tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    /// The last frame handed to the thread.
+    last: Vec<u8>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LedThread {
+    fn start() -> Option<LedThread> {
+        use rppal::spi::{Bus, Mode, SlaveSelect, Spi};
+        let mut spi = match Spi::new(Bus::Spi0, SlaveSelect::Ss0, LED_SPI_HZ, Mode::Mode0) {
+            Ok(s) => s,
+            Err(e) => {
+                log(&format!("NeoPixel: SPI0 not available ({e}); enable SPI with raspi-config"));
+                return None;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let handle = std::thread::Builder::new()
+            .name("leds".into())
+            .spawn(move || {
+                for frame in rx {
+                    if let Err(e) = spi.write(&ws2812_spi(&frame)) {
+                        log(&format!("NeoPixel: {e}"));
+                    }
+                }
+            })
+            .ok()?;
+        Some(LedThread { tx: Some(tx), last: Vec::new(), handle: Some(handle) })
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let Some(tx) = &self.tx else { return };
+        if bytes.is_empty() {
+            // STOP: all off, and wait for room so it is not lost.
+            if self.last.iter().any(|b| *b != 0) {
+                self.last.fill(0);
+                let _ = tx.send(self.last.clone());
+            }
+        } else if bytes != self.last && tx.try_send(bytes.to_vec()).is_ok() {
+            // When the thread is still busy the next scan tries again.
+            self.last = bytes.to_vec();
+        }
+    }
+}
+
+impl Drop for LedThread {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 impl PiGpio {
@@ -199,8 +276,18 @@ impl Gpio for PiGpio {
         self.pwm.clear();
         self.fast = None;
         self.fast = FastThread::start(io, self.gpio.as_ref());
+        self.leds = None;
+        if self.gpio.is_some() && io.iter().any(|p| p.kind == IoKind::NeoPixel && p.gpio == 10) {
+            self.leds = LedThread::start();
+        }
         let Some(g) = &self.gpio else { return };
         for p in io {
+            if p.kind == IoKind::NeoPixel {
+                if p.gpio != 10 {
+                    log(&format!("GPIO{}: NeoPixel strings need GPIO10 (SPI0 MOSI)", p.gpio));
+                }
+                continue;
+            }
             let pin = match g.get(p.gpio) {
                 Ok(pin) => pin,
                 Err(e) => {
@@ -229,6 +316,7 @@ impl Gpio for PiGpio {
                 IoKind::AnalogIn => log(&format!("GPIO{}: the Raspberry Pi has no analog inputs", p.gpio)),
                 // Owned by the fast I/O thread.
                 IoKind::Encoder { .. } | IoKind::Stepper { .. } => {}
+                IoKind::NeoPixel => {}
             }
         }
     }
@@ -271,6 +359,12 @@ impl Gpio for PiGpio {
 
     fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
         FAST.set_stepper(gpio, target, speed);
+    }
+
+    fn write_pixels(&mut self, gpio: u8, bytes: &[u8]) {
+        if let (10, Some(l)) = (gpio, &mut self.leds) {
+            l.write(bytes);
+        }
     }
 }
 
@@ -433,5 +527,20 @@ fn main() {
     if let Err(e) = r {
         eprintln!("plc-runtime: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ws2812_bits_on_spi() {
+        let out = super::ws2812_spi(&[0x80, 0x01]);
+        // Leading low byte, 3 bytes per LED byte, then the latch.
+        assert_eq!(out.len(), 1 + 6 + 90);
+        // 1 then seven 0s: 110 100 100 100 100 100 100 100
+        assert_eq!(&out[1..4], &[0b1101_0010, 0b0100_1001, 0b0010_0100]);
+        // seven 0s then 1: 100 100 100 100 100 100 100 110
+        assert_eq!(&out[4..7], &[0b1001_0010, 0b0100_1001, 0b0010_0110]);
+        assert!(out[7..].iter().all(|b| *b == 0));
     }
 }

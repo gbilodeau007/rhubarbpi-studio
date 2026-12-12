@@ -17,6 +17,7 @@ enum ModeChoice {
     Servo,
     Encoder,
     Stepper,
+    Leds,
 }
 
 impl ModeChoice {
@@ -30,10 +31,11 @@ impl ModeChoice {
             Some(IoMode::ServoOut) => ModeChoice::Servo,
             Some(IoMode::Encoder { .. }) => ModeChoice::Encoder,
             Some(IoMode::Stepper { .. }) => ModeChoice::Stepper,
+            Some(IoMode::NeoPixel) => ModeChoice::Leds,
         }
     }
 
-    const ALL: [ModeChoice; 8] = [
+    const ALL: [ModeChoice; 9] = [
         ModeChoice::Unused,
         ModeChoice::In,
         ModeChoice::Out,
@@ -42,6 +44,7 @@ impl ModeChoice {
         ModeChoice::Servo,
         ModeChoice::Encoder,
         ModeChoice::Stepper,
+        ModeChoice::Leds,
     ];
 
     /// The mode, with the second pin of two-pin modes left at 0 (see [`second_default`]).
@@ -55,6 +58,7 @@ impl ModeChoice {
             ModeChoice::Servo => Some(IoMode::ServoOut),
             ModeChoice::Encoder => Some(IoMode::Encoder { b: 0 }),
             ModeChoice::Stepper => Some(IoMode::Stepper { dir: 0 }),
+            ModeChoice::Leds => Some(IoMode::NeoPixel),
         }
     }
 
@@ -68,6 +72,7 @@ impl ModeChoice {
             ModeChoice::Servo => "Servo output",
             ModeChoice::Encoder => "Encoder (A/B)",
             ModeChoice::Stepper => "Stepper (STEP/DIR)",
+            ModeChoice::Leds => "NeoPixel LEDs",
         }
     }
 }
@@ -118,8 +123,8 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
             ctx.status = Some(format!("Target changed to {}. Pins it lacks are flagged in the check results.", p.device.label()));
         }
         let note = match p.device.family() {
-            Family::RaspberryPi => "Runs as a Linux process. No analog inputs; PWM on GPIO12/13/18/19.",
-            Family::Pico => "Runs as firmware. ADC on GPIO26–28; PWM on every pin.",
+            Family::RaspberryPi => "Runs as a Linux process. No analog inputs; PWM on GPIO12/13/18/19; NeoPixels on GPIO10 (SPI0, enable SPI).",
+            Family::Pico => "Runs as firmware. ADC on GPIO26–28; PWM on every pin; up to 4 NeoPixel strings.",
         };
         ui.label(RichText::new(note).weak());
     });
@@ -195,6 +200,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                     let m = p.io[i].mode;
                     m.second_pin().map(|s| second_choices(p, pin.gpio, &m, Some(s.0)))
                 });
+                let strip = p.neopixels_on(pin.gpio).first().map(|b| b.name.clone());
                 match idx {
                     Some(i) => {
                         let ch = &mut p.io[i];
@@ -234,6 +240,16 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                                     }
                                 }
                             }
+                            IoMode::NeoPixel => match &strip {
+                                Some(name) => {
+                                    ui.label(RichText::new(format!("driven by \"{name}\"")).color(pal.live_on));
+                                }
+                                None => {
+                                    ui.label(RichText::new("no NeoPixel object yet").color(pal.warning)).on_hover_text(
+                                        "Add a NeoPixel LED string under Technology objects and pick this pin on its page.",
+                                    );
+                                }
+                            },
                             _ => {}
                         });
                         let addrs = ch.addresses();

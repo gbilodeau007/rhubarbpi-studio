@@ -9,6 +9,8 @@ pub const ANALOG_START_BYTE: u32 = 64;
 pub const FAST_START_BYTE: u32 = 128;
 /// Most encoder and stepper channels (matches the runtimes).
 pub const MAX_FAST: usize = 15;
+/// Most NeoPixel strings on a Pico (one on a Pi, on SPI0 MOSI).
+pub const MAX_LED_STRINGS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
@@ -36,6 +38,8 @@ pub struct PinInfo {
     pub header_pin: Option<u8>,
     pub analog_in: bool,
     pub hw_pwm: bool,
+    /// Can drive a NeoPixel string (any Pico pin; SPI0 MOSI on a Pi).
+    pub led_string: bool,
     /// Extra description, e.g. "onboard LED", "ADC0", "I2C1 SDA".
     pub note: &'static str,
 }
@@ -80,6 +84,7 @@ impl Device {
                     header_pin: Some(header),
                     analog_in: false,
                     hw_pwm: matches!(gpio, 12 | 13 | 18 | 19),
+                    led_string: gpio == 10,
                     note,
                 })
                 .collect(),
@@ -91,6 +96,7 @@ impl Device {
                         header_pin: Some(header),
                         analog_in: matches!(gpio, 26..=28),
                         hw_pwm: true,
+                        led_string: true,
                         note: match gpio {
                             26 => "ADC0",
                             27 => "ADC1",
@@ -102,7 +108,7 @@ impl Device {
                 // On the non-W boards GPIO25 drives the onboard LED. On W boards the LED
                 // hangs off the wireless chip and is not a plain GPIO.
                 if matches!(self, Device::Pico | Device::Pico2) {
-                    v.push(PinInfo { gpio: 25, header_pin: None, analog_in: false, hw_pwm: true, note: "onboard LED" });
+                    v.push(PinInfo { gpio: 25, header_pin: None, analog_in: false, hw_pwm: true, led_string: false, note: "onboard LED" });
                 }
                 v
             }
@@ -198,6 +204,8 @@ pub enum IoMode {
     /// Stepper driver, STEP on this pin and DIR on `dir`: a target position and a
     /// speed (DInt outputs), and the position reached (DInt input).
     Stepper { dir: u8 },
+    /// NeoPixel (WS2812) LED string: driven by the TPO_NeoPixel whose Pin is this GPIO.
+    NeoPixel,
 }
 
 impl IoMode {
@@ -210,6 +218,7 @@ impl IoMode {
             IoMode::ServoOut => "Servo output",
             IoMode::Encoder { .. } => "Encoder (A/B)",
             IoMode::Stepper { .. } => "Stepper (STEP/DIR)",
+            IoMode::NeoPixel => "NeoPixel LEDs",
         }
     }
 
@@ -238,6 +247,7 @@ impl IoMode {
             IoMode::DigitalOut | IoMode::Stepper { .. } => true,
             // Linux can do software PWM on any pin, but the IDE only offers hardware PWM.
             IoMode::PwmOut { .. } | IoMode::ServoOut => pin.hw_pwm,
+            IoMode::NeoPixel => pin.led_string,
         }
     }
 }
@@ -265,6 +275,7 @@ impl IoChannel {
             IoMode::DigitalIn { .. } | IoMode::DigitalOut => "Bool",
             IoMode::AnalogIn | IoMode::PwmOut { .. } | IoMode::ServoOut => "Int",
             IoMode::Encoder { .. } | IoMode::Stepper { .. } => "DInt",
+            IoMode::NeoPixel => return Vec::new(),
         };
         let mut v = vec![(self.address.clone(), "", ty)];
         if let IoMode::Stepper { .. } = self.mode
@@ -303,6 +314,11 @@ pub fn assign_addresses(channels: &mut [IoChannel]) {
             IoMode::PwmOut { .. } | IoMode::ServoOut => {
                 aq += 1;
                 Address::word(Area::Q, ANALOG_START_BYTE + 2 * (aq - 1))
+            }
+            // No process image: the LEDs are set through their TPO_NeoPixel.
+            IoMode::NeoPixel => {
+                c.address = String::new();
+                continue;
             }
             IoMode::Encoder { .. } | IoMode::Stepper { .. } => {
                 fast += 1;

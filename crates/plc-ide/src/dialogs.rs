@@ -358,6 +358,16 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 }
                 if buttons(ui, "OK", problem.is_none(), &mut keep) {
                     let id = app.project.add_block(&d.name, d.number, BlockKind::Db(DataBlock::instance(d.ty.fb_name())));
+                    // A new LED string takes the one NeoPixel pin no other string uses.
+                    if d.ty == plc_core::tpo::TpoType::NeoPixel {
+                        let p = &app.project;
+                        let free: Vec<u8> = p.io.iter().filter(|c| c.mode == plc_core::io::IoMode::NeoPixel && p.neopixels_on(c.gpio).is_empty()).map(|c| c.gpio).collect();
+                        if let ([g], Some(b)) = (free.as_slice(), app.project.block_mut(id))
+                            && let BlockKind::Db(DataBlock::Instance { start, .. }) = &mut b.kind
+                        {
+                            start.push(StartValue { name: "Pin".into(), value: g.to_string() });
+                        }
+                    }
                     app.mark_discrete();
                     app.open_tab(Tab::Block(id));
                     keep = false;

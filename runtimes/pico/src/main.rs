@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+mod leds;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -19,7 +21,8 @@ use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash, ERASE_SIZE};
 use embassy_rp::gpio::{AnyPin, Flex, Level, Pull as GpioPull};
 use embassy_rp::multicore::{spawn_core1, Stack};
-use embassy_rp::peripherals::{FLASH, USB};
+use embassy_rp::peripherals::{FLASH, PIO0, USB};
+use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_time::{Duration, Instant, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
@@ -33,6 +36,7 @@ use plc_vm::runtime::{Gpio, ANALOG_FULL_SCALE};
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
     ADC_IRQ_FIFO => adc::InterruptHandler;
+    PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
 });
 
 #[cfg(not(feature = "rp2350"))]
@@ -194,6 +198,7 @@ enum PinUse {
 struct PicoGpio {
     pins: [PinUse; PINS],
     adc: Adc<'static, adc::Async>,
+    leds: leds::Leds,
 }
 
 /// Divider (in 1/16) and TOP for a PWM frequency.
@@ -240,6 +245,7 @@ impl Gpio for PicoGpio {
         for g in 0..PINS {
             self.release(g);
         }
+        self.leds.configure(io.iter().filter(|p| p.kind == IoKind::NeoPixel).map(|p| p.gpio));
         let mut fast = Vec::new();
         for p in io {
             let g = p.gpio as usize;
@@ -302,6 +308,8 @@ impl Gpio for PicoGpio {
                     }
                     fast.push((plc_vm::hsio::KIND_STEPPER, p.gpio, dir));
                 }
+                // Taken by the PIO above.
+                IoKind::NeoPixel => {}
             }
         }
         FAST.configure(fast.into_iter());
@@ -313,6 +321,10 @@ impl Gpio for PicoGpio {
 
     fn write_stepper(&mut self, gpio: u8, target: i32, speed: u32) {
         FAST.set_stepper(gpio, target, speed);
+    }
+
+    fn write_pixels(&mut self, gpio: u8, bytes: &[u8]) {
+        self.leds.write(gpio, bytes);
     }
 
     fn read(&mut self, gpio: u8) -> bool {
@@ -361,7 +373,12 @@ async fn main(_spawner: Spawner) {
     // SAFETY: the stack is only handed to core 1, once.
     spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, fast_loop);
 
-    let hw = PicoGpio { pins: core::array::from_fn(|_| PinUse::Free), adc: Adc::new(p.ADC, Irqs, adc::Config::default()) };
+    let Pio { common, sm0, sm1, sm2, sm3, .. } = Pio::new(p.PIO0, Irqs);
+    let hw = PicoGpio {
+        pins: core::array::from_fn(|_| PinUse::Free),
+        adc: Adc::new(p.ADC, Irqs, adc::Config::default()),
+        leds: leds::Leds::new(common, sm0, sm1, sm2, sm3),
+    };
     let store = FlashStore { flash: Flash::new_blocking(p.FLASH) };
     let cfg = Config {
         family: Family::Pico,

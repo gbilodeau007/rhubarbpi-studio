@@ -153,6 +153,8 @@ pub enum StdFb {
     EncDial,
     /// Technology object: encoder measuring a motor or machine position.
     EncPos,
+    /// Technology object: NeoPixel (WS2812) LED string.
+    NeoPixel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

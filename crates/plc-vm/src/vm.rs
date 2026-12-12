@@ -137,6 +137,12 @@ impl InstanceMem for Vm {
     fn get_i16(&self, byte: u32) -> i16 {
         self.read_int(byte, 2) as i16
     }
+    fn get_u8(&self, byte: u32) -> u8 {
+        self.read_int(byte, 1) as u8
+    }
+    fn set_u8(&mut self, byte: u32, v: u8) {
+        self.write_int(byte, 1, v as u64);
+    }
     fn set_i16(&mut self, byte: u32, v: i16) {
         self.write_int(byte, 2, v as u64);
     }

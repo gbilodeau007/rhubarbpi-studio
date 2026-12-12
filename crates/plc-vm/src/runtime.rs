@@ -34,6 +34,17 @@ pub trait Gpio {
     }
     /// Where a stepper should go (steps) and how fast (steps/s; 0 stops it).
     fn write_stepper(&mut self, _gpio: u8, _target: i32, _speed: u32) {}
+    /// LED colours for a NeoPixel string, 3 bytes per LED in wire order. Called every
+    /// cycle: implementations send only when it changed. Empty: switch the LEDs off.
+    fn write_pixels(&mut self, _gpio: u8, _bytes: &[u8]) {}
+}
+
+/// The bytes of a NeoPixel buffer at bit address `addr` in VM memory.
+pub fn pixel_bytes(mem: &[u8], addr: u32) -> &[u8] {
+    let at = (addr / 8) as usize;
+    let Some(h) = mem.get(at..at + 2) else { return &[] };
+    let n = (u16::from_le_bytes([h[0], h[1]]) as usize).min(crate::stdfb::NEO_MAX);
+    mem.get(at + 4..at + 4 + 3 * n).unwrap_or(&[])
 }
 
 /// A Gpio that does nothing: for running a runtime without hardware.
@@ -93,6 +104,7 @@ pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
                 let speed = plc.vm.read(Ty::I32, p.addr + 32).unwrap_or(0) as i32;
                 hw.write_stepper(p.gpio, target, speed.max(0) as u32);
             }
+            IoKind::NeoPixel => hw.write_pixels(p.gpio, pixel_bytes(&plc.vm.mem, p.addr)),
             _ => {}
         }
     }
@@ -105,6 +117,7 @@ pub fn outputs_off(io: &[IoPoint], hw: &mut impl Gpio) {
             IoKind::DigitalOut => hw.write(p.gpio, false),
             IoKind::PwmOut { .. } | IoKind::ServoOut => hw.write_pwm(p.gpio, 0),
             IoKind::Stepper { .. } => hw.write_stepper(p.gpio, 0, 0),
+            IoKind::NeoPixel => hw.write_pixels(p.gpio, &[]),
             _ => {}
         }
     }

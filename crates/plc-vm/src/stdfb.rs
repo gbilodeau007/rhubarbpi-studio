@@ -1,5 +1,6 @@
 //! IEC standard function blocks (timers, counters, edge detectors) and the technology
-//! objects (TPOs): ramp function generator, RC servo, stepper motor and encoders.
+//! objects (TPOs): ramp function generator, RC servo, stepper motor, encoders and
+//! NeoPixel LED strings.
 //!
 //! Each has a fixed instance layout. The compiler uses [`fields`] to reach parameters
 //! such as `#tmr.Q`; the VM uses the same offsets.
@@ -157,9 +158,37 @@ const POS_HOMED: u32 = 45;
 const POS_LAST: u32 = 48;
 const POS_INIT: u32 = 56;
 
+/// Most LEDs in a NeoPixel string.
+pub const NEO_MAX: usize = 300;
+const NEO: &[Field] = &[
+    ("Enable", Ty::Bool, 0, Param::In),
+    ("Set", Ty::Bool, 1, Param::In),
+    ("Index", Ty::I16, 2, Param::In),
+    ("Mode", Ty::I16, 4, Param::In),
+    ("Color", Ty::U32, 8, Param::In),
+    ("Color2", Ty::U32, 12, Param::In),
+    ("Value", Ty::F32, 16, Param::In),
+    ("Active", Ty::Bool, 20, Param::Out),
+    ("Count", Ty::I16, 22, Param::Config),
+    ("Brightness", Ty::F32, 24, Param::Config),
+    ("Speed", Ty::F32, 28, Param::Config),
+    ("ColorOrder", Ty::I16, 32, Param::Config),
+    ("Pin", Ty::I16, 34, Param::Config),
+];
+// Internal: animation phase, time of the last call, called before.
+const NEO_PHASE: u32 = 36;
+const NEO_LAST: u32 = 40;
+const NEO_INIT: u32 = 48;
+/// What the runtime sends: the LED count (u16) here, then 3 bytes per LED in wire
+/// order with the brightness applied, from [`NEO_HEADER`] + 4.
+pub const NEO_HEADER: u32 = 56;
+const NEO_WIRE: u32 = NEO_HEADER + 4;
+/// The colours set in manual mode (RGB, 3 bytes per LED), kept between calls.
+const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
+
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 13] = [
+    pub const ALL: [StdFb; 14] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -173,6 +202,7 @@ impl StdFb {
         StdFb::Stepper,
         StdFb::EncDial,
         StdFb::EncPos,
+        StdFb::NeoPixel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -190,6 +220,7 @@ impl StdFb {
             StdFb::Stepper => "TPO_Stepper",
             StdFb::EncDial => "TPO_EncDial",
             StdFb::EncPos => "TPO_EncPos",
+            StdFb::NeoPixel => "TPO_NeoPixel",
         }
     }
 
@@ -208,6 +239,7 @@ impl StdFb {
             StdFb::Stepper => 80,
             StdFb::EncDial => 56,
             StdFb::EncPos => 64,
+            StdFb::NeoPixel => (NEO_RAW + 3 * NEO_MAX as u32).next_multiple_of(8),
         }
     }
 
@@ -224,6 +256,7 @@ impl StdFb {
             StdFb::Stepper => STEPPER,
             StdFb::EncDial => ENC_DIAL,
             StdFb::EncPos => ENC_POS,
+            StdFb::NeoPixel => NEO,
         }
     }
 
@@ -240,7 +273,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel => "Enable",
         }
     }
 
@@ -252,6 +285,7 @@ impl StdFb {
             StdFb::RcServo | StdFb::Stepper => "InPos",
             StdFb::EncDial => "Changed",
             StdFb::EncPos => "Homed",
+            StdFb::NeoPixel => "Active",
             _ => "Q",
         }
     }
@@ -267,6 +301,13 @@ pub trait InstanceMem {
     fn set_i16(&mut self, byte: u32, v: i16);
     fn get_i64(&self, byte: u32) -> i64;
     fn set_i64(&mut self, byte: u32, v: i64);
+    fn get_u8(&self, byte: u32) -> u8 {
+        self.get_i16(byte) as u16 as u8
+    }
+    fn set_u8(&mut self, byte: u32, v: u8) {
+        let hi = self.get_i16(byte) as u16 & 0xFF00;
+        self.set_i16(byte, (hi | v as u16) as i16);
+    }
     fn get_f32(&self, byte: u32) -> f32 {
         f32::from_bits(self.get_i32(byte) as u32)
     }
@@ -293,6 +334,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::Stepper => stepper(m, at, now),
         StdFb::EncDial => enc_dial(m, at),
         StdFb::EncPos => enc_pos(m, at, now),
+        StdFb::NeoPixel => neopixel(m, at, now),
     }
 }
 
@@ -500,6 +542,102 @@ fn enc_pos(m: &mut impl InstanceMem, at: u32, now: i64) {
     }
     m.set_i32(at + POS_LAST_COUNT, count);
     m.set_bool(at + 16, m.get_bool(at) && m.get_bool(at + POS_HOMED));
+}
+
+/// NeoPixel modes, by value of the Mode input.
+pub const NEO_MODES: &[&str] = &["off", "solid", "blink", "bar graph", "chase", "rainbow", "manual"];
+
+fn rgb(c: u32) -> [f32; 3] {
+    [((c >> 16) & 0xFF) as f32, ((c >> 8) & 0xFF) as f32, (c & 0xFF) as f32]
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/// Fully saturated colour for a hue of 0..1.
+fn hue(h: f32) -> [f32; 3] {
+    let h = (h - libm::floorf(h)) * 6.0;
+    let x = 255.0 * (1.0 - libm::fabsf(libm::fmodf(h, 2.0) - 1.0));
+    match h as u32 {
+        0 => [255.0, x, 0.0],
+        1 => [x, 255.0, 0.0],
+        2 => [0.0, 255.0, x],
+        3 => [0.0, x, 255.0],
+        4 => [x, 0.0, 255.0],
+        _ => [255.0, 0.0, x],
+    }
+}
+
+fn neopixel(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let dt = elapsed_s(m, at + NEO_LAST, at + NEO_INIT, now);
+    let count = (m.get_i16(at + 22).max(0) as usize).min(NEO_MAX);
+    let enable = m.get_bool(at);
+    let mode = m.get_i16(at + 4);
+    let (c1, c2) = (m.get_i32(at + 8) as u32, m.get_i32(at + 12) as u32);
+    let speed = m.get_f32(at + 28);
+    let speed = if speed.is_finite() { speed } else { 0.0 };
+    let mut phase = m.get_f32(at + NEO_PHASE) + speed * dt;
+    if !phase.is_finite() || phase.abs() > 1.0e6 {
+        phase = 0.0;
+    }
+    m.set_f32(at + NEO_PHASE, phase);
+    // Manual mode: Set stores Color at Index (or in every LED for Index -1).
+    if mode == 6 && m.get_bool(at + 1) {
+        let idx = m.get_i16(at + 2);
+        let c = c1.to_be_bytes();
+        let range = if idx < 0 { 0..count } else { (idx as usize).min(NEO_MAX)..(idx as usize + 1).min(NEO_MAX) };
+        for i in range {
+            for k in 0..3 {
+                m.set_u8(at + NEO_RAW + 3 * i as u32 + k, c[1 + k as usize]);
+            }
+        }
+    }
+    let frac = |x: f32| x - libm::floorf(x);
+    let value = limit(m.get_f32(at + 16), 0.0, 100.0) / 100.0 * count as f32;
+    let wrap = |x: f32, n: f32| x - n * libm::floorf(x / n);
+    let head = if count > 0 { wrap(libm::floorf(phase), count as f32) } else { 0.0 };
+    let bright = limit(m.get_f32(at + 24), 0.0, 100.0) / 100.0;
+    let grb = m.get_i16(at + 32) != 1;
+    m.set_i16(at + NEO_HEADER, count as i16);
+    m.set_bool(at + 20, enable);
+    for i in 0..count {
+        let fi = i as f32;
+        let color = if !enable {
+            [0.0; 3]
+        } else {
+            match mode {
+                1 => rgb(c1),
+                2 => {
+                    if frac(phase) < 0.5 { rgb(c1) } else { rgb(c2) }
+                }
+                // The LED at the edge of the bar is partly lit.
+                3 => mix(rgb(c2), rgb(c1), limit(value - fi, 0.0, 1.0)),
+                // A head with a fading tail of two.
+                4 => {
+                    let back = wrap(head - fi, count as f32);
+                    let t = match back as u32 {
+                        0 => 1.0,
+                        1 => 0.4,
+                        2 => 0.15,
+                        _ => 0.0,
+                    };
+                    mix(rgb(c2), rgb(c1), t)
+                }
+                5 => hue(phase + fi / count as f32),
+                6 => {
+                    let b = at + NEO_RAW + 3 * i as u32;
+                    [m.get_u8(b) as f32, m.get_u8(b + 1) as f32, m.get_u8(b + 2) as f32]
+                }
+                _ => [0.0; 3],
+            }
+        };
+        let [r, g, b] = color.map(|v| libm::roundf((v * bright).clamp(0.0, 255.0)) as u8);
+        let wire = if grb { [g, r, b] } else { [r, g, b] };
+        for (k, v) in wire.iter().enumerate() {
+            m.set_u8(at + NEO_WIRE + 3 * i as u32 + k as u32, *v);
+        }
+    }
 }
 
 fn timer(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
