@@ -161,7 +161,11 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - Runtime faults (division by zero, array index out of range, a cycle that runs too long) stop the PLC and point to the line or network.
   - **Download** reloads a changed program; the simulated inputs keep their state.
 
-  <img src="docs/screenshots/simulator.png" width="380" alt="Simulator panel in RUN with a 10 ms cycle: Start and Stop inputs with push buttons and a toggle, the Level analog input on a slider at 18000, and the Motor and Led outputs lit as green lamps">
+  The panel follows the target. On a Pico it has analog inputs on sliders; on a Raspberry Pi, which has none, it has
+  only digital inputs, and PWM outputs show their duty cycle as a bar.
+
+  <img src="docs/screenshots/simulator.png" width="380" alt="Simulator panel for a Pico in RUN with a 10 ms cycle: Start and Stop inputs with push buttons and a toggle, the Level analog input on a slider at 18000, and the Motor and Led outputs lit as green lamps">
+  <img src="docs/screenshots/simulator-pi.png" width="380" alt="Simulator panel for a Raspberry Pi 4 in RUN: Start and Stop digital inputs on GPIO2 and GPIO3, the Motor output lit, and the Fan_speed PWM output on GPIO12 shown as a bar at 18432 of 27648">
 
 - **Watch tables (VAT):** named tables of operands (`"Motor"`, `%MW10`, `"Data".motors[2].speed`), saved with the project.
   Each row shows its live value and can be modified on its own; "Modify all ticked" writes several at once.
