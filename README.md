@@ -145,6 +145,9 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - **Monitor:** ladder wires show power flow (green = powered); operands show their values. ST blocks get a value column beside the code. Inside an FB, values come from the instance it was last called with.
   - Runtime faults (division by zero, array index out of range, a cycle that runs too long) stop the PLC and point to the line or network.
   - **Download** reloads a changed program; the simulated inputs keep their state.
+
+  <img src="docs/screenshots/simulator.png" width="380" alt="Simulator panel in RUN with a 10 ms cycle: Start and Stop inputs with push buttons and a toggle, the Level analog input on a slider at 18000, and the Motor and Led outputs lit as green lamps">
+
 - **Watch tables (VAT):** named tables of operands (`"Motor"`, `%MW10`, `"Data".motors[2].speed`), saved with the project.
   Each row shows its live value and can be modified on its own; "Modify all ticked" writes several at once.
 - **Trends:** named charts of up to 4 tags, recorded every PLC cycle (on the device too, by the runtime itself), one lane per tag.
