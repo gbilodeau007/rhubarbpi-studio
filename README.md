@@ -50,6 +50,11 @@ On Linux, eframe needs the usual X11/Wayland libraries (present on any desktop i
 
 ## Running programs on a device
 
+Which pin does what is set in **Device configuration** (project tree): pick the board, then a mode for each GPIO.
+Addresses are assigned automatically, and each pin can be given a PLC tag.
+
+![Device configuration for a Pico: GPIO table with digital inputs and an output, each with its address and tag, and the mode list open](docs/screenshots/device-config.png)
+
 The IDE compiles the project into a program image and downloads it over the network
 (Raspberry Pi) or USB (Pico). The device stores it, and after a power cut it comes back
 in the state it was left in (RUN or STOP). Open **🖧 Device** in the toolbar, enter the Pi's address or pick
