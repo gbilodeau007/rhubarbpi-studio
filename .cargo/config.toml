@@ -1,0 +1,10 @@
+# Static Raspberry Pi runtime builds, linked with Rust's own linker (no cross gcc needed):
+#   cargo build --release -p plc-runtime-pi --target aarch64-unknown-linux-musl   (64-bit Raspberry Pi OS)
+#   cargo build --release -p plc-runtime-pi --target armv7-unknown-linux-musleabihf (32-bit Raspberry Pi OS)
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,653 @@
+//! Compiler driver: types, memory allocation, block signatures, code generation for
+//! every block, and the final program image.
+
+use crate::codegen::{ConstVal, Gen};
+use crate::ctypes::*;
+use plc_core::address::{Address, Area};
+use plc_core::types::{DataType, Elementary as E};
+use plc_core::*;
+use plc_vm::layout::*;
+use plc_vm::{Function, Op, Program, StdFb, Task, TaskKind, Ty};
+use std::collections::HashMap;
+
+/// A compile error, located like the checker's diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub block: Option<Id>,
+    /// "line 3, col 5", "Network 2", a variable name, or empty.
+    pub detail: String,
+    pub message: String,
+}
+
+/// Where in the source an instruction comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SrcLoc {
+    /// ST line (1-based).
+    Line(u32),
+    /// Ladder network (0-based).
+    Network(u32),
+}
+
+/// A globally visible name: PLC tag or data block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Global {
+    /// Bit address.
+    pub addr: u32,
+    pub ty: CType,
+}
+
+/// Where a block's local variable lives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Loc {
+    /// In the FB instance, byte offset.
+    Inst(u32),
+    /// In the FB instance, holding a pointer (InOut).
+    InstPtr(u32),
+    /// In the call frame, byte offset.
+    Frame(u32),
+    /// In the call frame, holding a pointer (FC InOut).
+    FramePtr(u32),
+    Const(ConstVal),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalVar {
+    pub name: String,
+    pub ty: CType,
+    pub loc: Loc,
+    pub section: Section,
+}
+
+/// Everything about a code block that callers and its own code need.
+#[derive(Debug, Clone)]
+pub struct BlockInfo {
+    pub id: Id,
+    pub name: String,
+    pub ty: BlockType,
+    pub func: u16,
+    pub vars: Vec<LocalVar>,
+    pub frame_size: u32,
+    /// FC return value: type and frame offset.
+    pub ret: Option<(CType, u32)>,
+    /// FB: layout id of its instance data.
+    pub layout: Option<usize>,
+}
+
+impl BlockInfo {
+    pub fn var(&self, name: &str) -> Option<&LocalVar> {
+        self.vars.iter().find(|v| v.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn params(&self, s: Section) -> impl Iterator<Item = &LocalVar> {
+        self.vars.iter().filter(move |v| v.section == s)
+    }
+}
+
+/// Global compile context shared by all blocks.
+pub struct Cx<'p> {
+    pub project: &'p Project,
+    pub layouts: Vec<Layout>,
+    pub udts: HashMap<String, usize>,
+    pub globals: HashMap<String, Global>,
+    pub blocks: HashMap<String, BlockInfo>,
+}
+
+impl Cx<'_> {
+    pub fn block(&self, name: &str) -> Option<&BlockInfo> {
+        self.blocks.get(&name.to_ascii_lowercase())
+    }
+
+    pub fn global(&self, name: &str) -> Option<&Global> {
+        self.globals.get(&name.to_ascii_lowercase())
+    }
+
+    pub fn type_name(&self, t: &CType) -> String {
+        t.name(&self.layouts)
+    }
+
+    /// Resolves a declared type.
+    pub fn resolve(&self, t: &DataType) -> Result<CType, String> {
+        Ok(match t {
+            DataType::Elementary(E::String) => return Err("String is not supported yet".into()),
+            DataType::Elementary(e) => CType::Elem(*e),
+            DataType::Array { lo, hi, elem } => {
+                let lo = i32::try_from(*lo).map_err(|_| "array bound too large")?;
+                let hi = i32::try_from(*hi).map_err(|_| "array bound too large")?;
+                if (hi as i64 - lo as i64) > 65_535 {
+                    return Err("array has more than 65536 elements".into());
+                }
+                CType::Array { lo, hi, elem: Box::new(self.resolve(elem)?) }
+            }
+            DataType::Named(n) => {
+                if let Some(id) = self.udts.get(&n.to_ascii_lowercase()) {
+                    CType::Struct(*id)
+                } else if let Some(s) = StdFb::from_name(n) {
+                    CType::Fb(FbKind::Std(s))
+                } else if let Some(b) = self.block(n).filter(|b| b.ty == BlockType::Fb) {
+                    CType::Fb(FbKind::User(b.layout.unwrap()))
+                } else {
+                    return Err(format!("unknown type \"{n}\""));
+                }
+            }
+        })
+    }
+
+    pub fn resolve_text(&self, t: &str) -> Result<CType, String> {
+        let dt: DataType = t.parse().map_err(|e: types::TypeParseError| e.to_string())?;
+        self.resolve(&dt)
+    }
+}
+
+/// Monitoring information: where things are, for the IDE.
+#[derive(Debug, Clone, Default)]
+pub struct DebugInfo {
+    /// Function index → block id.
+    pub func_blocks: Vec<Id>,
+    /// (first pc, block, location), sorted by pc.
+    pub pc_map: Vec<(u32, Id, SrcLoc)>,
+    /// (block, network, element path) → trace slot holding the power after the element.
+    pub traces: HashMap<(Id, usize, Vec<usize>), u32>,
+}
+
+impl DebugInfo {
+    /// Source location of an instruction, for runtime fault messages.
+    pub fn locate(&self, pc: u32) -> Option<(Id, SrcLoc)> {
+        let i = self.pc_map.partition_point(|(p, _, _)| *p <= pc);
+        i.checked_sub(1).map(|i| (self.pc_map[i].1, self.pc_map[i].2))
+    }
+}
+
+/// A compiled project.
+pub struct Compiled {
+    pub program: Program,
+    pub debug: DebugInfo,
+    /// Kept for monitoring: resolving operands to memory locations.
+    pub layouts: Vec<Layout>,
+    pub udts: HashMap<String, usize>,
+    pub globals: HashMap<String, Global>,
+    pub blocks: HashMap<String, BlockInfo>,
+}
+
+pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
+    let mut errors = Vec::new();
+    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new() };
+
+    // ---- 1. Layout ids for UDTs and FBs, so types can refer to each other. --------
+    for u in &p.udts {
+        let id = cx.layouts.len();
+        cx.layouts.push(Layout { name: u.name.clone(), kind: LayoutKind::Udt, fields: vec![], size: 0, align: 1 });
+        cx.udts.insert(u.name.to_ascii_lowercase(), id);
+    }
+    let code_blocks: Vec<&Block> = p.blocks.iter().filter(|b| b.code().is_some()).collect();
+    for (func, b) in code_blocks.iter().enumerate() {
+        let layout = (b.block_type() == BlockType::Fb).then(|| {
+            cx.layouts.push(Layout { name: b.name.clone(), kind: LayoutKind::Fb, fields: vec![], size: 0, align: 1 });
+            cx.layouts.len() - 1
+        });
+        cx.blocks.insert(
+            b.name.to_ascii_lowercase(),
+            BlockInfo { id: b.id, name: b.name.clone(), ty: b.block_type(), func: func as u16, vars: vec![], frame_size: 0, ret: None, layout },
+        );
+    }
+
+    // ---- 2. Compute UDT and FB layouts (recursively, detecting cycles). -----------
+    let mut state = vec![0u8; cx.layouts.len()]; // 0 = todo, 1 = in progress, 2 = done
+    for id in 0..cx.layouts.len() {
+        if let Err(e) = layout_of(&mut cx, id, &mut state) {
+            errors.push(e);
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // ---- 3. Memory: tags and data blocks. -----------------------------------------
+    let mut image = vec![0u8; DB_START as usize];
+    let mut retain: Vec<(u32, u32)> = Vec::new();
+    for t in &p.tags {
+        let err = |m: String| CompileError { block: None, detail: format!("tag '{}'", t.name), message: m };
+        let ty = match cx.resolve_text(&t.data_type) {
+            Ok(ty) => ty,
+            Err(m) => {
+                errors.push(err(m));
+                continue;
+            }
+        };
+        match tag_address(&t.address) {
+            Ok(addr) => {
+                if t.retain {
+                    let (s, _) = size_align(&ty, &cx.layouts);
+                    retain.push((addr / 8, addr / 8 + s.max(1)));
+                }
+                cx.globals.insert(t.name.to_ascii_lowercase(), Global { addr, ty });
+            }
+            Err(m) => errors.push(err(m)),
+        }
+    }
+    let mut next = DB_START;
+    let mut dbs: Vec<(&Block, u32, CType)> = Vec::new();
+    for b in &p.blocks {
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let err = |m: String| CompileError { block: Some(b.id), detail: String::new(), message: m };
+        let ty = match db {
+            DataBlock::Global { vars } => {
+                let decls: Vec<(&VarDecl, Option<Section>)> = vars.iter().map(|v| (v, None)).collect();
+                match struct_fields(&cx, &decls) {
+                    Ok((fields, size, align)) => {
+                        cx.layouts.push(Layout { name: b.name.clone(), kind: LayoutKind::Db, fields, size, align });
+                        CType::Struct(cx.layouts.len() - 1)
+                    }
+                    Err(m) => {
+                        errors.push(err(m));
+                        continue;
+                    }
+                }
+            }
+            DataBlock::Instance { fb } => match cx.resolve(&DataType::Named(fb.clone())) {
+                Ok(t @ CType::Fb(_)) => t,
+                _ => {
+                    errors.push(err(format!("\"{fb}\" is not a function block")));
+                    continue;
+                }
+            },
+        };
+        let (size, _) = size_align(&ty, &cx.layouts);
+        let at = align_up(next, 8);
+        next = at + size.max(1);
+        cx.globals.insert(b.name.to_ascii_lowercase(), Global { addr: bits(at), ty: ty.clone() });
+        dbs.push((b, at, ty));
+    }
+    let stack_base = align_up(next, 8);
+    image.resize(stack_base as usize, 0);
+    for (_, at, ty) in &dbs {
+        write_init(&cx, &mut image, *at, ty, "", &mut errors);
+        collect_retain(&cx, *at, ty, false, &mut retain);
+    }
+
+    // ---- 4. Block signatures (locals, frames). -------------------------------------
+    for b in &code_blocks {
+        if let Err(e) = signature(&mut cx, b) {
+            errors.extend(e);
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // ---- 5. Code. ------------------------------------------------------------------
+    let mut code: Vec<Op> = Vec::new();
+    let mut functions = Vec::new();
+    let mut debug = DebugInfo { func_blocks: code_blocks.iter().map(|b| b.id).collect(), ..Default::default() };
+    let mut trace_slots = 0u32;
+    for b in &code_blocks {
+        let info = cx.block(&b.name).unwrap().clone();
+        let entry = code.len() as u32;
+        let mut g = Gen::new(&cx, &info, &mut code, &mut debug, &mut trace_slots);
+        let res = match &b.code().unwrap().body {
+            Body::St(src) => g.st_block(src),
+            Body::Lad(networks) => g.ladder_block(networks),
+        };
+        let frame_size = g.frame_size;
+        match res {
+            Ok(()) => {}
+            Err(mut e) => errors.append(&mut e),
+        }
+        functions.push(Function { entry, frame_size: align_up(frame_size, 8) });
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // ---- 6. Tasks. -----------------------------------------------------------------
+    let mut tasks = Vec::new();
+    for b in &code_blocks {
+        if let BlockKind::Ob { event, .. } = &b.kind {
+            let kind = match event {
+                ObEvent::ProgramCycle => TaskKind::Cycle,
+                ObEvent::Startup => TaskKind::Startup,
+                ObEvent::CyclicInterrupt { interval_ms, phase_ms } => TaskKind::Cyclic { interval_ms: *interval_ms, phase_ms: *phase_ms },
+            };
+            tasks.push(Task { kind, func: cx.block(&b.name).unwrap().func, number: b.number });
+        }
+    }
+    if !tasks.iter().any(|t| t.kind == TaskKind::Cycle) {
+        errors.push(CompileError { block: None, detail: String::new(), message: "the program has no program-cycle OB".into() });
+        return Err(errors);
+    }
+
+    debug.pc_map.sort_by_key(|e| e.0);
+    let mem_size = stack_base + DEFAULT_STACK_SIZE;
+    let program = Program { code, functions, tasks, init_image: image, retain, stack_base, mem_size, trace_slots };
+    Ok(Compiled { program, debug, layouts: cx.layouts, udts: cx.udts, globals: cx.globals, blocks: cx.blocks })
+}
+
+/// Bit address of a tag address like `%I0.1` or `%MW10`, checked against the area size.
+pub fn tag_address(s: &str) -> Result<u32, String> {
+    let a: Address = s.parse().map_err(|e: plc_core::address::AddressParseError| e.to_string())?;
+    let (start, size) = match a.area {
+        Area::I => (I_START, I_SIZE),
+        Area::Q => (Q_START, Q_SIZE),
+        Area::M => (M_START, M_SIZE),
+    };
+    let r = a.byte_range();
+    if r.end > size {
+        return Err(format!("{a} is outside the {} area (0..{})", match a.area {
+            Area::I => "input",
+            Area::Q => "output",
+            Area::M => "memory",
+        }, size - 1));
+    }
+    Ok(match a.width {
+        plc_core::address::Width::Bit(bit) => bits(start + a.byte) + bit as u32,
+        _ => bits(start + a.byte),
+    })
+}
+
+/// The type an absolute address has when used directly (`%MW10` is a Word).
+pub fn address_type(s: &str) -> Option<CType> {
+    let a: Address = s.parse().ok()?;
+    Some(CType::Elem(match a.width {
+        plc_core::address::Width::Bit(_) => E::Bool,
+        plc_core::address::Width::Byte => E::Byte,
+        plc_core::address::Width::Word => E::Word,
+        plc_core::address::Width::DWord => E::DWord,
+        plc_core::address::Width::LWord => E::LWord,
+    }))
+}
+
+/// Lays out declarations as consecutive aligned fields.
+fn struct_fields(cx: &Cx, decls: &[(&VarDecl, Option<Section>)]) -> Result<(Vec<Field>, u32, u32), String> {
+    let mut fields = Vec::new();
+    let mut off = 0u32;
+    let mut align = 1u32;
+    for (v, section) in decls {
+        let is_ptr = *section == Some(Section::InOut);
+        let ty = cx.resolve_text(&v.data_type).map_err(|m| format!("'{}': {m}", v.name))?;
+        let (s, a) = if is_ptr { (4, 4) } else { size_align(&ty, &cx.layouts) };
+        off = align_up(off, a);
+        fields.push(Field { name: v.name.clone(), ty, offset: off, section: *section, retain: v.retain, initial: v.initial.clone(), is_ptr });
+        off += s;
+        align = align.max(a);
+    }
+    Ok((fields, align_up(off.max(1), align), align))
+}
+
+fn layout_of(cx: &mut Cx, id: usize, state: &mut [u8]) -> Result<(), CompileError> {
+    if state[id] == 2 {
+        return Ok(());
+    }
+    let name = cx.layouts[id].name.clone();
+    let kind = cx.layouts[id].kind;
+    let (block_id, err_loc) = match kind {
+        LayoutKind::Fb => (cx.block(&name).map(|b| b.id), None),
+        _ => (None, cx.project.udt_by_name(&name).map(|u| u.id)),
+    };
+    let err = |m: String| CompileError { block: block_id, detail: err_loc.map_or(String::new(), |_| format!("type \"{name}\"")), message: m };
+    if state[id] == 1 {
+        return Err(err(format!("\"{name}\" contains itself")));
+    }
+    state[id] = 1;
+    let decls: Vec<(VarDecl, Option<Section>)> = match kind {
+        LayoutKind::Udt => cx.project.udt_by_name(&name).unwrap().members.iter().map(|m| (m.clone(), None)).collect(),
+        _ => {
+            let iface = &cx.project.block_by_name(&name).unwrap().code().unwrap().interface;
+            [Section::Input, Section::Output, Section::InOut, Section::Static]
+                .into_iter()
+                .flat_map(|s| iface.section(s).iter().map(move |v| (v.clone(), Some(s))))
+                .collect()
+        }
+    };
+    // Lay out what the members refer to first.
+    for (v, _) in &decls {
+        if let Ok(dt) = v.data_type.parse::<DataType>() {
+            let mut inner = &dt;
+            while let DataType::Array { elem, .. } = inner {
+                inner = elem;
+            }
+            if let DataType::Named(n) = inner {
+                let dep = cx.udts.get(&n.to_ascii_lowercase()).copied().or_else(|| cx.block(n).and_then(|b| b.layout));
+                if let Some(dep) = dep {
+                    layout_of(cx, dep, state)?;
+                }
+            }
+        }
+    }
+    let refs: Vec<(&VarDecl, Option<Section>)> = decls.iter().map(|(v, s)| (v, *s)).collect();
+    let (fields, size, align) = struct_fields(cx, &refs).map_err(err)?;
+    let l = &mut cx.layouts[id];
+    l.fields = fields;
+    l.size = size;
+    l.align = align;
+    state[id] = 2;
+    Ok(())
+}
+
+/// Builds a code block's local variable table and frame layout.
+fn signature(cx: &mut Cx, b: &Block) -> Result<(), Vec<CompileError>> {
+    let code = b.code().unwrap();
+    let mut info = cx.block(&b.name).unwrap().clone();
+    let mut errors = Vec::new();
+    let mut frame = 0u32;
+    let mut alloc = |size: u32, align: u32| {
+        frame = align_up(frame, align);
+        let at = frame;
+        frame += size;
+        at
+    };
+    let ty = b.block_type();
+    for s in Section::ALL {
+        if !s.allowed_in(ty) {
+            continue;
+        }
+        for v in code.interface.section(s) {
+            let err = |m: String| CompileError { block: Some(b.id), detail: format!("{} '{}'", s.label(), v.name), message: m };
+            let vty = match cx.resolve_text(&v.data_type) {
+                Ok(t) => t,
+                Err(m) => {
+                    errors.push(err(m));
+                    continue;
+                }
+            };
+            let loc = match (ty, s) {
+                (_, Section::Constant) => match crate::codegen::const_value(&v.initial, &vty) {
+                    Ok(c) => Loc::Const(c),
+                    Err(m) => {
+                        errors.push(err(m));
+                        continue;
+                    }
+                },
+                (BlockType::Fb, Section::Input | Section::Output | Section::InOut | Section::Static) => {
+                    let f = cx.layouts[info.layout.unwrap()].field(&v.name).unwrap();
+                    if f.is_ptr { Loc::InstPtr(f.offset) } else { Loc::Inst(f.offset) }
+                }
+                // FC outputs and in/outs, and structured inputs, are passed by reference.
+                (_, Section::InOut | Section::Output) => Loc::FramePtr(alloc(4, 4)),
+                (_, Section::Input) if vty.vm_ty().is_none() => Loc::FramePtr(alloc(4, 4)),
+                _ => {
+                    if matches!(vty, CType::Fb(_)) {
+                        errors.push(err("function block instances are only allowed in the Static section of an FB".into()));
+                        continue;
+                    }
+                    let (sz, al) = size_align(&vty, &cx.layouts);
+                    Loc::Frame(alloc(sz, al))
+                }
+            };
+            info.vars.push(LocalVar { name: v.name.clone(), ty: vty, loc, section: s });
+        }
+    }
+    if ty == BlockType::Fc {
+        let rt = code.interface.return_type.trim();
+        if !rt.is_empty() && !rt.eq_ignore_ascii_case("void") {
+            match cx.resolve_text(rt) {
+                Ok(t) if t.vm_ty().is_some() => {
+                    let n = t.vm_ty().unwrap().bytes();
+                    info.ret = Some((t, alloc(n, n)));
+                }
+                Ok(_) => errors.push(CompileError { block: Some(b.id), detail: "Return".into(), message: "the return type must be elementary".into() }),
+                Err(m) => errors.push(CompileError { block: Some(b.id), detail: "Return".into(), message: m }),
+            }
+        }
+    }
+    info.frame_size = frame;
+    cx.blocks.insert(b.name.to_ascii_lowercase(), info);
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// Writes initial values for a value of type `ty` at byte `at`.
+fn write_init(cx: &Cx, image: &mut [u8], at: u32, ty: &CType, initial: &str, errors: &mut Vec<CompileError>) {
+    match ty {
+        CType::Array { lo, hi, elem } => {
+            let st = stride(elem, &cx.layouts);
+            for i in 0..=(hi - lo) as u32 {
+                write_init(cx, image, at + i * st, elem, initial, errors);
+            }
+        }
+        CType::Struct(id) | CType::Fb(FbKind::User(id)) => {
+            for f in &cx.layouts[*id].fields {
+                if !f.is_ptr {
+                    write_init(cx, image, at + f.offset, &f.ty, &f.initial, errors);
+                }
+            }
+        }
+        CType::Fb(FbKind::Std(_)) => {}
+        _ => {
+            if initial.trim().is_empty() {
+                return;
+            }
+            match crate::codegen::const_value(initial, ty) {
+                Ok(c) => {
+                    let vt = ty.vm_ty().unwrap();
+                    let raw: u64 = match c {
+                        ConstVal::Int(v) => v as u64,
+                        ConstVal::Real(v) => if vt == Ty::F32 { (v as f32).to_bits() as u64 } else { v.to_bits() },
+                        ConstVal::Bool(v) => v as u64,
+                    };
+                    for i in 0..vt.bytes() {
+                        image[(at + i) as usize] = (raw >> (8 * i)) as u8;
+                    }
+                }
+                Err(m) => errors.push(CompileError { block: None, detail: format!("initial value '{initial}'"), message: m }),
+            }
+        }
+    }
+}
+
+/// Collects byte ranges of retentive variables inside a value at `at`.
+fn collect_retain(cx: &Cx, at: u32, ty: &CType, retained: bool, out: &mut Vec<(u32, u32)>) {
+    if retained {
+        let (s, _) = size_align(ty, &cx.layouts);
+        out.push((at, at + s));
+        return;
+    }
+    match ty {
+        CType::Struct(id) | CType::Fb(FbKind::User(id)) => {
+            for f in &cx.layouts[*id].fields {
+                collect_retain(cx, at + f.offset, &f.ty, f.retain, out);
+            }
+        }
+        CType::Array { lo, hi, elem } => {
+            if matches!(**elem, CType::Struct(_) | CType::Fb(FbKind::User(_))) {
+                let st = stride(elem, &cx.layouts);
+                for i in 0..=(hi - lo) as u32 {
+                    collect_retain(cx, at + i * st, elem, false, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Compiled {
+    /// Resolves an operand (`"Motor"`, `"Data".motors[2].speed`, `%MW10`, or `#x` with a
+    /// local context of an FB name and instance bit address) to a bit address and type,
+    /// for monitoring.
+    pub fn resolve(&self, text: &str, local: Option<(&str, u32)>) -> Result<(u32, CType), String> {
+        use crate::ast::{Access, ExprKind, Root};
+        let e = crate::parser::parse_expr(text).map_err(|e| e.message)?;
+        let ExprKind::Var(v) = e.kind else { return Err("not a variable".into()) };
+        let local_var = |n: &str| -> Option<Result<(u32, CType), String>> {
+            let (block, inst) = local?;
+            let b = self.blocks.get(&block.to_ascii_lowercase())?;
+            let lv = b.var(n)?;
+            Some(match lv.loc {
+                Loc::Inst(o) => Ok((inst + bits(o), lv.ty.clone())),
+                _ => Err(format!("#{n} is only visible while the block runs")),
+            })
+        };
+        let global = |n: &str| self.globals.get(&n.to_ascii_lowercase()).map(|g| (g.addr, g.ty.clone()));
+        let (mut addr, mut ty) = match &v.root {
+            Root::Local(n) => local_var(n).ok_or_else(|| format!("#{n} is not declared"))??,
+            Root::Bare(n) => match local_var(n) {
+                Some(r) => r?,
+                None => global(n).ok_or_else(|| format!("unknown name '{n}'"))?,
+            },
+            Root::Global(n) => global(n).ok_or_else(|| format!("unknown tag or data block \"{n}\""))?,
+            Root::Address(a) => (tag_address(a)?, address_type(a).unwrap()),
+        };
+        for a in &v.path {
+            match (a, &ty) {
+                (Access::Member(m), CType::Struct(id) | CType::Fb(FbKind::User(id))) => {
+                    let f = self.layouts[*id].field(m).ok_or_else(|| format!("no member '{m}'"))?;
+                    if f.is_ptr {
+                        return Err(format!("{m} is an in/out reference"));
+                    }
+                    addr += bits(f.offset);
+                    ty = f.ty.clone();
+                }
+                (Access::Member(m), CType::Fb(FbKind::Std(s))) => {
+                    let (_, t, off, _) = s.field(m).ok_or_else(|| format!("no parameter '{m}'"))?;
+                    addr += bits(off);
+                    ty = match t {
+                        Ty::Bool => CType::BOOL,
+                        Ty::I32 => CType::TIME,
+                        _ => CType::INT,
+                    };
+                }
+                (Access::Index(i), CType::Array { lo, hi, elem }) => {
+                    let ExprKind::Int(i, _) = i.kind else { return Err("only constant indexes can be watched".into()) };
+                    if i < *lo as i128 || i > *hi as i128 {
+                        return Err(format!("index {i} is outside {lo}..{hi}"));
+                    }
+                    addr += bits(stride(elem, &self.layouts)) * (i - *lo as i128) as u32;
+                    ty = (**elem).clone();
+                }
+                _ => return Err(format!("{} has no such member or index", ty.name(&self.layouts))),
+            }
+        }
+        Ok((addr, ty))
+    }
+}
+
+/// Builds the image sent to a device: the compiled program and the GPIO mapping.
+pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
+    use plc_core::io::{Family, IoMode, Pull};
+    use plc_vm::image::{self as img, IoKind, IoPoint};
+    let mut io = Vec::new();
+    for ch in &p.io {
+        let addr = tag_address(&ch.address).map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
+        let kind = match ch.mode {
+            IoMode::DigitalIn { pull, inverted } => IoKind::DigitalIn {
+                pull: match pull {
+                    Pull::None => img::Pull::None,
+                    Pull::Up => img::Pull::Up,
+                    Pull::Down => img::Pull::Down,
+                },
+                inverted,
+            },
+            IoMode::DigitalOut => IoKind::DigitalOut,
+            IoMode::AnalogIn => IoKind::AnalogIn,
+            IoMode::PwmOut { freq_hz } => IoKind::PwmOut { freq_hz },
+        };
+        io.push(IoPoint { gpio: ch.gpio, kind, addr });
+    }
+    Ok(plc_vm::image::Image {
+        name: p.name.clone(),
+        family: match p.device.family() {
+            Family::RaspberryPi => img::Family::RaspberryPi,
+            Family::Pico => img::Family::Pico,
+        },
+        device: p.device.label().to_string(),
+        io,
+        program: c.program.clone(),
+    })
+}

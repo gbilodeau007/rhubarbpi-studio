@@ -1,0 +1,151 @@
+# RhubarbPi Studio
+
+A PLC programming environment in the style of TIA Portal, for Raspberry Pi and
+Raspberry Pi Pico targets. Written in Rust.
+
+**Status: all four steps done:** IDE, simulator, device runtime, and online monitoring of the device.
+
+## Build and run
+
+```bash
+# one-time: install Rust (https://rustup.rs) if `cargo` is missing
+cargo run --release -p plc-ide                 # opens the example project
+cargo run --release -p plc-ide -- my.piproj   # opens a project file
+cargo test --workspace
+```
+
+On Linux, eframe needs the usual X11/Wayland libraries (present on any desktop install).
+
+## Running programs on a device
+
+The IDE compiles the project into a program image and downloads it over the network
+(Raspberry Pi) or USB (Pico). The device stores it, and after a power cut it comes back
+in the state it was left in (RUN or STOP). Open **🖧 Device** in the toolbar, enter the Pi's address or pick
+the Pico's USB port, then **Connect**, **Download** and **Run**.
+The panel shows RUN/STOP, cycle times, faults, and whether the device runs the same program as the project.
+
+When the device runs this project's program, the IDE goes online with it (the status bar says
+**● Online: device …**). The editors show power flow and values, and watch tables and trends work
+on the device just as they do on the simulator. Otherwise, a running simulation is the online source.
+
+### Raspberry Pi
+
+The runtime is one static binary, cross-compiled here (no toolchain needed on the Pi):
+
+```bash
+rustup target add aarch64-unknown-linux-musl     # 64-bit Raspberry Pi OS
+cargo build --release -p plc-runtime-pi --target aarch64-unknown-linux-musl
+scp target/aarch64-unknown-linux-musl/release/plc-runtime pi@raspberrypi.local:
+```
+
+For 32-bit Raspberry Pi OS use `armv7-unknown-linux-musleabihf`. On the Pi:
+
+```bash
+sudo ./plc-runtime              # listens on TCP port 7878; program kept in /var/lib/plc-runtime
+./plc-runtime --help            # --port, --bind, --data, --no-gpio
+```
+
+Without root, the program is stored in `~/.local/share/plc-runtime`. The user needs to be in the `gpio` group.
+`--no-gpio` runs anywhere, without touching pins; it is handy for trying the IDE against `127.0.0.1`.
+To start the runtime at boot, add a systemd unit with `ExecStart=/usr/local/bin/plc-runtime` and `Restart=always`.
+
+Digital I/O and PWM (software PWM, so any pin works) are supported. The Pi has no analog inputs.
+
+### Raspberry Pi Pico / Pico 2
+
+The firmware lives in `runtimes/pico`. It is outside the workspace because it builds for the microcontroller:
+
+```bash
+cd runtimes/pico
+rustup target add thumbv6m-none-eabi thumbv8m.main-none-eabihf
+cargo build --release                                          # Pico (RP2040)
+python3 uf2.py target/thumbv6m-none-eabi/release/plc-runtime-pico plc-pico.uf2
+cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350   # Pico 2
+python3 uf2.py target/thumbv8m.main-none-eabihf/release/plc-runtime-pico plc-pico2.uf2
+```
+
+Hold BOOTSEL while plugging in the Pico and copy the `.uf2` file onto the drive that appears.
+The Pico then shows up as a USB serial port (`/dev/ttyACM0`); your user must be in the `dialout` group.
+
+On the Pico, the program is stored in the last 52 KiB of flash (132 KiB on the Pico 2).
+Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648) and hardware PWM.
+Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The Pico W's wireless chip is not used.
+
+## What the IDE does
+
+- **Project tree:** device, program blocks, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
+- **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
+- **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
+- **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math) and FC/FB calls.
+  - Operands are edited in place, with suggestions.
+  - Inserting a timer creates its instance DB, or a static multi-instance when the timer is inside an FB.
+  - Call boxes follow changes to the called block's interface.
+- **ST/SCL editor:** syntax highlighting, line numbers, errors marked per line, and snippets.
+- **Device configuration:** a GPIO table for each board (Pi 4/5/Zero 2 W, Pico/Pico W/Pico 2/Pico 2 W).
+  - Pins map to digital in/out, analog in or PWM, with pull-up/down and invert options.
+  - Addresses (`%I0.0`, `%Q0.0`, `%IW64`, `%QW64`) are assigned automatically, and tags follow their pin when addresses shift.
+- **PLC tag table:** checks that each tag's type matches its address width, and flags overlapping addresses.
+- **Live checking:** an inspector lists errors and warnings; click one to jump to it.
+- **Compiler (Ctrl+B):** compiles ladder and ST to bytecode for the PLC virtual machine. Type errors are reported with their line or network.
+  - ST supports IF/CASE/FOR/WHILE/REPEAT, arrays, UDTs, FC calls with return values, FB and timer instances, `X_TO_Y` conversions, and math/limit/shift functions.
+  - Integers wrap like on a real PLC (Int 32767 + 1 = -32768); implicit conversions only widen.
+  - Strings are not supported yet.
+- **Simulator (F5):** runs the program in real time inside the IDE.
+  - Run, Stop, warm Run and cold Reset; adjustable cycle time; cyclic interrupt OBs run on their schedule.
+  - Toggle or push the digital inputs, slide the analog inputs, and see the outputs as lamps.
+  - **Monitor:** ladder wires show power flow (green = powered); operands show their values. ST blocks get a value column beside the code. Inside an FB, values come from the instance it was last called with.
+  - Runtime faults (division by zero, array index out of range, a cycle that runs too long) stop the PLC and point to the line or network.
+  - **Download** reloads a changed program; the simulated inputs keep their state.
+- **Watch tables (VAT):** named tables of operands (`"Motor"`, `%MW10`, `"Data".motors[2].speed`), saved with the project.
+  Each row shows its live value and can be modified on its own; "Modify all ticked" writes several at once.
+- **Trends:** named charts of up to 4 tags, recorded every PLC cycle (on the device too, by the runtime itself), one lane per tag.
+  - Record continuously (scrolling window), or arm a trigger on a tag: rising/falling edge, or a value rising above or falling below a limit.
+  - Set the recording length and how much of it comes before the trigger. Hover the chart to read the values at that moment.
+- **Undo/redo**, and saving and loading `.piproj` files (pretty-printed JSON). Saves are atomic, and you're asked before unsaved changes are lost.
+
+### Ladder shortcuts
+
+| Key | Action |
+| --- | --- |
+| Shift+F2 / Shift+F3 | Normally open / closed contact |
+| Shift+F7 | Coil |
+| Shift+F8 | Open a parallel branch around the selection |
+| Enter or F2, double-click | Edit operand |
+| Tab (while editing) | Accept the first suggestion |
+| Del | Delete the selection |
+| ← → | Previous / next element |
+
+## Layout
+
+```
+crates/
+  plc-core/   project model, no GUI; shared by the IDE, compiler and runtime
+    project.rs   Project, blocks, interfaces, tags, rename, save/load
+    ladder.rs    LAD networks as a series/parallel tree, path-based edit operations
+    st_lexer.rs  ST/SCL lexer (highlighting now, parser input later)
+    types.rs     data types (Int, Array[0..9] of Real, "UDT", ...)
+    address.rs   %I/%Q/%M addresses
+    io.rs        boards, pin tables, I/O address assignment
+    validate.rs  project checks
+    example.rs   the demo project
+  plc-vm/     no_std bytecode VM (runs in the IDE now, on Pi/Pico later)
+    ops.rs       instruction set
+    vm.rs        interpreter, flat bit-addressed memory (I, Q, M, DBs, call frames)
+    stdfb.rs     TON/TOF/TP, CTU/CTD/CTUD, R_TRIG/F_TRIG
+    plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
+  plc-compiler/  project → VM program
+    parser.rs    ST parser
+    compile.rs   types, memory layout, block signatures, debug info
+    codegen.rs   ST and ladder code generation
+    image.rs     program image file format (PLCI): program + pin map, with checksum
+    runtime.rs   device-side scan loop and GPIO mapping, shared by the Pi and Pico runtimes
+  plc-link/   IDE ↔ device protocol (no_std): COBS frames with CRC, requests/answers,
+              the device-side handler (server.rs) and the IDE client (client.rs, `std` feature)
+  plc-ide/    egui/eframe desktop app
+    app.rs, tree.rs, dialogs.rs, history.rs (undo), sim.rs (simulator panel), device.rs (device panel),
+    online.rs (monitoring shared by simulator and device), trend.rs (trend recording and chart),
+    editors/{block,ladder,st,io,tables,tools,settings}.rs
+runtimes/
+  pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk
+  pico/       embassy firmware for RP2040/RP2350: USB serial, GPIO/ADC/PWM, program in flash
+```

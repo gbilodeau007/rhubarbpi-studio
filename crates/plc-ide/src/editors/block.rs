@@ -1,0 +1,167 @@
+//! Editor for one program block: properties, interface, and the code body.
+
+use super::{EditCtx, EditorState};
+use crate::app::Tab;
+use crate::dialogs::Dialog;
+use crate::widgets::{diag_list, editor_header, type_choices, VarTable};
+use egui::{CollapsingHeader, RichText, TextEdit};
+use plc_core::types::DataType;
+use plc_core::*;
+
+pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState, ctx: &mut EditCtx) {
+    let Some(block) = p.block(id) else { return };
+    let ty = block.block_type();
+    let title = block.title();
+    let subtitle = match &block.kind {
+        BlockKind::Ob { event, code } => format!("{} OB · {}", event.label(), code.body.language().label()),
+        BlockKind::Fc { code } => format!("Function · {}", code.body.language().label()),
+        BlockKind::Fb { code } => format!("Function block · {}", code.body.language().label()),
+        BlockKind::Db(DataBlock::Global { .. }) => "Global data block".into(),
+        BlockKind::Db(DataBlock::Instance { fb }) => format!("Instance data block of \"{fb}\""),
+    };
+    ui.horizontal(|ui| {
+        editor_header(ui, &title, &subtitle);
+        if ui.small_button("Rename…").clicked() {
+            ctx.dialog = Some(Dialog::rename(p, Tab::Block(id)));
+        }
+    });
+    properties(ui, p, id);
+
+    if ty == BlockType::Db {
+        data_block(ui, p, id, ctx);
+        return;
+    }
+
+    let choices_fb = type_choices(p, true);
+    let choices = type_choices(p, false);
+    egui::Panel::top(("iface_panel", id))
+        .resizable(true)
+        .default_size(200.0)
+        .min_size(28.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("iface", id)).auto_shrink([false, true]).show(ui, |ui| {
+                CollapsingHeader::new(RichText::new("Block interface").strong())
+                    .id_salt(("iface_hdr", id))
+                    .default_open(ty != BlockType::Ob)
+                    .show(ui, |ui| {
+                        let code = p.block_mut(id).unwrap().code_mut().unwrap();
+                        for s in Section::ALL.into_iter().filter(|s| s.allowed_in(ty)) {
+                            let vars = code.interface.section_mut(s);
+                            let header = format!("{} ({})", s.label(), vars.len());
+                            CollapsingHeader::new(header).id_salt(("sec", id, s.label())).default_open(!vars.is_empty()).show(ui, |ui| {
+                                let table = VarTable {
+                                    id: &format!("vt_{id}_{}", s.label()),
+                                    show_retain: s == Section::Static,
+                                    read_only: false,
+                                    allow_fb: ty == BlockType::Fb && s == Section::Static,
+                                };
+                                let ch = if table.allow_fb { &choices_fb } else { &choices };
+                                ctx.discrete |= table.show(ui, vars, ch);
+                            });
+                        }
+                        if ty == BlockType::Fc {
+                            ui.horizontal(|ui| {
+                                ui.label("Return type:");
+                                let rt = &mut code.interface.return_type;
+                                let bad = !rt.trim().is_empty() && !rt.trim().eq_ignore_ascii_case("void") && rt.parse::<DataType>().is_err();
+                                let edit = TextEdit::singleline(rt).desired_width(120.0).hint_text("Void");
+                                ui.add(if bad { edit.text_color(crate::style::palette(ui).error) } else { edit });
+                            });
+                        }
+                    });
+            });
+        });
+
+    let lang = p.block(id).and_then(|b| b.code()).map(|c| c.body.language());
+    match lang {
+        Some(Language::St) => {
+            let iface = p.block(id).unwrap().code().unwrap().interface.clone();
+            let Body::St(src) = &mut p.block_mut(id).unwrap().code_mut().unwrap().body else { unreachable!() };
+            super::st::show(ui, src, &iface, ctx.diags, &mut state.st, ctx.online.map(|o| (o, id)));
+        }
+        Some(Language::Lad) => super::ladder::show(ui, p, id, &mut state.ladder, ctx),
+        None => {}
+    }
+}
+
+/// Number, comment, and OB event settings.
+fn properties(ui: &mut egui::Ui, p: &mut Project, id: Id) {
+    let b = p.block_mut(id).unwrap();
+    CollapsingHeader::new("Properties").id_salt(("props", id)).default_open(false).show(ui, |ui| {
+        egui::Grid::new(("props_grid", id)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("Number:");
+            ui.add(egui::DragValue::new(&mut b.number).range(1..=u16::MAX));
+            ui.end_row();
+            ui.label("Comment:");
+            ui.add(TextEdit::multiline(&mut b.comment).desired_rows(2).desired_width(420.0));
+            ui.end_row();
+            if let BlockKind::Ob { event: ObEvent::CyclicInterrupt { interval_ms, phase_ms }, .. } = &mut b.kind {
+                ui.label("Interval:");
+                ui.add(egui::DragValue::new(interval_ms).range(1..=60_000).suffix(" ms"));
+                ui.end_row();
+                ui.label("Phase offset:");
+                ui.add(egui::DragValue::new(phase_ms).range(0..=59_999).suffix(" ms"));
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
+    let choices = type_choices(p, false);
+    let fbs: Vec<String> = p.blocks.iter().filter(|b| b.block_type() == BlockType::Fb).map(|b| b.name.clone()).collect();
+    let fb_iface = match &p.block(id).unwrap().kind {
+        BlockKind::Db(DataBlock::Instance { fb }) => Some((fb.clone(), p.block_by_name(fb).and_then(|b| b.code()).map(|c| c.interface.clone()))),
+        _ => None,
+    };
+    ui.separator();
+    egui::ScrollArea::vertical().id_salt(("db", id)).auto_shrink([false, false]).show(ui, |ui| {
+        diag_list(ui, ctx.diags);
+        let b = p.block_mut(id).unwrap();
+        let BlockKind::Db(db) = &mut b.kind else { return };
+        match db {
+            DataBlock::Global { vars } => {
+                let table = VarTable { id: &format!("db_{id}"), show_retain: true, read_only: false, allow_fb: false };
+                ctx.discrete |= table.show(ui, vars, &choices);
+            }
+            DataBlock::Instance { fb } => {
+                ui.horizontal(|ui| {
+                    ui.label("Instance of:");
+                    egui::ComboBox::from_id_salt(("idb", id)).selected_text(format!("\"{fb}\"")).show_ui(ui, |ui| {
+                        for f in fbs.iter().cloned().chain(["TON", "TOF", "TP", "CTU", "CTD"].map(String::from)) {
+                            let label = format!("\"{f}\"");
+                            if ui.selectable_value(fb, f, label).changed() {
+                                ctx.discrete = true;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                match fb_iface {
+                    Some((_, Some(iface))) => {
+                        ui.label(RichText::new("The data of an instance DB is the FB's interface. Edit it in the FB.").weak());
+                        for s in [Section::Input, Section::Output, Section::InOut, Section::Static] {
+                            let mut vars = iface.section(s).clone();
+                            if vars.is_empty() {
+                                continue;
+                            }
+                            ui.strong(s.label());
+                            VarTable { id: &format!("idb_{id}_{}", s.label()), show_retain: true, read_only: true, allow_fb: false }
+                                .show(ui, &mut vars, &[]);
+                        }
+                    }
+                    Some((name, None)) => {
+                        let pins = match name.to_ascii_uppercase().as_str() {
+                            "TON" | "TOF" | "TP" => "IN: Bool, PT: Time → Q: Bool, ET: Time",
+                            "CTU" => "CU: Bool, R: Bool, PV: Int → Q: Bool, CV: Int",
+                            "CTD" => "CD: Bool, LD: Bool, PV: Int → Q: Bool, CV: Int",
+                            _ => "",
+                        };
+                        ui.label(RichText::new(format!("Standard function block {name}. {pins}")).weak());
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
+}

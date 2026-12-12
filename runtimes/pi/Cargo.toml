@@ -1,0 +1,14 @@
+[package]
+name = "plc-runtime-pi"
+version = "0.1.0"
+edition = "2024"
+description = "RhubarbPi Studio runtime for Raspberry Pi (runs as a Linux service)"
+
+[[bin]]
+name = "plc-runtime"
+path = "src/main.rs"
+
+[dependencies]
+plc-link = { path = "../../crates/plc-link" }
+plc-vm = { path = "../../crates/plc-vm" }
+rppal = "0.22"

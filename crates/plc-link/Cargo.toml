@@ -1,0 +1,13 @@
+[package]
+name = "plc-link"
+version = "0.1.0"
+edition = "2024"
+description = "Protocol between RhubarbPi Studio and its device runtimes"
+
+[dependencies]
+plc-vm = { path = "../plc-vm" }
+
+[features]
+default = []
+# The client used by the IDE, over std::io streams.
+std = []

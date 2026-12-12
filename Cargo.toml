@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/plc-compiler", "crates/plc-core", "crates/plc-ide", "crates/plc-link", "crates/plc-vm", "runtimes/pi"]
+exclude = ["runtimes/pico"]
+
+[profile.dev.package."*"]
+opt-level = 2

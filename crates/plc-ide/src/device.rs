@@ -1,0 +1,518 @@
+//! Talking to a real PLC: connection, download, start/stop and status, from a
+//! background thread so the window never waits on the network or USB.
+
+use crate::style::palette;
+use egui::{Color32, RichText};
+use plc_core::io::Family;
+use plc_core::Project;
+use plc_link::client::Client;
+use crate::online::Snapshot;
+use plc_link::{DeviceInfo, PlcState, Request, Response, Sample, Status};
+use plc_vm::Ty;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Tcp { host: String, port: u16 },
+    Serial { path: String },
+}
+
+impl Target {
+    pub fn describe(&self) -> String {
+        match self {
+            Target::Tcp { host, port } => format!("{host}:{port}"),
+            Target::Serial { path } => path.clone(),
+        }
+    }
+}
+
+enum Cmd {
+    Connect(Target),
+    Disconnect,
+    /// Image bytes, and whether to start (cold) afterwards.
+    Download(Vec<u8>, bool),
+    Start(bool),
+    Stop,
+    /// A watch table "modify": bit address, type, raw value, and the operand for messages.
+    WriteValue(u32, Ty, u64, String),
+    /// Record these values every cycle for a trend; empty stops recording.
+    Sample(Vec<(u32, Ty)>),
+}
+
+/// What the worker knows, shared with the UI.
+#[derive(Default)]
+pub struct LinkState {
+    pub target: Option<Target>,
+    pub connecting: bool,
+    pub info: Option<DeviceInfo>,
+    pub status: Option<Status>,
+    /// A running operation, with progress 0..1.
+    pub busy: Option<(String, f32)>,
+    pub error: Option<String>,
+    pub log: Vec<String>,
+    /// Set by the UI while it monitors: how many bytes of PLC memory to read (the
+    /// static area of the program it expects to find).
+    pub monitor: Option<u32>,
+    /// Device memory as last read while monitoring.
+    pub snapshot: Option<Snapshot>,
+    /// Trend samples fetched and not yet taken by the UI.
+    pub samples: Vec<Sample>,
+    /// Some samples were dropped on the device before they could be fetched.
+    pub samples_lost: bool,
+    /// Last failed watch table write.
+    pub write_error: Option<String>,
+}
+
+trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
+
+pub struct DeviceLink {
+    tx: Sender<Cmd>,
+    pub state: Arc<Mutex<LinkState>>,
+}
+
+impl DeviceLink {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = channel();
+        let state = Arc::new(Mutex::new(LinkState::default()));
+        let st = state.clone();
+        std::thread::Builder::new().name("device-link".into()).spawn(move || worker(rx, st, ctx)).expect("spawn device thread");
+        DeviceLink { tx, state }
+    }
+
+    fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    pub fn connect(&self, t: Target) {
+        self.send(Cmd::Connect(t));
+    }
+    pub fn disconnect(&self) {
+        self.send(Cmd::Disconnect);
+    }
+    pub fn download(&self, image: Vec<u8>, start: bool) {
+        self.send(Cmd::Download(image, start));
+    }
+    pub fn start(&self, warm: bool) {
+        self.send(Cmd::Start(warm));
+    }
+    pub fn stop(&self) {
+        self.send(Cmd::Stop);
+    }
+    pub fn write_value(&self, addr: u32, ty: Ty, raw: u64, operand: &str) {
+        self.send(Cmd::WriteValue(addr, ty, raw, operand.into()));
+    }
+    pub fn sample(&self, points: Vec<(u32, Ty)>) {
+        self.send(Cmd::Sample(points));
+    }
+    pub fn connected(&self) -> bool {
+        self.state.lock().unwrap().info.is_some()
+    }
+    /// Image id of the program on the device, if it has one.
+    pub fn program_id(&self) -> Option<u32> {
+        self.state.lock().unwrap().status.as_ref()?.program.as_ref().map(|p| p.id)
+    }
+}
+
+/// Reads the memory monitoring needs.
+fn snapshot(c: &mut Client<Box<dyn Stream>>, program: u32, bytes: u32) -> std::io::Result<Snapshot> {
+    let mut mem = Vec::with_capacity(bytes as usize);
+    while (mem.len() as u32) < bytes {
+        let len = (bytes - mem.len() as u32).min(4096) as u16;
+        mem.extend(c.data(&Request::Read { addr: mem.len() as u32, len })?);
+    }
+    let traces = c.data(&Request::ReadTraces)?;
+    let inst = c.data(&Request::ReadInstances)?;
+    let instances = inst.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+    Ok(Snapshot { program, mem, traces, instances })
+}
+
+fn open(t: &Target) -> std::io::Result<Box<dyn Stream>> {
+    match t {
+        Target::Tcp { host, port } => {
+            let addr = (host.as_str(), *port)
+                .to_socket_addrs()?
+                .next()
+                .ok_or_else(|| std::io::Error::other(format!("cannot resolve {host}")))?;
+            let s = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
+            s.set_read_timeout(Some(Duration::from_millis(100)))?;
+            s.set_nodelay(true)?;
+            Ok(Box::new(s))
+        }
+        Target::Serial { path } => {
+            let port = serialport::new(path, 115_200).timeout(Duration::from_millis(100)).open().map_err(std::io::Error::other)?;
+            Ok(Box::new(port))
+        }
+    }
+}
+
+fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
+    let mut client: Option<Client<Box<dyn Stream>>> = None;
+    let set = |f: &mut dyn FnMut(&mut LinkState)| {
+        f(&mut st.lock().unwrap());
+        ctx.request_repaint();
+    };
+    let log = |msg: String| {
+        let mut s = st.lock().unwrap();
+        s.log.push(msg);
+        if s.log.len() > 100 {
+            s.log.remove(0);
+        }
+        ctx.request_repaint();
+    };
+    let mut last_status = Instant::now();
+    let mut last_snapshot = Instant::now();
+    // Number of the next trend sample to fetch, while sampling.
+    let mut sampling: Option<u32> = None;
+    loop {
+        let cmd = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(c) => Some(c),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let had_cmd = cmd.is_some();
+        if had_cmd && !matches!(cmd, Some(Cmd::WriteValue(..) | Cmd::Sample(_))) {
+            set(&mut |s| s.error = None);
+        }
+        let not_connected = || std::io::Error::other("not connected");
+        let result: std::io::Result<()> = match cmd {
+            Some(Cmd::Connect(t)) => {
+                client = None;
+                sampling = None;
+                set(&mut |s| {
+                    *s = LinkState { log: std::mem::take(&mut s.log), monitor: s.monitor, target: Some(t.clone()), connecting: true, ..Default::default() };
+                });
+                match open(&t).and_then(|io| {
+                    let mut c = Client::new(io);
+                    let info = c.hello()?;
+                    Ok((c, info))
+                }) {
+                    Ok((c, info)) => {
+                        log(format!("Connected to {} ({})", t.describe(), info.runtime));
+                        set(&mut |s| {
+                            s.connecting = false;
+                            s.info = Some(info.clone());
+                        });
+                        client = Some(c);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        set(&mut |s| s.connecting = false);
+                        Err(std::io::Error::other(format!("Cannot connect to {}: {e}", t.describe())))
+                    }
+                }
+            }
+            Some(Cmd::Disconnect) => {
+                client = None;
+                sampling = None;
+                set(&mut |s| {
+                    s.info = None;
+                    s.status = None;
+                    s.target = None;
+                    s.snapshot = None;
+                });
+                log("Disconnected".into());
+                Ok(())
+            }
+            Some(Cmd::Download(image, start)) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => {
+                    set(&mut |s| s.busy = Some(("Downloading".into(), 0.0)));
+                    let r = c.download(&image, |done, total| {
+                        let p = done as f32 / total as f32;
+                        set(&mut |s| s.busy = Some(("Downloading".into(), p)));
+                    });
+                    let r = r.and_then(|()| {
+                        log(format!("Downloaded {} bytes", image.len()));
+                        // The device forgets what it was recording when the program changes.
+                        sampling = None;
+                        if start {
+                            c.ok(&Request::Start { warm: false })?;
+                            log("Started (cold restart)".into());
+                        }
+                        Ok(())
+                    });
+                    set(&mut |s| {
+                        s.busy = None;
+                        s.snapshot = None;
+                    });
+                    r.map_err(|e| std::io::Error::other(format!("Download failed: {e}")))
+                }
+            },
+            Some(Cmd::Start(warm)) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => c.ok(&Request::Start { warm }).map(|()| log(format!("Started ({} restart)", if warm { "warm" } else { "cold" }))),
+            },
+            Some(Cmd::Stop) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => c.ok(&Request::Stop).map(|()| log("Stopped".into())),
+            },
+            Some(Cmd::WriteValue(addr, ty, raw, operand)) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => {
+                    let r = c.ok(&Request::WriteValue { addr, ty, value: raw });
+                    let msg = r.as_ref().err().map(|e| format!("Cannot write {operand}: {e}"));
+                    set(&mut |s| s.write_error = msg.clone());
+                    // Show the new value right away.
+                    last_snapshot -= Duration::from_secs(1);
+                    r.or_else(|e| if e.kind() == std::io::ErrorKind::Other { Ok(()) } else { Err(e) })
+                }
+            },
+            Some(Cmd::Sample(points)) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => {
+                    let start = !points.is_empty();
+                    let r = c.ok(&Request::SampleConfig { points });
+                    sampling = (start && r.is_ok()).then_some(0);
+                    set(&mut |s| {
+                        s.samples.clear();
+                        s.samples_lost = false;
+                    });
+                    r
+                }
+            },
+            None => Ok(()),
+        };
+        // Status after every command and twice a second; memory five times a second
+        // while monitoring; trend samples as they come.
+        let result = result.and_then(|()| {
+            let Some(c) = &mut client else { return Ok(()) };
+            if had_cmd || last_status.elapsed() >= Duration::from_millis(500) {
+                last_status = Instant::now();
+                let s = c.status()?;
+                set(&mut |st| st.status = Some(s.clone()));
+            }
+            let (monitor, program) = {
+                let s = st.lock().unwrap();
+                (s.monitor, s.status.as_ref().and_then(|x| x.program.as_ref()).map(|p| p.id))
+            };
+            if let (Some(bytes), Some(program)) = (monitor, program)
+                && last_snapshot.elapsed() >= Duration::from_millis(200)
+            {
+                last_snapshot = Instant::now();
+                let snap = snapshot(c, program, bytes)?;
+                set(&mut |s| s.snapshot = Some(snap.clone()));
+            }
+            if let Some(next) = &mut sampling
+                && let Response::Samples(got) = c.call(&Request::ReadSamples { from: *next })?
+            {
+                let lost = got.first != *next;
+                *next = got.first.wrapping_add(got.samples.len() as u32);
+                if !got.samples.is_empty() || lost {
+                    set(&mut |s| {
+                        s.samples.extend(got.samples.iter().cloned());
+                        s.samples_lost |= lost;
+                    });
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            let msg = e.to_string();
+            let lost = matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
+            if lost {
+                client = None;
+                sampling = None;
+            }
+            set(&mut |s| {
+                s.error = Some(msg.clone());
+                if lost {
+                    s.info = None;
+                    s.status = None;
+                    s.snapshot = None;
+                }
+            });
+            log(msg);
+        }
+    }
+}
+
+/// Serial ports that may be a Pico.
+pub fn serial_ports() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir("/dev")
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"))
+                .map(|n| format!("/dev/{n}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// What the panel asks the app to do.
+pub enum DeviceAction {
+    /// Compile and download; start afterwards if true.
+    Download(bool),
+    Close,
+    Show(plc_link::FaultInfo),
+}
+
+pub fn target_of(p: &Project) -> Option<Target> {
+    match p.device.family() {
+        Family::RaspberryPi => (!p.connection.host.trim().is_empty()).then(|| Target::Tcp { host: p.connection.host.trim().into(), port: p.connection.port }),
+        Family::Pico => (!p.connection.serial.trim().is_empty()).then(|| Target::Serial { path: p.connection.serial.trim().into() }),
+    }
+}
+
+fn fmt_us(us: u32) -> String {
+    if us >= 1000 { format!("{:.1} ms", us as f64 / 1000.0) } else { format!("{us} µs") }
+}
+
+/// The device panel. `local_id` is the checksum of the project's compiled image, if
+/// it compiles, to tell whether the device runs the same program.
+pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Option<u32>, start_after: &mut bool) -> Option<DeviceAction> {
+    let pal = palette(ui);
+    let mut action = None;
+    let st = link.state.lock().unwrap();
+    ui.horizontal(|ui| {
+        ui.heading("Device");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("✕").on_hover_text("Close the device panel").clicked() {
+                action = Some(DeviceAction::Close);
+            }
+        });
+    });
+    ui.label(RichText::new(p.device.label()).weak());
+    ui.separator();
+
+    // Connection settings.
+    let connected = st.info.is_some();
+    ui.add_enabled_ui(!connected && !st.connecting, |ui| match p.device.family() {
+        Family::RaspberryPi => {
+            ui.horizontal(|ui| {
+                ui.label("Address");
+                ui.add(egui::TextEdit::singleline(&mut p.connection.host).hint_text("raspberrypi.local or 192.168.1.20").desired_width(180.0));
+                ui.label("Port");
+                ui.add(egui::DragValue::new(&mut p.connection.port).range(1..=65535));
+            });
+        }
+        Family::Pico => {
+            ui.horizontal(|ui| {
+                ui.label("USB port");
+                egui::ComboBox::from_id_salt("serial")
+                    .selected_text(if p.connection.serial.is_empty() { "choose…" } else { p.connection.serial.as_str() })
+                    .show_ui(ui, |ui| {
+                        let ports = serial_ports();
+                        if ports.is_empty() {
+                            ui.label(RichText::new("No USB serial device found. Is the Pico plugged in with the PLC firmware?").weak());
+                        }
+                        for port in ports {
+                            ui.selectable_value(&mut p.connection.serial, port.clone(), port);
+                        }
+                    });
+            });
+        }
+    });
+    ui.horizontal(|ui| {
+        if connected {
+            if ui.button("Disconnect").clicked() {
+                link.disconnect();
+            }
+        } else if st.connecting {
+            ui.spinner();
+            ui.label("Connecting…");
+        } else {
+            let target = target_of(p);
+            if ui.add_enabled(target.is_some(), egui::Button::new("🔌 Connect")).clicked() {
+                link.connect(target.unwrap());
+            }
+        }
+    });
+    if let Some(e) = &st.error {
+        ui.label(RichText::new(format!("⛔ {e}")).color(pal.error));
+    }
+    if let Some(info) = &st.info {
+        ui.label(RichText::new(format!("{} · {} KiB for data", info.runtime, info.max_mem / 1024)).weak().small());
+    }
+    ui.separator();
+
+    if let Some(s) = &st.status {
+        ui.horizontal(|ui| {
+            let (text, color) = match (s.state, &s.fault) {
+                (PlcState::Run, _) => ("RUN", Color32::from_rgb(40, 200, 70)),
+                (PlcState::Stop, Some(_)) => ("STOP (fault)", pal.error),
+                (PlcState::Stop, None) => ("STOP", Color32::from_rgb(230, 170, 0)),
+                (PlcState::NoProgram, _) => ("NO PROGRAM", pal.muted),
+            };
+            ui.label(RichText::new(format!("● {text}")).strong().color(color));
+            ui.separator();
+            let busy = st.busy.is_some();
+            let has_prog = s.state != PlcState::NoProgram;
+            if ui.add_enabled(!busy && has_prog && s.state != PlcState::Run, egui::Button::new("▶ Run")).on_hover_text("Warm restart").clicked() {
+                link.start(true);
+            }
+            if ui.add_enabled(!busy && s.state == PlcState::Run, egui::Button::new("⏹ Stop")).clicked() {
+                link.stop();
+            }
+            if ui.add_enabled(!busy && has_prog, egui::Button::new("⟲ Reset")).on_hover_text("Cold restart").clicked() {
+                link.start(false);
+            }
+        });
+        match &s.program {
+            Some(prog) => {
+                let same = local_id == Some(prog.id);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Program: \"{}\"", prog.name));
+                    if same {
+                        ui.label(RichText::new("✔ same as the project").color(Color32::from_rgb(40, 200, 70)));
+                    } else {
+                        ui.label(RichText::new("⚠ differs from the project").color(pal.warning));
+                    }
+                });
+            }
+            None => {
+                ui.label(RichText::new("No program on the device yet.").weak());
+            }
+        }
+        if let Some(f) = &s.fault {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("⛔ {}", f.text)).color(pal.error));
+                if s.program.as_ref().is_some_and(|prog| local_id == Some(prog.id)) && ui.link("Show").clicked() {
+                    action = Some(DeviceAction::Show(f.clone()));
+                }
+            });
+        }
+        ui.label(
+            RichText::new(format!(
+                "cycles: {} · cycle {} (max {}) · overruns {} · up {} s",
+                s.cycle_count,
+                fmt_us(s.cycle_us),
+                fmt_us(s.max_cycle_us),
+                s.overruns,
+                s.uptime_ms / 1000
+            ))
+            .weak()
+            .small(),
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            let busy = st.busy.is_some();
+            let label = if s.state == PlcState::Run { "⬇ Download (stops the PLC)" } else { "⬇ Download" };
+            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Compile the project and load it into the device").clicked() {
+                action = Some(DeviceAction::Download(*start_after));
+            }
+            ui.checkbox(start_after, "then start");
+        });
+    }
+    if let Some((what, p)) = &st.busy {
+        ui.add(egui::ProgressBar::new(*p).text(format!("{what} {:.0}%", p * 100.0)));
+    }
+    if !st.log.is_empty() {
+        ui.separator();
+        egui::CollapsingHeader::new("Log").default_open(true).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
+                for l in &st.log {
+                    ui.label(RichText::new(l).small().monospace());
+                }
+            });
+        });
+    }
+    action
+}

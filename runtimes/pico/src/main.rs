@@ -1,0 +1,359 @@
+//! RhubarbPi Studio firmware for the Raspberry Pi Pico (RP2040) and Pico 2 (RP2350).
+//!
+//! Appears on the computer as a USB serial port; the IDE downloads programs through
+//! it. The program is kept in the last part of the flash and restarts after power-on
+//! in the state it was left (RUN or STOP).
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use embassy_executor::Spawner;
+use embassy_futures::join::join3;
+use embassy_rp::adc::{self, Adc, Channel as AdcChannel};
+use embassy_rp::bind_interrupts;
+use embassy_rp::flash::{Blocking, Flash, ERASE_SIZE};
+use embassy_rp::gpio::{AnyPin, Flex, Level, Pull as GpioPull};
+use embassy_rp::peripherals::{FLASH, USB};
+use embassy_rp::usb::{Driver, InterruptHandler};
+use embassy_time::{Duration, Instant, Timer};
+use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use embedded_alloc::LlffHeap as Heap;
+use panic_halt as _;
+use plc_link::frame::{encode, Decoder};
+use plc_link::server::{Config, Server, Storage};
+use plc_vm::image::{Family, IoKind, IoPoint, Pull};
+use plc_vm::runtime::{Gpio, ANALOG_FULL_SCALE};
+
+bind_interrupts!(struct Irqs {
+    USBCTRL_IRQ => InterruptHandler<USB>;
+    ADC_IRQ_FIFO => adc::InterruptHandler;
+});
+
+#[cfg(not(feature = "rp2350"))]
+mod chip {
+    pub const NAME: &str = "Raspberry Pi Pico (RP2040)";
+    pub const FLASH_SIZE: usize = 2 * 1024 * 1024;
+    pub const HEAP: usize = 192 * 1024;
+    pub const MAX_IMAGE: u32 = 48 * 1024;
+    pub const MAX_MEM: u32 = 48 * 1024;
+}
+#[cfg(feature = "rp2350")]
+mod chip {
+    pub const NAME: &str = "Raspberry Pi Pico 2 (RP2350)";
+    pub const FLASH_SIZE: usize = 4 * 1024 * 1024;
+    pub const HEAP: usize = 400 * 1024;
+    pub const MAX_IMAGE: u32 = 128 * 1024;
+    pub const MAX_MEM: u32 = 128 * 1024;
+}
+use chip::*;
+
+#[global_allocator]
+static HEAP_ALLOC: Heap = Heap::empty();
+
+fn clock() -> u64 {
+    Instant::now().as_micros()
+}
+
+// ---- Flash storage ----------------------------------------------------------------
+//
+// The last 4 KiB sector holds a header; the program image sits right below it.
+
+const HEADER: u32 = (FLASH_SIZE - ERASE_SIZE) as u32;
+const IMAGE_AREA: u32 = (MAX_IMAGE as usize).div_ceil(ERASE_SIZE) as u32 * ERASE_SIZE as u32;
+const IMAGE_START: u32 = HEADER - IMAGE_AREA;
+const HEADER_MAGIC: u32 = 0x504C_4353; // "PLCS"
+
+struct FlashStore {
+    flash: Flash<'static, FLASH, Blocking, FLASH_SIZE>,
+}
+
+#[derive(Clone, Copy)]
+struct Header {
+    len: u32,
+    run: bool,
+}
+
+impl FlashStore {
+    fn header(&mut self) -> Option<Header> {
+        let mut b = [0u8; 12];
+        self.flash.blocking_read(HEADER, &mut b).ok()?;
+        let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        (word(0) == HEADER_MAGIC && word(4) <= IMAGE_AREA).then(|| Header { len: word(4), run: word(8) == 1 })
+    }
+
+    fn write_header(&mut self, h: Option<Header>) -> Result<(), embassy_rp::flash::Error> {
+        self.flash.blocking_erase(HEADER, HEADER + ERASE_SIZE as u32)?;
+        if let Some(h) = h {
+            // Flash is written in 256-byte pages.
+            let mut page = [0xFFu8; 256];
+            page[0..4].copy_from_slice(&HEADER_MAGIC.to_le_bytes());
+            page[4..8].copy_from_slice(&h.len.to_le_bytes());
+            page[8..12].copy_from_slice(&(h.run as u32).to_le_bytes());
+            self.flash.blocking_write(HEADER, &page)?;
+        }
+        Ok(())
+    }
+}
+
+impl Storage for FlashStore {
+    fn load(&mut self) -> Option<Vec<u8>> {
+        let h = self.header()?;
+        let mut v = alloc::vec![0u8; h.len as usize];
+        self.flash.blocking_read(IMAGE_START, &mut v).ok()?;
+        Some(v)
+    }
+
+    fn save(&mut self, image: &[u8]) -> Result<(), String> {
+        let err = |e: embassy_rp::flash::Error| alloc::format!("flash: {e:?}");
+        if image.len() > IMAGE_AREA as usize {
+            return Err("program too large".into());
+        }
+        // Invalidate first, so a power cut mid-write leaves no half program.
+        self.write_header(None).map_err(err)?;
+        let padded = image.len().div_ceil(ERASE_SIZE) * ERASE_SIZE;
+        self.flash.blocking_erase(IMAGE_START, IMAGE_START + padded as u32).map_err(err)?;
+        let mut buf = alloc::vec![0xFFu8; image.len().div_ceil(256) * 256];
+        buf[..image.len()].copy_from_slice(image);
+        self.flash.blocking_write(IMAGE_START, &buf).map_err(err)?;
+        self.write_header(Some(Header { len: image.len() as u32, run: false })).map_err(err)
+    }
+
+    fn erase(&mut self) {
+        let _ = self.write_header(None);
+    }
+
+    fn run_on_boot(&mut self) -> bool {
+        self.header().is_some_and(|h| h.run)
+    }
+
+    fn set_run_on_boot(&mut self, run: bool) {
+        if let Some(h) = self.header()
+            && h.run != run
+        {
+            let _ = self.write_header(Some(Header { run, ..h }));
+        }
+    }
+}
+
+// ---- Pins -------------------------------------------------------------------------
+
+const PINS: usize = 30;
+
+enum PinUse {
+    Free,
+    Digital(Flex<'static>),
+    Analog(AdcChannel<'static>),
+    Pwm,
+}
+
+struct PicoGpio {
+    pins: [PinUse; PINS],
+    adc: Adc<'static, adc::Async>,
+}
+
+/// Divider (in 1/16) and TOP for a PWM frequency.
+fn pwm_timing(freq_hz: u32) -> (u32, u32) {
+    let clk = embassy_rp::clocks::clk_sys_freq() as u64;
+    let f = freq_hz.max(1) as u64;
+    let div16 = (clk * 16).div_ceil(f * 65536).clamp(16, 0xFFF);
+    let top = (clk * 16 / (f * div16)).saturating_sub(1).clamp(1, 65535);
+    (div16 as u32, top as u32)
+}
+
+impl PicoGpio {
+    fn release(&mut self, gpio: usize) {
+        if matches!(self.pins[gpio], PinUse::Pwm) {
+            embassy_rp::pac::IO_BANK0.gpio(gpio).ctrl().write(|w| w.set_funcsel(31));
+        }
+        self.pins[gpio] = PinUse::Free;
+    }
+
+    fn setup_pwm(&mut self, gpio: usize, freq_hz: u32) {
+        use embassy_rp::pac;
+        let slice = (gpio / 2) % 8;
+        let (div16, top) = pwm_timing(freq_hz);
+        let ch = pac::PWM.ch(slice);
+        ch.csr().modify(|w| w.set_en(false));
+        ch.div().write_value(pac::pwm::regs::ChDiv(div16));
+        ch.top().write(|w| w.set_top(top as u16));
+        ch.cc().modify(|w| if gpio.is_multiple_of(2) { w.set_a(0) } else { w.set_b(0) });
+        ch.csr().modify(|w| w.set_en(true));
+        pac::IO_BANK0.gpio(gpio).ctrl().write(|w| w.set_funcsel(4));
+        #[cfg(feature = "rp2350")]
+        pac::PADS_BANK0.gpio(gpio).modify(|w| {
+            w.set_iso(false);
+            w.set_od(false);
+        });
+        self.pins[gpio] = PinUse::Pwm;
+    }
+}
+
+impl Gpio for PicoGpio {
+    fn configure(&mut self, io: &[IoPoint]) {
+        for g in 0..PINS {
+            self.release(g);
+        }
+        for p in io {
+            let g = p.gpio as usize;
+            if g >= PINS {
+                continue;
+            }
+            match p.kind {
+                IoKind::DigitalIn { pull, .. } => {
+                    // SAFETY: each pin is owned by at most one PinUse at a time.
+                    let mut f = Flex::new(unsafe { AnyPin::steal(p.gpio) });
+                    f.set_pull(match pull {
+                        Pull::None => GpioPull::None,
+                        Pull::Up => GpioPull::Up,
+                        Pull::Down => GpioPull::Down,
+                    });
+                    f.set_as_input();
+                    self.pins[g] = PinUse::Digital(f);
+                }
+                IoKind::DigitalOut => {
+                    let mut f = Flex::new(unsafe { AnyPin::steal(p.gpio) });
+                    f.set_level(Level::Low);
+                    f.set_as_output();
+                    self.pins[g] = PinUse::Digital(f);
+                }
+                IoKind::AnalogIn => {
+                    use embassy_rp::peripherals::*;
+                    let ch = unsafe {
+                        match g {
+                            26 => Some(AdcChannel::new_pin(PIN_26::steal(), GpioPull::None)),
+                            27 => Some(AdcChannel::new_pin(PIN_27::steal(), GpioPull::None)),
+                            28 => Some(AdcChannel::new_pin(PIN_28::steal(), GpioPull::None)),
+                            _ => None,
+                        }
+                    };
+                    if let Some(ch) = ch {
+                        self.pins[g] = PinUse::Analog(ch);
+                    }
+                }
+                IoKind::PwmOut { freq_hz } => self.setup_pwm(g, freq_hz),
+            }
+        }
+    }
+
+    fn read(&mut self, gpio: u8) -> bool {
+        match self.pins.get(gpio as usize) {
+            Some(PinUse::Digital(f)) => f.is_high(),
+            _ => false,
+        }
+    }
+
+    fn read_analog(&mut self, gpio: u8) -> u16 {
+        match self.pins.get_mut(gpio as usize) {
+            Some(PinUse::Analog(ch)) => self.adc.blocking_read(ch).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn write(&mut self, gpio: u8, on: bool) {
+        if let Some(PinUse::Digital(f)) = self.pins.get_mut(gpio as usize) {
+            f.set_level(if on { Level::High } else { Level::Low });
+        }
+    }
+
+    fn write_pwm(&mut self, gpio: u8, duty: u16) {
+        let g = gpio as usize;
+        if !matches!(self.pins.get(g), Some(PinUse::Pwm)) {
+            return;
+        }
+        let ch = embassy_rp::pac::PWM.ch((g / 2) % 8);
+        let top = ch.top().read().top() as u32;
+        let cc = (((duty as u32).min(ANALOG_FULL_SCALE as u32) * (top + 1)) / ANALOG_FULL_SCALE as u32).min(65535) as u16;
+        ch.cc().modify(|w| if g.is_multiple_of(2) { w.set_a(cc) } else { w.set_b(cc) });
+    }
+}
+
+// ---- Main -------------------------------------------------------------------------
+
+#[embassy_executor::main]
+async fn main(_spawner: Spawner) {
+    {
+        use core::mem::MaybeUninit;
+        static mut MEM: [MaybeUninit<u8>; HEAP] = [MaybeUninit::uninit(); HEAP];
+        // SAFETY: called once, before any allocation.
+        unsafe { HEAP_ALLOC.init(&raw mut MEM as usize, HEAP) }
+    }
+    let p = embassy_rp::init(Default::default());
+
+    let hw = PicoGpio { pins: core::array::from_fn(|_| PinUse::Free), adc: Adc::new(p.ADC, Irqs, adc::Config::default()) };
+    let store = FlashStore { flash: Flash::new_blocking(p.FLASH) };
+    let cfg = Config {
+        family: Family::Pico,
+        runtime: alloc::format!("RhubarbPi Studio runtime {} for {NAME}", env!("CARGO_PKG_VERSION")),
+        max_image: MAX_IMAGE,
+        max_mem: MAX_MEM,
+        clock,
+        // About half a second: long enough for any real program, short enough for USB.
+        budget: 1_000_000,
+        sample_capacity: if MAX_MEM > 64 * 1024 { 1000 } else { 250 },
+    };
+    let server = RefCell::new(Server::new(hw, store, cfg));
+
+    // USB serial port.
+    let driver = Driver::new(p.USB, Irqs);
+    let mut config = embassy_usb::Config::new(0x2E8A, 0x000A);
+    config.manufacturer = Some("RhubarbPi Studio");
+    config.product = Some("PLC runtime");
+    config.serial_number = Some(env!("CARGO_PKG_VERSION"));
+    config.max_power = 100;
+    config.max_packet_size_0 = 64;
+    let mut config_desc = [0u8; 256];
+    let mut bos_desc = [0u8; 256];
+    let mut control_buf = [0u8; 64];
+    let mut state = State::new();
+    let mut builder = embassy_usb::Builder::new(driver, config, &mut config_desc, &mut bos_desc, &mut [], &mut control_buf);
+    let mut class = CdcAcmClass::new(&mut builder, &mut state, 64);
+    let mut usb = builder.build();
+
+    // The PLC scan.
+    let plc = async {
+        loop {
+            let next = {
+                let mut s = server.borrow_mut();
+                let next = s.poll();
+                s.events.clear();
+                next
+            };
+            let now = Instant::now().as_millis() as i64;
+            let wait = (next - now).clamp(0, 20) as u64;
+            Timer::after(Duration::from_millis(wait)).await;
+        }
+    };
+
+    // Requests from the IDE.
+    let link = async {
+        loop {
+            class.wait_connection().await;
+            let mut dec = Decoder::new();
+            let mut buf = [0u8; 64];
+            'conn: loop {
+                let Ok(n) = class.read_packet(&mut buf).await else { break };
+                for &b in &buf[..n] {
+                    if let Some(payload) = dec.push(b) {
+                        let answer = encode(&server.borrow_mut().handle(&payload));
+                        for chunk in answer.chunks(64) {
+                            if class.write_packet(chunk).await.is_err() {
+                                break 'conn;
+                            }
+                        }
+                        // A full last packet needs a zero-length one to end the transfer.
+                        if answer.len().is_multiple_of(64) && class.write_packet(&[]).await.is_err() {
+                            break 'conn;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    join3(usb.run(), plc, link).await;
+}

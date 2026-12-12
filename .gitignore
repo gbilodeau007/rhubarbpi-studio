@@ -1,0 +1,13 @@
+# Build output (workspace and the Pico firmware, which builds on its own)
+/target
+/runtimes/pico/target
+
+# Firmware files are built from source; attach them to a GitHub release instead
+*.uf2
+
+# Temporary files from atomic project saves
+*.piproj.tmp
+*.plcproj.tmp
+
+# Kept out of the repository
+/Specs v1.odt

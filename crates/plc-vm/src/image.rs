@@ -1,0 +1,596 @@
+//! The program image: a compiled program plus its I/O configuration, in a compact,
+//! versioned binary form that the IDE sends to a device and the device stores.
+//!
+//! Layout (little endian): `"PLCI"`, format version (u16), then the sections, then a
+//! CRC-32 of everything before it.
+
+use crate::ops::*;
+use crate::vm::{Function, Program, Task, TaskKind};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+
+pub const MAGIC: &[u8; 4] = b"PLCI";
+pub const FORMAT_VERSION: u16 = 1;
+
+/// Which kind of device an image is built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    RaspberryPi,
+    Pico,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pull {
+    None,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IoKind {
+    DigitalIn { pull: Pull, inverted: bool },
+    DigitalOut,
+    /// Read as 0..27648 into a word.
+    AnalogIn,
+    /// Duty cycle 0..27648 from a word.
+    PwmOut { freq_hz: u32 },
+}
+
+/// One GPIO and the process-image location it is mapped to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoPoint {
+    pub gpio: u8,
+    pub kind: IoKind,
+    /// Bit address in VM memory (`%I0.3`, or the first bit of `%IW64`).
+    pub addr: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    /// Project name, for display.
+    pub name: String,
+    pub family: Family,
+    /// Device label, for display (e.g. "Raspberry Pi Pico (RP2040)").
+    pub device: String,
+    pub io: Vec<IoPoint>,
+    pub program: Program,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageError {
+    BadMagic,
+    UnsupportedVersion(u16),
+    Truncated,
+    BadChecksum,
+    BadOpcode(u8),
+    BadValue(&'static str),
+}
+
+impl fmt::Display for ImageError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ImageError::BadMagic => write!(f, "not a PLC program image"),
+            ImageError::UnsupportedVersion(v) => write!(f, "image format {v} is not supported by this runtime"),
+            ImageError::Truncated => write!(f, "image is truncated"),
+            ImageError::BadChecksum => write!(f, "image checksum mismatch"),
+            ImageError::BadOpcode(o) => write!(f, "unknown instruction {o}"),
+            ImageError::BadValue(w) => write!(f, "invalid {w}"),
+        }
+    }
+}
+
+// ---- CRC-32 (IEEE) ----------------------------------------------------------------
+
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+// ---- Primitive encoding -----------------------------------------------------------
+
+pub struct Writer {
+    pub buf: Vec<u8>,
+}
+
+impl Writer {
+    pub fn new() -> Self {
+        Writer { buf: Vec::new() }
+    }
+    pub fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+    pub fn u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i32(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn i64(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pub fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.buf.extend_from_slice(b);
+    }
+    pub fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Reader { data, pos: 0 }
+    }
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], ImageError> {
+        let end = self.pos.checked_add(n).filter(|&e| e <= self.data.len()).ok_or(ImageError::Truncated)?;
+        let s = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+    pub fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+    pub fn u8(&mut self) -> Result<u8, ImageError> {
+        Ok(self.take(1)?[0])
+    }
+    pub fn u16(&mut self) -> Result<u16, ImageError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    pub fn u32(&mut self) -> Result<u32, ImageError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    pub fn i32(&mut self) -> Result<i32, ImageError> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    pub fn u64(&mut self) -> Result<u64, ImageError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    pub fn i64(&mut self) -> Result<i64, ImageError> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    pub fn bytes(&mut self) -> Result<&'a [u8], ImageError> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+    pub fn str(&mut self) -> Result<String, ImageError> {
+        let b = self.bytes()?;
+        core::str::from_utf8(b).map(String::from).map_err(|_| ImageError::BadValue("text"))
+    }
+}
+
+// ---- Small enums ------------------------------------------------------------------
+
+/// Code of a value type in images and messages.
+pub fn ty_code(t: Ty) -> u8 {
+    TYS.iter().position(|x| *x == t).unwrap_or(0) as u8
+}
+
+pub fn ty_from_code(c: u8) -> Option<Ty> {
+    TYS.get(c as usize).copied()
+}
+
+const TYS: [Ty; 11] = [Ty::Bool, Ty::I8, Ty::I16, Ty::I32, Ty::I64, Ty::U8, Ty::U16, Ty::U32, Ty::U64, Ty::F32, Ty::F64];
+const BASES: [Base; 3] = [Base::Abs, Base::Inst, Base::Frame];
+const CMPS: [Cmp; 6] = [Cmp::Eq, Cmp::Ne, Cmp::Lt, Cmp::Le, Cmp::Gt, Cmp::Ge];
+const MATHS: [MathFn; 13] = [
+    MathFn::Abs,
+    MathFn::Sqrt,
+    MathFn::Ln,
+    MathFn::Log,
+    MathFn::Exp,
+    MathFn::Sin,
+    MathFn::Cos,
+    MathFn::Tan,
+    MathFn::Asin,
+    MathFn::Acos,
+    MathFn::Atan,
+    MathFn::Round,
+    MathFn::Trunc,
+];
+
+fn idx<T: PartialEq>(all: &[T], v: &T) -> u8 {
+    all.iter().position(|x| x == v).unwrap() as u8
+}
+
+fn pick<T: Copy>(all: &[T], i: u8, what: &'static str) -> Result<T, ImageError> {
+    all.get(i as usize).copied().ok_or(ImageError::BadValue(what))
+}
+
+/// Instructions without operands, by opcode.
+const SIMPLE: [Op; SIMPLE_COUNT as usize] = [
+    Op::Nop,
+    Op::Dup,
+    Op::Over,
+    Op::Swap,
+    Op::Pop,
+    Op::AddI,
+    Op::SubI,
+    Op::MulI,
+    Op::DivI,
+    Op::ModI,
+    Op::DivU,
+    Op::ModU,
+    Op::NegI,
+    Op::AbsI,
+    Op::AddF,
+    Op::SubF,
+    Op::MulF,
+    Op::DivF,
+    Op::NegF,
+    Op::PowF,
+    Op::ToF32,
+    Op::MinI,
+    Op::MaxI,
+    Op::MinF,
+    Op::MaxF,
+    Op::And,
+    Op::Or,
+    Op::Xor,
+    Op::Not,
+    Op::BitAnd,
+    Op::BitOr,
+    Op::BitXor,
+    Op::I2F,
+    Op::U2F,
+    Op::F2I,
+    Op::F2IRound,
+    Op::Ret,
+];
+const SIMPLE_COUNT: u8 = 37;
+
+// Opcodes of instructions with operands.
+const PUSH_I: u8 = 100;
+const PUSH_F: u8 = 101;
+const LOAD: u8 = 102;
+const STORE: u8 = 103;
+const ADDR: u8 = 104;
+const LOAD_IND: u8 = 105;
+const STORE_IND: u8 = 106;
+const INDEX: u8 = 107;
+const WRAP: u8 = 108;
+const MATH: u8 = 109;
+const CMP_I: u8 = 110;
+const CMP_U: u8 = 111;
+const CMP_F: u8 = 112;
+const BIT_NOT: u8 = 113;
+const SHL: u8 = 114;
+const SHR: u8 = 115;
+const ROL: u8 = 116;
+const ROR: u8 = 117;
+const JMP: u8 = 118;
+const JZ: u8 = 119;
+const JNZ: u8 = 120;
+const CALL: u8 = 121;
+const CALL_FB: u8 = 122;
+const STD_FB: u8 = 123;
+const TRACE: u8 = 124;
+
+fn encode_op(w: &mut Writer, op: &Op) {
+    if let Some(i) = SIMPLE.iter().position(|s| s == op) {
+        w.u8(i as u8);
+        return;
+    }
+    match *op {
+        Op::PushI(v) => {
+            w.u8(PUSH_I);
+            w.i64(v);
+        }
+        Op::PushF(v) => {
+            w.u8(PUSH_F);
+            w.u64(v.to_bits());
+        }
+        Op::Load(t, b, o) | Op::Store(t, b, o) => {
+            w.u8(if matches!(op, Op::Load(..)) { LOAD } else { STORE });
+            w.u8(idx(&TYS, &t));
+            w.u8(idx(&BASES, &b));
+            w.u32(o);
+        }
+        Op::Addr(b, o) => {
+            w.u8(ADDR);
+            w.u8(idx(&BASES, &b));
+            w.u32(o);
+        }
+        Op::Index { lo, hi, stride } => {
+            w.u8(INDEX);
+            w.i32(lo);
+            w.i32(hi);
+            w.u32(stride);
+        }
+        Op::LoadInd(t) | Op::StoreInd(t) | Op::Wrap(t) | Op::BitNot(t) | Op::Shl(t) | Op::Shr(t) | Op::Rol(t) | Op::Ror(t) => {
+            w.u8(match op {
+                Op::LoadInd(_) => LOAD_IND,
+                Op::StoreInd(_) => STORE_IND,
+                Op::Wrap(_) => WRAP,
+                Op::BitNot(_) => BIT_NOT,
+                Op::Shl(_) => SHL,
+                Op::Shr(_) => SHR,
+                Op::Rol(_) => ROL,
+                _ => ROR,
+            });
+            w.u8(idx(&TYS, &t));
+        }
+        Op::Math(m) => {
+            w.u8(MATH);
+            w.u8(idx(&MATHS, &m));
+        }
+        Op::CmpI(c) | Op::CmpU(c) | Op::CmpF(c) => {
+            w.u8(match op {
+                Op::CmpI(_) => CMP_I,
+                Op::CmpU(_) => CMP_U,
+                _ => CMP_F,
+            });
+            w.u8(idx(&CMPS, &c));
+        }
+        Op::Jmp(t) | Op::Jz(t) | Op::Jnz(t) | Op::Trace(t) => {
+            w.u8(match op {
+                Op::Jmp(_) => JMP,
+                Op::Jz(_) => JZ,
+                Op::Jnz(_) => JNZ,
+                _ => TRACE,
+            });
+            w.u32(t);
+        }
+        Op::Call(f) | Op::CallFb(f) => {
+            w.u8(if matches!(op, Op::Call(_)) { CALL } else { CALL_FB });
+            w.u16(f);
+        }
+        Op::StdFb(s) => {
+            w.u8(STD_FB);
+            w.u8(idx(&StdFb::ALL, &s));
+        }
+        _ => unreachable!("every simple op is in SIMPLE"),
+    }
+}
+
+fn decode_op(r: &mut Reader) -> Result<Op, ImageError> {
+    let code = r.u8()?;
+    if code < SIMPLE_COUNT {
+        return Ok(SIMPLE[code as usize]);
+    }
+    let ty = |r: &mut Reader| -> Result<Ty, ImageError> { pick(&TYS, r.u8()?, "type") };
+    let base = |r: &mut Reader| -> Result<Base, ImageError> { pick(&BASES, r.u8()?, "base") };
+    let cmp = |r: &mut Reader| -> Result<Cmp, ImageError> { pick(&CMPS, r.u8()?, "comparison") };
+    Ok(match code {
+        PUSH_I => Op::PushI(r.i64()?),
+        PUSH_F => Op::PushF(f64::from_bits(r.u64()?)),
+        LOAD => Op::Load(ty(r)?, base(r)?, r.u32()?),
+        STORE => Op::Store(ty(r)?, base(r)?, r.u32()?),
+        ADDR => Op::Addr(base(r)?, r.u32()?),
+        INDEX => Op::Index { lo: r.i32()?, hi: r.i32()?, stride: r.u32()? },
+        LOAD_IND => Op::LoadInd(ty(r)?),
+        STORE_IND => Op::StoreInd(ty(r)?),
+        WRAP => Op::Wrap(ty(r)?),
+        BIT_NOT => Op::BitNot(ty(r)?),
+        SHL => Op::Shl(ty(r)?),
+        SHR => Op::Shr(ty(r)?),
+        ROL => Op::Rol(ty(r)?),
+        ROR => Op::Ror(ty(r)?),
+        MATH => Op::Math(pick(&MATHS, r.u8()?, "math function")?),
+        CMP_I => Op::CmpI(cmp(r)?),
+        CMP_U => Op::CmpU(cmp(r)?),
+        CMP_F => Op::CmpF(cmp(r)?),
+        JMP => Op::Jmp(r.u32()?),
+        JZ => Op::Jz(r.u32()?),
+        JNZ => Op::Jnz(r.u32()?),
+        TRACE => Op::Trace(r.u32()?),
+        CALL => Op::Call(r.u16()?),
+        CALL_FB => Op::CallFb(r.u16()?),
+        STD_FB => Op::StdFb(pick(&StdFb::ALL, r.u8()?, "function block")?),
+        c => return Err(ImageError::BadOpcode(c)),
+    })
+}
+
+// ---- Image ------------------------------------------------------------------------
+
+impl Image {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.buf.extend_from_slice(MAGIC);
+        w.u16(FORMAT_VERSION);
+        w.str(&self.name);
+        w.u8(match self.family {
+            Family::RaspberryPi => 0,
+            Family::Pico => 1,
+        });
+        w.str(&self.device);
+
+        w.u32(self.io.len() as u32);
+        for p in &self.io {
+            w.u8(p.gpio);
+            w.u32(p.addr);
+            match p.kind {
+                IoKind::DigitalIn { pull, inverted } => {
+                    w.u8(0);
+                    w.u8(match pull {
+                        Pull::None => 0,
+                        Pull::Up => 1,
+                        Pull::Down => 2,
+                    });
+                    w.u8(inverted as u8);
+                }
+                IoKind::DigitalOut => w.u8(1),
+                IoKind::AnalogIn => w.u8(2),
+                IoKind::PwmOut { freq_hz } => {
+                    w.u8(3);
+                    w.u32(freq_hz);
+                }
+            }
+        }
+
+        let p = &self.program;
+        w.u32(p.stack_base);
+        w.u32(p.mem_size);
+        w.u32(p.trace_slots);
+        w.u32(p.functions.len() as u32);
+        for f in &p.functions {
+            w.u32(f.entry);
+            w.u32(f.frame_size);
+        }
+        w.u32(p.tasks.len() as u32);
+        for t in &p.tasks {
+            w.u16(t.func);
+            w.u16(t.number);
+            match t.kind {
+                TaskKind::Startup => w.u8(0),
+                TaskKind::Cycle => w.u8(1),
+                TaskKind::Cyclic { interval_ms, phase_ms } => {
+                    w.u8(2);
+                    w.u32(interval_ms);
+                    w.u32(phase_ms);
+                }
+            }
+        }
+        w.bytes(&p.init_image);
+        w.u32(p.retain.len() as u32);
+        for &(a, b) in &p.retain {
+            w.u32(a);
+            w.u32(b);
+        }
+        w.u32(p.code.len() as u32);
+        for op in &p.code {
+            encode_op(&mut w, op);
+        }
+        let crc = crc32(&w.buf);
+        w.u32(crc);
+        w.buf
+    }
+
+    /// Reads only the header: name, family and device, and the checksum (the image's id).
+    pub fn peek(data: &[u8]) -> Result<(String, Family, String, u32), ImageError> {
+        let mut r = Reader::new(data);
+        Self::header(&mut r).map(|(n, f, d)| (n, f, d, checksum(data)))
+    }
+
+    fn header(r: &mut Reader) -> Result<(String, Family, String), ImageError> {
+        if r.take(4)? != MAGIC {
+            return Err(ImageError::BadMagic);
+        }
+        let v = r.u16()?;
+        if v != FORMAT_VERSION {
+            return Err(ImageError::UnsupportedVersion(v));
+        }
+        let name = r.str()?;
+        let family = match r.u8()? {
+            0 => Family::RaspberryPi,
+            1 => Family::Pico,
+            _ => return Err(ImageError::BadValue("device family")),
+        };
+        Ok((name, family, r.str()?))
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Image, ImageError> {
+        if data.len() < 10 {
+            return Err(ImageError::Truncated);
+        }
+        let (body, tail) = data.split_at(data.len() - 4);
+        if crc32(body) != u32::from_le_bytes(tail.try_into().unwrap()) {
+            // Report a bad magic before a bad checksum: it says more.
+            if &data[..4] != MAGIC {
+                return Err(ImageError::BadMagic);
+            }
+            return Err(ImageError::BadChecksum);
+        }
+        let mut r = Reader::new(body);
+        let (name, family, device) = Self::header(&mut r)?;
+
+        let n = r.u32()? as usize;
+        let mut io = Vec::with_capacity(n.min(256));
+        for _ in 0..n {
+            let gpio = r.u8()?;
+            let addr = r.u32()?;
+            let kind = match r.u8()? {
+                0 => {
+                    let pull = match r.u8()? {
+                        0 => Pull::None,
+                        1 => Pull::Up,
+                        2 => Pull::Down,
+                        _ => return Err(ImageError::BadValue("pull")),
+                    };
+                    IoKind::DigitalIn { pull, inverted: r.u8()? != 0 }
+                }
+                1 => IoKind::DigitalOut,
+                2 => IoKind::AnalogIn,
+                3 => IoKind::PwmOut { freq_hz: r.u32()? },
+                _ => return Err(ImageError::BadValue("I/O mode")),
+            };
+            io.push(IoPoint { gpio, kind, addr });
+        }
+
+        let stack_base = r.u32()?;
+        let mem_size = r.u32()?;
+        let trace_slots = r.u32()?;
+        let n = r.u32()? as usize;
+        let mut functions = Vec::with_capacity(n.min(4096));
+        for _ in 0..n {
+            functions.push(Function { entry: r.u32()?, frame_size: r.u32()? });
+        }
+        let n = r.u32()? as usize;
+        let mut tasks = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let func = r.u16()?;
+            let number = r.u16()?;
+            let kind = match r.u8()? {
+                0 => TaskKind::Startup,
+                1 => TaskKind::Cycle,
+                2 => TaskKind::Cyclic { interval_ms: r.u32()?, phase_ms: r.u32()? },
+                _ => return Err(ImageError::BadValue("task kind")),
+            };
+            if func as usize >= functions.len() {
+                return Err(ImageError::BadValue("task function"));
+            }
+            tasks.push(Task { kind, func, number });
+        }
+        let init_image = r.bytes()?.to_vec();
+        let n = r.u32()? as usize;
+        let mut retain = Vec::with_capacity(n.min(4096));
+        for _ in 0..n {
+            let (a, b) = (r.u32()?, r.u32()?);
+            if a > b || b > stack_base {
+                return Err(ImageError::BadValue("retain range"));
+            }
+            retain.push((a, b));
+        }
+        let n = r.u32()? as usize;
+        let mut code = Vec::with_capacity(n.min(r.remaining()));
+        for _ in 0..n {
+            code.push(decode_op(&mut r)?);
+        }
+        if init_image.len() as u32 != stack_base || stack_base > mem_size || functions.iter().any(|f| f.entry as usize >= code.len()) {
+            return Err(ImageError::BadValue("memory layout"));
+        }
+        let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
+        Ok(Image { name, family, device, io, program })
+    }
+}
+
+/// The checksum stored at the end of an encoded image; identifies the program.
+pub fn checksum(data: &[u8]) -> u32 {
+    if data.len() < 4 {
+        return 0;
+    }
+    u32::from_le_bytes(data[data.len() - 4..].try_into().unwrap())
+}

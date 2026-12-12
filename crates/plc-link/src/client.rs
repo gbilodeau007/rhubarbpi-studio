@@ -1,0 +1,110 @@
+//! The IDE side: requests over any byte stream (TCP socket or serial port).
+
+use crate::frame::{encode, Decoder};
+use crate::msg::*;
+use std::io::{self, Read, Write};
+use std::format;
+use std::string::{String, ToString};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+
+pub struct Client<T: Read + Write> {
+    io: T,
+    seq: u16,
+    dec: Decoder,
+    /// How long to wait for an answer.
+    pub timeout: Duration,
+}
+
+fn other(msg: impl Into<String>) -> io::Error {
+    io::Error::other(msg.into())
+}
+
+impl<T: Read + Write> Client<T> {
+    /// The stream should have a short read timeout (reads may return `TimedOut` or
+    /// `WouldBlock`); the client retries until `timeout`.
+    pub fn new(io: T) -> Self {
+        Client { io, seq: 0, dec: Decoder::new(), timeout: Duration::from_secs(3) }
+    }
+
+    pub fn io_mut(&mut self) -> &mut T {
+        &mut self.io
+    }
+
+    pub fn call(&mut self, req: &Request) -> io::Result<Response> {
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        self.io.write_all(&encode(&req.encode(seq)))?;
+        self.io.flush()?;
+        let deadline = Instant::now() + self.timeout;
+        let mut buf = [0u8; 512];
+        loop {
+            if Instant::now() > deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "the device did not answer"));
+            }
+            let n = match self.io.read(&mut buf) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the device closed the connection")),
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
+                Err(e) => return Err(e),
+            };
+            for &b in &buf[..n] {
+                if let Some(payload) = self.dec.push(b) {
+                    match Response::decode(&payload) {
+                        Ok((s, r)) if s == seq => return Ok(r),
+                        Ok(_) => {} // a late answer to an earlier request
+                        Err(e) => return Err(other(format!("bad answer: {e}"))),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A call whose only good answer is `Ok`.
+    pub fn ok(&mut self, req: &Request) -> io::Result<()> {
+        match self.call(req)? {
+            Response::Ok => Ok(()),
+            Response::Error(e) => Err(other(e)),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        }
+    }
+
+    pub fn hello(&mut self) -> io::Result<DeviceInfo> {
+        match self.call(&Request::Hello)? {
+            Response::Info(i) if i.protocol == PROTOCOL_VERSION => Ok(i),
+            Response::Info(i) => Err(other(format!("the device speaks protocol {}, the IDE {}; update the runtime", i.protocol, PROTOCOL_VERSION))),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        }
+    }
+
+    pub fn status(&mut self) -> io::Result<Status> {
+        match self.call(&Request::Status)? {
+            Response::Status(s) => Ok(s),
+            Response::Error(e) => Err(other(e)),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        }
+    }
+
+    pub fn data(&mut self, req: &Request) -> io::Result<Vec<u8>> {
+        match self.call(req)? {
+            Response::Data(d) => Ok(d),
+            Response::Error(e) => Err(other(e)),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        }
+    }
+
+    /// Sends an image; the device checks, stores and loads it, and stays in STOP.
+    pub fn download(&mut self, image: &[u8], mut progress: impl FnMut(usize, usize)) -> io::Result<()> {
+        self.ok(&Request::DownloadBegin { size: image.len() as u32 })?;
+        for (i, chunk) in image.chunks(CHUNK).enumerate() {
+            self.ok(&Request::DownloadChunk { offset: (i * CHUNK) as u32, data: chunk.to_vec() })?;
+            progress((i * CHUNK + chunk.len()).min(image.len()), image.len());
+        }
+        let t = self.timeout;
+        // Writing flash on a Pico can take a moment.
+        self.timeout = t.max(Duration::from_secs(10));
+        let r = self.ok(&Request::DownloadEnd);
+        self.timeout = t;
+        r.map_err(|e| other(e.to_string()))
+    }
+}

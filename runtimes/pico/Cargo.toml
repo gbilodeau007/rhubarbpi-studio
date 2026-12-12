@@ -1,0 +1,36 @@
+[package]
+name = "plc-runtime-pico"
+version = "0.1.0"
+edition = "2024"
+description = "RhubarbPi Studio firmware for Raspberry Pi Pico (RP2040) and Pico 2 (RP2350)"
+
+[[bin]]
+name = "plc-runtime-pico"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+default = ["rp2040"]
+rp2040 = ["embassy-rp/rp2040"]
+rp2350 = ["embassy-rp/rp235xa"]
+
+
+[dependencies]
+plc-link = { path = "../../crates/plc-link" }
+plc-vm = { path = "../../crates/plc-vm" }
+embassy-rp = { version = "0.10", features = ["critical-section-impl", "time-driver", "unstable-pac"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "*"
+embassy-usb = "0.6"
+embassy-futures = "*"
+embedded-alloc = "*"
+cortex-m = { version = "0.7", features = ["inline-asm"] }
+cortex-m-rt = "0.7"
+panic-halt = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+debug = 2
+codegen-units = 1

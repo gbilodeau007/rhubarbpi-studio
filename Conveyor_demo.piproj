@@ -1,0 +1,542 @@
+{
+  "format_version": 1,
+  "name": "Conveyor demo",
+  "comment": "Example project: start/stop latch, blink, analog scaling.",
+  "device": "Pico",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": {
+        "DigitalIn": {
+          "pull": "Up",
+          "inverted": true
+        }
+      },
+      "address": "%I0.0",
+      "comment": ""
+    },
+    {
+      "gpio": 3,
+      "mode": {
+        "DigitalIn": {
+          "pull": "Up",
+          "inverted": false
+        }
+      },
+      "address": "%I0.1",
+      "comment": ""
+    },
+    {
+      "gpio": 15,
+      "mode": "DigitalOut",
+      "address": "%Q0.0",
+      "comment": ""
+    },
+    {
+      "gpio": 25,
+      "mode": "DigitalOut",
+      "address": "%Q0.1",
+      "comment": ""
+    },
+    {
+      "gpio": 26,
+      "mode": "AnalogIn",
+      "address": "%IW64",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "Start",
+      "data_type": "Bool",
+      "address": "%I0.0",
+      "retain": false,
+      "comment": "Start button (NO, active low, inverted)"
+    },
+    {
+      "name": "Stop",
+      "data_type": "Bool",
+      "address": "%I0.1",
+      "retain": false,
+      "comment": "Stop button (NC wiring: TRUE = not pressed)"
+    },
+    {
+      "name": "Motor",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": "Conveyor motor contactor"
+    },
+    {
+      "name": "Led",
+      "data_type": "Bool",
+      "address": "%Q0.1",
+      "retain": false,
+      "comment": "Onboard LED"
+    },
+    {
+      "name": "Level",
+      "data_type": "Int",
+      "address": "%IW64",
+      "retain": false,
+      "comment": "Tank level, 0..27648"
+    },
+    {
+      "name": "Blink",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": "Toggled by the 500 ms interrupt"
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "Program cycle",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "Conveyor",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Conveyor"
+                        },
+                        "instance": "\"Conveyor_DB\"",
+                        "pins": [
+                          {
+                            "name": "start",
+                            "dir": "In",
+                            "operand": "\"Start\""
+                          },
+                          {
+                            "name": "stop",
+                            "dir": "In",
+                            "operand": "\"Stop\""
+                          },
+                          {
+                            "name": "run",
+                            "dir": "Out",
+                            "operand": "\"Motor\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Level in %",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Scale"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "raw",
+                            "dir": "In",
+                            "operand": "\"Level\""
+                          },
+                          {
+                            "name": "pct",
+                            "dir": "Out",
+                            "operand": "\"Data\".level_pct"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Heartbeat LED",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Blink\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Led\""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Conveyor",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [
+                {
+                  "name": "start",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "stop",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "output": [
+                {
+                  "name": "run",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "in_out": [],
+              "static": [
+                {
+                  "name": "data",
+                  "data_type": "\"MotorData\"",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "tmr",
+                  "data_type": "TON",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "Start/stop latch",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Parallel": [
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "#start",
+                              "edge_mem": ""
+                            }
+                          }
+                        ],
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "#run",
+                              "edge_mem": ""
+                            }
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "#stop",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Parallel": [
+                        [
+                          {
+                            "Coil": {
+                              "kind": "Normal",
+                              "operand": "#run"
+                            }
+                          }
+                        ],
+                        [
+                          {
+                            "Coil": {
+                              "kind": "Normal",
+                              "operand": "#data.running"
+                            }
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "title": "Run time",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "#run",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Ton",
+                        "instance": "#tmr",
+                        "pins": [
+                          {
+                            "name": "PT",
+                            "dir": "In",
+                            "operand": "T#24h"
+                          },
+                          {
+                            "name": "Q",
+                            "dir": "Out",
+                            "operand": ""
+                          },
+                          {
+                            "name": "ET",
+                            "dir": "Out",
+                            "operand": "#data.runtime"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Conveyor_DB",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Conveyor"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Scale",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fc": {
+          "code": {
+            "interface": {
+              "input": [
+                {
+                  "name": "raw",
+                  "data_type": "Int",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "output": [
+                {
+                  "name": "pct",
+                  "data_type": "Real",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": "Void"
+            },
+            "body": {
+              "St": "// Scale a raw analog value (0..27648) to percent\n#pct := INT_TO_REAL(#raw) / 27648.0 * 100.0;\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Data",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "level_pct",
+                "data_type": "Real",
+                "initial": "",
+                "retain": false,
+                "comment": "Tank level in %"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Blink_500ms",
+      "number": 30,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": {
+            "CyclicInterrupt": {
+              "interval_ms": 500,
+              "phase_ms": 0
+            }
+          },
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "St": "\"Blink\" := NOT \"Blink\";\n"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "udts": [
+    {
+      "id": 2,
+      "name": "MotorData",
+      "comment": "",
+      "members": [
+        {
+          "name": "running",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "Motor is running"
+        },
+        {
+          "name": "runtime",
+          "data_type": "Time",
+          "initial": "",
+          "retain": false,
+          "comment": "Run time of the current start"
+        }
+      ]
+    }
+  ],
+  "next_id": 10,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [
+    {
+      "id": 9,
+      "name": "Watch_table_1",
+      "rows": [
+        {
+          "operand": "\"Start\"",
+          "modify": "1",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Stop\"",
+          "modify": "0",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Motor\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Led\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Level\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Blink\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "trends": [
+    {
+      "id": 8,
+      "name": "MyTrend_1",
+      "tags": [
+        "\"Start\"",
+        "\"Stop\"",
+        "\"Motor\"",
+        "\"Led\""
+      ],
+      "trigger": "Continuous",
+      "span_ms": 10000,
+      "pre_trigger_pct": 20
+    }
+  ]
+}

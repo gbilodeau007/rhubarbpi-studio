@@ -1,0 +1,148 @@
+//! What a device runtime does around the scan cycle: map GPIOs to the process image,
+//! run cycles, and keep outputs safe when the PLC stops. Shared by the Raspberry Pi
+//! runtime and the Pico firmware.
+
+use crate::image::{Image, IoKind, IoPoint};
+use crate::ops::Ty;
+use crate::plc::{Mode, Plc, PlcFault};
+use crate::vm::Program;
+
+/// Full scale of an analog value, as on an S7 PLC.
+pub const ANALOG_FULL_SCALE: i64 = 27648;
+
+/// Access to the board's pins. Pins are configured by [`Gpio::configure`] first.
+pub trait Gpio {
+    fn configure(&mut self, io: &[IoPoint]);
+    fn read(&mut self, gpio: u8) -> bool;
+    /// 12-bit ADC reading, 0..=4095.
+    fn read_analog(&mut self, gpio: u8) -> u16;
+    fn write(&mut self, gpio: u8, on: bool);
+    /// Duty cycle 0..=27648.
+    fn write_pwm(&mut self, gpio: u8, duty: u16);
+}
+
+/// A Gpio that does nothing: for running a runtime without hardware.
+pub struct NoGpio;
+
+impl Gpio for NoGpio {
+    fn configure(&mut self, _: &[IoPoint]) {}
+    fn read(&mut self, _: u8) -> bool {
+        false
+    }
+    fn read_analog(&mut self, _: u8) -> u16 {
+        0
+    }
+    fn write(&mut self, _: u8, _: bool) {}
+    fn write_pwm(&mut self, _: u8, _: u16) {}
+}
+
+/// Copies the inputs into the process image.
+pub fn read_inputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio) {
+    for p in io {
+        match p.kind {
+            IoKind::DigitalIn { inverted, .. } => {
+                let v = hw.read(p.gpio) != inverted;
+                let _ = plc.vm.write(Ty::Bool, p.addr, v as u64);
+            }
+            IoKind::AnalogIn => {
+                let raw = hw.read_analog(p.gpio).min(4095) as i64;
+                let v = raw * ANALOG_FULL_SCALE / 4095;
+                let _ = plc.vm.write(Ty::I16, p.addr, v as u64);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Copies the process image outputs to the pins.
+pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
+    for p in io {
+        match p.kind {
+            IoKind::DigitalOut => hw.write(p.gpio, plc.vm.read(Ty::Bool, p.addr).unwrap_or(0) != 0),
+            IoKind::PwmOut { .. } => {
+                let v = plc.vm.read(Ty::I16, p.addr).unwrap_or(0) as i64;
+                hw.write_pwm(p.gpio, v.clamp(0, ANALOG_FULL_SCALE) as u16);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Switches every output off (on STOP, fault, or before loading a new program).
+pub fn outputs_off(io: &[IoPoint], hw: &mut impl Gpio) {
+    for p in io {
+        match p.kind {
+            IoKind::DigitalOut => hw.write(p.gpio, false),
+            IoKind::PwmOut { .. } => hw.write_pwm(p.gpio, 0),
+            _ => {}
+        }
+    }
+}
+
+/// A loaded program and its PLC.
+pub struct Runtime {
+    pub plc: Plc,
+    pub io: alloc::vec::Vec<IoPoint>,
+    pub name: alloc::string::String,
+    /// Checksum of the loaded image.
+    pub id: u32,
+    /// Time between cycles, in ms.
+    pub period_ms: i64,
+    next_cycle: i64,
+}
+
+impl Runtime {
+    /// Loads an image. `max_mem` limits the VM memory (bytes) the device can provide.
+    pub fn load(image: Image, id: u32, max_mem: u32) -> Result<Runtime, &'static str> {
+        if image.program.mem_size > max_mem {
+            return Err("the program needs more memory than this device has");
+        }
+        let Image { name, io, program, .. } = image;
+        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0 })
+    }
+
+    pub fn program(&self) -> &Program {
+        &self.plc.program
+    }
+
+    pub fn running(&self) -> bool {
+        self.plc.mode == Mode::Run
+    }
+
+    pub fn start(&mut self, now: i64, warm: bool, hw: &mut impl Gpio) -> Result<(), PlcFault> {
+        read_inputs(&mut self.plc, &self.io, hw);
+        let r = self.plc.start(now, warm);
+        self.next_cycle = now;
+        if r.is_err() {
+            outputs_off(&self.io, hw);
+        } else {
+            write_outputs(&self.plc, &self.io, hw);
+        }
+        r
+    }
+
+    pub fn stop(&mut self, hw: &mut impl Gpio) {
+        self.plc.stop();
+        outputs_off(&self.io, hw);
+    }
+
+    /// Runs a cycle if one is due. Returns the time of the next one, so the caller can
+    /// sleep until then.
+    pub fn poll(&mut self, now: i64, hw: &mut impl Gpio) -> i64 {
+        if self.plc.mode != Mode::Run {
+            return now + self.period_ms;
+        }
+        if now >= self.next_cycle {
+            read_inputs(&mut self.plc, &self.io, hw);
+            match self.plc.cycle(now) {
+                Ok(()) => write_outputs(&self.plc, &self.io, hw),
+                Err(_) => outputs_off(&self.io, hw),
+            }
+            self.next_cycle += self.period_ms;
+            if self.next_cycle <= now {
+                self.next_cycle = now + 1;
+            }
+        }
+        self.next_cycle
+    }
+}

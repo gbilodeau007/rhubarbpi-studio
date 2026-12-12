@@ -1,0 +1,4 @@
+# Pico (RP2040):   cargo build --release
+# Pico 2 (RP2350): cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350
+[build]
+target = "thumbv6m-none-eabi"

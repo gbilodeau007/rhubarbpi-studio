@@ -1,0 +1,324 @@
+//! The device side: answers requests and runs the PLC. Each runtime supplies the
+//! pins, the program storage and a clock.
+
+use crate::msg::*;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use plc_vm::image::{checksum, Family, Image};
+use plc_vm::runtime::{outputs_off, Gpio, Runtime};
+use plc_vm::Ty;
+
+/// Where the program survives a power cycle.
+pub trait Storage {
+    fn load(&mut self) -> Option<Vec<u8>>;
+    fn save(&mut self, image: &[u8]) -> Result<(), String>;
+    fn erase(&mut self);
+    /// Whether the PLC was in RUN when power was lost; it then starts by itself.
+    fn run_on_boot(&mut self) -> bool;
+    fn set_run_on_boot(&mut self, run: bool);
+}
+
+pub struct Config {
+    pub family: Family,
+    /// e.g. "RhubarbPi Studio runtime 0.1.0 for Raspberry Pi"
+    pub runtime: String,
+    pub max_image: u32,
+    pub max_mem: u32,
+    /// Microseconds since boot.
+    pub clock: fn() -> u64,
+    /// Instructions one OB may run before it counts as an endless loop.
+    pub budget: u64,
+    /// Trend samples kept until the IDE fetches them.
+    pub sample_capacity: usize,
+}
+
+/// Records values after every cycle for the IDE's trends.
+#[derive(Default)]
+struct Sampler {
+    points: Vec<(u32, Ty)>,
+    samples: VecDeque<Sample>,
+    /// Number of the next sample recorded.
+    next: u32,
+}
+
+pub struct Server<G: Gpio, S: Storage> {
+    pub rt: Option<Runtime>,
+    pub hw: G,
+    storage: S,
+    cfg: Config,
+    download: Option<(u32, Vec<u8>)>,
+    cycle_us: u32,
+    max_cycle_us: u32,
+    /// Something worth logging happened (boot, download, start, fault...).
+    pub events: Vec<String>,
+    sampler: Sampler,
+}
+
+impl<G: Gpio, S: Storage> Server<G, S> {
+    pub fn new(hw: G, storage: S, cfg: Config) -> Self {
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default() };
+        s.boot();
+        s
+    }
+
+    fn now_ms(&self) -> i64 {
+        ((self.cfg.clock)() / 1000) as i64
+    }
+
+    fn boot(&mut self) {
+        let Some(bytes) = self.storage.load() else {
+            self.events.push("no program stored".into());
+            return;
+        };
+        match self.load_image(&bytes) {
+            Ok(()) => {
+                if self.storage.run_on_boot() {
+                    let r = self.start(true);
+                    self.events.push(match r {
+                        Ok(()) => "started in RUN after power-on".into(),
+                        Err(e) => format!("start after power-on failed: {e}"),
+                    });
+                }
+            }
+            Err(e) => self.events.push(format!("stored program ignored: {e}")),
+        }
+    }
+
+    /// Decodes an image and checks it fits this device, without changing anything.
+    fn check(&self, bytes: &[u8]) -> Result<Runtime, String> {
+        let image = Image::decode(bytes).map_err(|e| e.to_string())?;
+        if image.family != self.cfg.family {
+            return Err(format!("this program was built for {}, not for this device", image.device));
+        }
+        let mut rt = Runtime::load(image, checksum(bytes), self.cfg.max_mem)?;
+        rt.plc.budget = self.cfg.budget;
+        Ok(rt)
+    }
+
+    fn load_image(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let rt = self.check(bytes)?;
+        self.install(rt);
+        Ok(())
+    }
+
+    fn install(&mut self, rt: Runtime) {
+        let name = rt.name.clone();
+        if let Some(old) = &self.rt {
+            outputs_off(&old.io, &mut self.hw);
+        }
+        self.hw.configure(&rt.io);
+        outputs_off(&rt.io, &mut self.hw);
+        self.rt = Some(rt);
+        self.max_cycle_us = 0;
+        // Addresses mean something else in the new program.
+        self.sampler = Sampler::default();
+        self.events.push(format!("loaded program \"{name}\""));
+    }
+
+    fn start(&mut self, warm: bool) -> Result<(), String> {
+        let now = self.now_ms();
+        let rt = self.rt.as_mut().ok_or("no program loaded")?;
+        self.max_cycle_us = 0;
+        rt.start(now, warm, &mut self.hw).map_err(|f| format!("startup failed: {}", f.at.fault))
+    }
+
+    pub fn status(&self) -> Status {
+        let uptime_ms = self.now_ms() as u64;
+        match &self.rt {
+            None => Status {
+                state: PlcState::NoProgram,
+                program: None,
+                fault: None,
+                cycle_count: 0,
+                overruns: 0,
+                cycle_us: 0,
+                max_cycle_us: 0,
+                uptime_ms,
+            },
+            Some(rt) => Status {
+                state: if rt.running() { PlcState::Run } else { PlcState::Stop },
+                program: Some(ProgramInfo { name: rt.name.clone(), id: rt.id }),
+                fault: rt.plc.fault.map(|f| FaultInfo { text: f.at.fault.to_string(), pc: f.at.pc, func: f.func }),
+                cycle_count: rt.plc.cycle_count,
+                overruns: rt.plc.overruns,
+                cycle_us: self.cycle_us,
+                max_cycle_us: self.max_cycle_us,
+                uptime_ms,
+            },
+        }
+    }
+
+    /// Handles one received payload; returns the payload of the answer.
+    pub fn handle(&mut self, payload: &[u8]) -> Vec<u8> {
+        match Request::decode(payload) {
+            Ok((seq, req)) => self.request(req).encode(seq),
+            Err(e) => Response::Error(format!("bad request: {e}")).encode(0),
+        }
+    }
+
+    pub fn request(&mut self, req: Request) -> Response {
+        let err = |m: &str| Response::Error(m.into());
+        match req {
+            Request::Hello => Response::Info(DeviceInfo {
+                protocol: PROTOCOL_VERSION,
+                runtime: self.cfg.runtime.clone(),
+                family: match self.cfg.family {
+                    Family::RaspberryPi => 0,
+                    Family::Pico => 1,
+                },
+                max_image: self.cfg.max_image,
+                max_mem: self.cfg.max_mem,
+            }),
+            Request::Status => Response::Status(self.status()),
+            Request::Start { warm } => match self.start(warm) {
+                Ok(()) => {
+                    self.storage.set_run_on_boot(true);
+                    self.events.push(format!("RUN ({} restart)", if warm { "warm" } else { "cold" }));
+                    Response::Ok
+                }
+                Err(e) => Response::Error(e),
+            },
+            Request::Stop => {
+                if let Some(rt) = &mut self.rt {
+                    rt.stop(&mut self.hw);
+                }
+                self.storage.set_run_on_boot(false);
+                self.events.push("STOP".into());
+                Response::Ok
+            }
+            Request::DownloadBegin { size } => {
+                if size > self.cfg.max_image {
+                    return Response::Error(format!("the program is {size} bytes; this device takes at most {}", self.cfg.max_image));
+                }
+                self.download = Some((size, Vec::with_capacity(size as usize)));
+                Response::Ok
+            }
+            Request::DownloadChunk { offset, data } => {
+                let Some((size, buf)) = &mut self.download else { return err("no download in progress") };
+                if offset as usize != buf.len() || buf.len() + data.len() > *size as usize {
+                    self.download = None;
+                    return err("download chunks out of order; start again");
+                }
+                buf.extend_from_slice(&data);
+                Response::Ok
+            }
+            Request::DownloadEnd => {
+                let Some((size, buf)) = self.download.take() else { return err("no download in progress") };
+                if buf.len() != size as usize {
+                    return err("download incomplete");
+                }
+                // Check before touching the running program.
+                let new = match self.check(&buf) {
+                    Ok(rt) => rt,
+                    Err(e) => return Response::Error(e),
+                };
+                if let Some(rt) = &mut self.rt {
+                    rt.stop(&mut self.hw);
+                }
+                self.rt = None;
+                self.storage.set_run_on_boot(false);
+                self.install(new);
+                match self.storage.save(&buf) {
+                    Ok(()) => Response::Ok,
+                    Err(e) => Response::Error(format!("loaded, but could not be stored: {e}")),
+                }
+            }
+            Request::Erase => {
+                if let Some(rt) = &mut self.rt {
+                    rt.stop(&mut self.hw);
+                }
+                self.rt = None;
+                self.storage.erase();
+                self.storage.set_run_on_boot(false);
+                self.events.push("program erased".into());
+                Response::Ok
+            }
+            Request::Read { addr, len } => {
+                let Some(rt) = &self.rt else { return err("no program loaded") };
+                let mem = &rt.plc.vm.mem;
+                let (a, n) = (addr as usize, len as usize);
+                match mem.get(a..a.saturating_add(n)) {
+                    Some(bytes) if n <= 4096 => Response::Data(bytes.to_vec()),
+                    _ => err("address outside PLC memory"),
+                }
+            }
+            Request::Write { addr, data } => {
+                let Some(rt) = &mut self.rt else { return err("no program loaded") };
+                let a = addr as usize;
+                match rt.plc.vm.mem.get_mut(a..a.saturating_add(data.len())) {
+                    Some(dst) => {
+                        dst.copy_from_slice(&data);
+                        Response::Ok
+                    }
+                    None => err("address outside PLC memory"),
+                }
+            }
+            Request::ReadTraces => match &self.rt {
+                Some(rt) => Response::Data(rt.plc.vm.traces.clone()),
+                None => err("no program loaded"),
+            },
+            Request::ReadInstances => match &self.rt {
+                Some(rt) => Response::Data(rt.plc.vm.last_instance.iter().flat_map(|a| a.to_le_bytes()).collect()),
+                None => err("no program loaded"),
+            },
+            Request::WriteValue { addr, ty, value } => {
+                let Some(rt) = &mut self.rt else { return err("no program loaded") };
+                match rt.plc.vm.write(ty, addr, value) {
+                    Ok(()) => Response::Ok,
+                    Err(e) => Response::Error(e.to_string()),
+                }
+            }
+            Request::SampleConfig { points } => {
+                let Some(rt) = &self.rt else { return err("no program loaded") };
+                if let Some((a, _)) = points.iter().find(|(a, t)| rt.plc.vm.read(*t, *a).is_err()) {
+                    return Response::Error(format!("bit address {a} is outside PLC memory"));
+                }
+                self.sampler = Sampler { points, ..Sampler::default() };
+                Response::Ok
+            }
+            Request::ReadSamples { from } => {
+                let s = &self.sampler;
+                let len = s.samples.len() as u32;
+                // Samples from `from` up to now; fewer if the oldest were dropped (or
+                // `from` is in the future, after a restart of the device).
+                let wanted = s.next.wrapping_sub(from);
+                let n = if wanted > len { len } else { wanted };
+                let first = s.next.wrapping_sub(n);
+                // Stay well inside one frame.
+                let per = 4 + 8 * s.points.len();
+                let max = (crate::frame::MAX_PAYLOAD - 64) / per;
+                let samples = s.samples.iter().skip((len - n) as usize).take(max).cloned().collect();
+                Response::Samples(Samples { first, samples })
+            }
+        }
+    }
+
+    /// Runs the PLC. Returns the time (ms since boot) it next needs attention.
+    pub fn poll(&mut self) -> i64 {
+        let t0 = (self.cfg.clock)();
+        let now = (t0 / 1000) as i64;
+        let Some(rt) = &mut self.rt else { return now + 100 };
+        let before = rt.plc.cycle_count;
+        let had_fault = rt.plc.fault.is_some();
+        let next = rt.poll(now, &mut self.hw);
+        if rt.plc.cycle_count != before {
+            self.cycle_us = ((self.cfg.clock)() - t0) as u32;
+            self.max_cycle_us = self.max_cycle_us.max(self.cycle_us);
+            let s = &mut self.sampler;
+            if !s.points.is_empty() {
+                let values = s.points.iter().map(|(a, t)| rt.plc.vm.read(*t, *a).unwrap_or(0)).collect();
+                s.samples.push_back(Sample { t_ms: now as u32, values });
+                s.next = s.next.wrapping_add(1);
+                while s.samples.len() > self.cfg.sample_capacity {
+                    s.samples.pop_front();
+                }
+            }
+        }
+        if !had_fault && let Some(f) = rt.plc.fault {
+            self.events.push(format!("STOP: {} (function {}, pc {})", f.at.fault, f.func, f.at.pc));
+        }
+        next
+    }
+}

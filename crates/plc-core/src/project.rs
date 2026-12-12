@@ -1,0 +1,781 @@
+//! The project model: everything the IDE edits and saves.
+
+use crate::io::{Device, IoChannel};
+use crate::ladder::Network;
+use crate::types::DataType;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const PROJECT_EXTENSION: &str = "piproj";
+/// The most cyclic-interrupt OBs a program may contain.
+pub const MAX_CYCLIC_INTERRUPTS: usize = 3;
+
+pub type Id = u32;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
+    pub device: Device,
+    #[serde(default)]
+    pub io: Vec<IoChannel>,
+    #[serde(default)]
+    pub tags: Vec<Tag>,
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub udts: Vec<Udt>,
+    /// Next free id for blocks and UDTs. Ids stay stable across renames.
+    pub next_id: Id,
+    /// How the IDE reaches the device.
+    #[serde(default)]
+    pub connection: Connection,
+    /// Named watch tables (VAT): values to monitor and modify.
+    #[serde(default)]
+    pub watch_tables: Vec<WatchTable>,
+    /// Named trends of up to four tags.
+    #[serde(default)]
+    pub trends: Vec<Trend>,
+}
+
+/// A watch table: operands to monitor online, with values to write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchTable {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub rows: Vec<WatchRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct WatchRow {
+    /// A tag, address or DB member: `"Motor"`, `%MW10`, `"Data".level_pct`.
+    pub operand: String,
+    /// Value to write with "Modify".
+    #[serde(default)]
+    pub modify: String,
+    /// Include this row in "Modify all".
+    #[serde(default)]
+    pub modify_enabled: bool,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// Most tags one trend shows.
+pub const TREND_TAGS: usize = 4;
+
+/// A trend: up to four tags recorded every PLC cycle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trend {
+    pub id: Id,
+    pub name: String,
+    /// Operands, like watch table rows; at most [`TREND_TAGS`].
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub trigger: TrendTrigger,
+    /// Time shown (continuous) or recorded (triggered), in ms.
+    #[serde(default = "default_span")]
+    pub span_ms: u32,
+    /// Share of the recording before the trigger, in percent.
+    #[serde(default = "default_pre")]
+    pub pre_trigger_pct: u8,
+}
+
+fn default_span() -> u32 {
+    10_000
+}
+
+fn default_pre() -> u8 {
+    20
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub enum TrendTrigger {
+    /// Record all the time; the chart scrolls.
+    #[default]
+    Continuous,
+    /// Wait for a condition on a tag, then record once.
+    OnTag { operand: String, condition: TriggerCondition, value: f64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TriggerCondition {
+    /// The value becomes TRUE (or non-zero).
+    #[default]
+    Rising,
+    /// The value becomes FALSE (or zero).
+    Falling,
+    /// The value rises above the trigger value.
+    Above,
+    /// The value falls below the trigger value.
+    Below,
+}
+
+impl TriggerCondition {
+    pub const ALL: [TriggerCondition; 4] = [TriggerCondition::Rising, TriggerCondition::Falling, TriggerCondition::Above, TriggerCondition::Below];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TriggerCondition::Rising => "rising edge (becomes TRUE)",
+            TriggerCondition::Falling => "falling edge (becomes FALSE)",
+            TriggerCondition::Above => "rises above",
+            TriggerCondition::Below => "falls below",
+        }
+    }
+
+    pub fn needs_value(self) -> bool {
+        matches!(self, TriggerCondition::Above | TriggerCondition::Below)
+    }
+}
+
+/// How to reach the device: a Raspberry Pi over the network, a Pico over USB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Connection {
+    /// Host name or IP address of a Raspberry Pi.
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// Serial device of a Pico, e.g. /dev/ttyACM0.
+    #[serde(default)]
+    pub serial: String,
+}
+
+fn default_port() -> u16 {
+    7878
+}
+
+impl Default for Connection {
+    fn default() -> Self {
+        Connection { host: String::new(), port: default_port(), serial: String::new() }
+    }
+}
+
+/// A PLC tag: a global, symbolic name for an I/O or memory address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Tag {
+    pub name: String,
+    pub data_type: String,
+    pub address: String,
+    #[serde(default)]
+    pub retain: bool,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// A PLC data type (UDT): a named structure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Udt {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
+    pub members: Vec<VarDecl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub id: Id,
+    pub name: String,
+    pub number: u16,
+    #[serde(default)]
+    pub comment: String,
+    pub kind: BlockKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum BlockKind {
+    Ob { event: ObEvent, code: CodeBlock },
+    Fc { code: CodeBlock },
+    Fb { code: CodeBlock },
+    Db(DataBlock),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlockType {
+    Ob,
+    Fc,
+    Fb,
+    Db,
+}
+
+impl BlockType {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            BlockType::Ob => "OB",
+            BlockType::Fc => "FC",
+            BlockType::Fb => "FB",
+            BlockType::Db => "DB",
+        }
+    }
+}
+
+/// What starts an organization block.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ObEvent {
+    /// Runs every scan cycle (OB1 "Main").
+    ProgramCycle,
+    /// Runs once when the PLC goes to RUN.
+    Startup,
+    /// Runs every `interval_ms`, offset by `phase_ms`.
+    CyclicInterrupt { interval_ms: u32, phase_ms: u32 },
+}
+
+impl ObEvent {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ObEvent::ProgramCycle => "Program cycle",
+            ObEvent::Startup => "Startup",
+            ObEvent::CyclicInterrupt { .. } => "Cyclic interrupt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodeBlock {
+    pub interface: Interface,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Language {
+    Lad,
+    St,
+}
+
+impl Language {
+    pub fn label(self) -> &'static str {
+        match self {
+            Language::Lad => "LAD",
+            Language::St => "SCL/ST",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Body {
+    Lad(Vec<Network>),
+    St(String),
+}
+
+impl Body {
+    pub fn new(language: Language) -> Self {
+        match language {
+            Language::Lad => Body::Lad(vec![Network::default()]),
+            Language::St => Body::St(String::new()),
+        }
+    }
+
+    pub fn language(&self) -> Language {
+        match self {
+            Body::Lad(_) => Language::Lad,
+            Body::St(_) => Language::St,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Section {
+    Input,
+    Output,
+    InOut,
+    Static,
+    Temp,
+    Constant,
+}
+
+impl Section {
+    pub const ALL: [Section; 6] =
+        [Section::Input, Section::Output, Section::InOut, Section::Static, Section::Temp, Section::Constant];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Input => "Input",
+            Section::Output => "Output",
+            Section::InOut => "InOut",
+            Section::Static => "Static",
+            Section::Temp => "Temp",
+            Section::Constant => "Constant",
+        }
+    }
+
+    /// Which interface sections a block of this type has (as in TIA Portal).
+    pub fn allowed_in(self, block: BlockType) -> bool {
+        match block {
+            BlockType::Ob => matches!(self, Section::Temp | Section::Constant),
+            BlockType::Fc => !matches!(self, Section::Static),
+            BlockType::Fb => true,
+            BlockType::Db => matches!(self, Section::Static),
+        }
+    }
+}
+
+/// A block interface: variable declarations by section, plus an FC's return type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Interface {
+    #[serde(default)]
+    pub input: Vec<VarDecl>,
+    #[serde(default)]
+    pub output: Vec<VarDecl>,
+    #[serde(default)]
+    pub in_out: Vec<VarDecl>,
+    #[serde(default, rename = "static")]
+    pub stat: Vec<VarDecl>,
+    #[serde(default)]
+    pub temp: Vec<VarDecl>,
+    #[serde(default)]
+    pub constant: Vec<VarDecl>,
+    /// FC only: the return type, `Void` or empty for none.
+    #[serde(default)]
+    pub return_type: String,
+}
+
+impl Interface {
+    pub fn section(&self, s: Section) -> &Vec<VarDecl> {
+        match s {
+            Section::Input => &self.input,
+            Section::Output => &self.output,
+            Section::InOut => &self.in_out,
+            Section::Static => &self.stat,
+            Section::Temp => &self.temp,
+            Section::Constant => &self.constant,
+        }
+    }
+
+    pub fn section_mut(&mut self, s: Section) -> &mut Vec<VarDecl> {
+        match s {
+            Section::Input => &mut self.input,
+            Section::Output => &mut self.output,
+            Section::InOut => &mut self.in_out,
+            Section::Static => &mut self.stat,
+            Section::Temp => &mut self.temp,
+            Section::Constant => &mut self.constant,
+        }
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = (Section, &VarDecl)> {
+        Section::ALL.into_iter().flat_map(move |s| self.section(s).iter().map(move |v| (s, v)))
+    }
+
+    pub fn find(&self, name: &str) -> Option<(Section, &VarDecl)> {
+        self.all().find(|(_, v)| v.name.eq_ignore_ascii_case(name))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct VarDecl {
+    pub name: String,
+    /// Type as written by the user; checked with [`VarDecl::parsed_type`].
+    pub data_type: String,
+    #[serde(default)]
+    pub initial: String,
+    #[serde(default)]
+    pub retain: bool,
+    #[serde(default)]
+    pub comment: String,
+}
+
+impl VarDecl {
+    pub fn new(name: &str, data_type: &str) -> Self {
+        VarDecl { name: name.into(), data_type: data_type.into(), ..Default::default() }
+    }
+
+    pub fn parsed_type(&self) -> Result<DataType, crate::types::TypeParseError> {
+        self.data_type.parse()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DataBlock {
+    /// A global DB with its own variables.
+    Global { vars: Vec<VarDecl> },
+    /// The instance data of a function block: its variables are the FB's interface.
+    Instance { fb: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error("cannot read or write project file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("project file is not valid: {0}")]
+    Format(#[from] serde_json::Error),
+    #[error("project file format {0} is newer than this IDE supports ({FORMAT_VERSION})")]
+    TooNew(u32),
+}
+
+impl Project {
+    /// An empty project with a ladder `Main` [OB1].
+    pub fn new(name: &str, device: Device) -> Self {
+        let mut p = Project {
+            format_version: FORMAT_VERSION,
+            name: name.into(),
+            comment: String::new(),
+            device,
+            io: Vec::new(),
+            tags: Vec::new(),
+            blocks: Vec::new(),
+            udts: Vec::new(),
+            next_id: 1,
+            connection: Connection::default(),
+            watch_tables: Vec::new(),
+            trends: Vec::new(),
+        };
+        p.add_block(
+            "Main",
+            1,
+            BlockKind::Ob {
+                event: ObEvent::ProgramCycle,
+                code: CodeBlock { interface: Interface::default(), body: Body::new(Language::Lad) },
+            },
+        );
+        p
+    }
+
+    pub fn alloc_id(&mut self) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn add_block(&mut self, name: &str, number: u16, kind: BlockKind) -> Id {
+        let id = self.alloc_id();
+        self.blocks.push(Block { id, name: name.into(), number, comment: String::new(), kind });
+        id
+    }
+
+    pub fn add_udt(&mut self, name: &str) -> Id {
+        let id = self.alloc_id();
+        self.udts.push(Udt { id, name: name.into(), comment: String::new(), members: Vec::new() });
+        id
+    }
+
+    /// A name not used by another watch table or trend.
+    pub fn free_tool_name(&self, base: &str) -> String {
+        let taken = |n: &str| {
+            self.watch_tables.iter().any(|t| t.name.eq_ignore_ascii_case(n)) || self.trends.iter().any(|t| t.name.eq_ignore_ascii_case(n))
+        };
+        (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap()
+    }
+
+    pub fn add_watch_table(&mut self) -> Id {
+        let id = self.alloc_id();
+        let name = self.free_tool_name("Watch_table");
+        let rows = self.tags.iter().map(|t| WatchRow { operand: format!("\"{}\"", t.name), ..Default::default() }).collect();
+        self.watch_tables.push(WatchTable { id, name, rows });
+        id
+    }
+
+    pub fn watch_table_mut(&mut self, id: Id) -> Option<&mut WatchTable> {
+        self.watch_tables.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn add_trend(&mut self) -> Id {
+        let id = self.alloc_id();
+        let name = self.free_tool_name("Trend");
+        let tags = self.tags.iter().take(TREND_TAGS).map(|t| format!("\"{}\"", t.name)).collect();
+        self.trends.push(Trend { id, name, tags, trigger: TrendTrigger::Continuous, span_ms: default_span(), pre_trigger_pct: default_pre() });
+        id
+    }
+
+    pub fn trend_mut(&mut self, id: Id) -> Option<&mut Trend> {
+        self.trends.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn block(&self, id: Id) -> Option<&Block> {
+        self.blocks.iter().find(|b| b.id == id)
+    }
+
+    pub fn block_mut(&mut self, id: Id) -> Option<&mut Block> {
+        self.blocks.iter_mut().find(|b| b.id == id)
+    }
+
+    pub fn block_by_name(&self, name: &str) -> Option<&Block> {
+        self.blocks.iter().find(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn udt(&self, id: Id) -> Option<&Udt> {
+        self.udts.iter().find(|u| u.id == id)
+    }
+
+    pub fn udt_mut(&mut self, id: Id) -> Option<&mut Udt> {
+        self.udts.iter_mut().find(|u| u.id == id)
+    }
+
+    pub fn udt_by_name(&self, name: &str) -> Option<&Udt> {
+        self.udts.iter().find(|u| u.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn tag(&self, name: &str) -> Option<&Tag> {
+        self.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Lowest unused number for a block type (OBs start at 1, DBs/FCs/FBs too; cyclic interrupts at 30).
+    pub fn free_number(&self, ty: BlockType, start: u16) -> u16 {
+        (start..=u16::MAX).find(|n| !self.blocks.iter().any(|b| b.block_type() == ty && b.number == *n)).unwrap_or(start)
+    }
+
+    /// A name not yet used by any block or UDT, made from `base` plus a number.
+    pub fn free_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.block_by_name(n).is_some() || self.udt_by_name(n).is_some();
+        if !taken(base) {
+            return base.to_string();
+        }
+        (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap()
+    }
+
+    /// Pins of a call box for FC/FB `callee`, from its interface: Input and InOut
+    /// parameters on the left, Output parameters and an FC's return value on the right.
+    pub fn call_pins(&self, callee: &str) -> Vec<crate::ladder::BoxPin> {
+        use crate::ladder::{BoxPin, PinDir};
+        let Some(code) = self.block_by_name(callee).and_then(|b| b.code()) else { return Vec::new() };
+        let pin = |v: &VarDecl, dir| BoxPin { name: v.name.clone(), dir, operand: String::new() };
+        let iface = &code.interface;
+        let mut pins: Vec<BoxPin> = iface.input.iter().chain(&iface.in_out).map(|v| pin(v, PinDir::In)).collect();
+        pins.extend(iface.output.iter().map(|v| pin(v, PinDir::Out)));
+        let rt = iface.return_type.trim();
+        if matches!(self.block_by_name(callee).map(|b| b.block_type()), Some(BlockType::Fc))
+            && !rt.is_empty()
+            && !rt.eq_ignore_ascii_case("void")
+        {
+            pins.push(BoxPin { name: "Ret_Val".into(), dir: PinDir::Out, operand: String::new() });
+        }
+        pins
+    }
+
+    /// Renames a block or UDT and updates what refers to it by name: call boxes,
+    /// instance DBs, interface types and `"Name"` references in operands and ST code.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        let quoted_old = format!("\"{old}\"");
+        let quoted_new = format!("\"{new}\"");
+        let fix_text = |s: &mut String| {
+            if s.contains(&quoted_old) {
+                *s = s.replace(&quoted_old, &quoted_new);
+            }
+        };
+        let fix_type = |s: &mut String| {
+            if let Ok(t) = s.parse::<DataType>() {
+                let renamed = rename_in_type(t.clone(), old, new);
+                if renamed != t {
+                    *s = renamed.to_string();
+                }
+            }
+        };
+        let fix_vars = |vars: &mut Vec<VarDecl>| vars.iter_mut().for_each(|v| fix_type(&mut v.data_type));
+        for b in &mut self.blocks {
+            if b.name == old {
+                b.name = new.to_string();
+            }
+            match &mut b.kind {
+                BlockKind::Db(DataBlock::Instance { fb }) if fb == old => *fb = new.to_string(),
+                BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
+                _ => {}
+            }
+            if let Some(code) = b.code_mut() {
+                for s in Section::ALL {
+                    fix_vars(code.interface.section_mut(s));
+                }
+                match &mut code.body {
+                    Body::St(src) => fix_text(src),
+                    Body::Lad(networks) => {
+                        for n in networks {
+                            n.walk_mut(&mut |e| match e {
+                                crate::ladder::LadElem::Contact { operand, edge_mem, .. } => {
+                                    fix_text(operand);
+                                    fix_text(edge_mem);
+                                }
+                                crate::ladder::LadElem::Coil { operand, .. } => fix_text(operand),
+                                crate::ladder::LadElem::Box(fb) => {
+                                    if let crate::ladder::BoxKind::Call(c) = &mut fb.kind
+                                        && c == old {
+                                            *c = new.to_string();
+                                        }
+                                    fix_text(&mut fb.instance);
+                                    fb.pins.iter_mut().for_each(|p| fix_text(&mut p.operand));
+                                }
+                                crate::ladder::LadElem::Parallel(_) => {}
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for u in &mut self.udts {
+            if u.name == old {
+                u.name = new.to_string();
+            }
+            fix_vars(&mut u.members);
+        }
+    }
+
+    /// Re-assigns I/O addresses after the configuration changed, and moves each tag that
+    /// pointed at a channel's old address to that channel's new address.
+    pub fn reassign_io(&mut self) {
+        let before: Vec<(u8, String)> = self.io.iter().map(|c| (c.gpio, c.address.clone())).collect();
+        crate::io::assign_addresses(&mut self.io);
+        let mut moves: Vec<(String, String)> = Vec::new();
+        for c in &self.io {
+            if let Some((_, old)) = before.iter().find(|(g, a)| *g == c.gpio && !a.is_empty())
+                && *old != c.address {
+                    moves.push((old.clone(), c.address.clone()));
+                }
+        }
+        // Apply all moves at once, so swapped addresses do not chain.
+        for t in &mut self.tags {
+            if let Some((_, new)) = moves.iter().find(|(old, _)| old.eq_ignore_ascii_case(&t.address)) {
+                t.address = new.clone();
+            }
+        }
+    }
+
+    /// The PLC tag mapped to exactly `address`, if any.
+    pub fn tag_at(&self, address: &str) -> Option<&Tag> {
+        self.tags.iter().find(|t| !address.is_empty() && t.address.eq_ignore_ascii_case(address))
+    }
+
+    pub fn cyclic_interrupt_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Ob { event: ObEvent::CyclicInterrupt { .. }, .. }))
+            .count()
+    }
+
+    pub fn to_json(&self) -> Result<String, ProjectError> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, ProjectError> {
+        let p: Project = serde_json::from_str(s)?;
+        if p.format_version > FORMAT_VERSION {
+            return Err(ProjectError::TooNew(p.format_version));
+        }
+        Ok(p)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ProjectError> {
+        Self::from_json(&std::fs::read_to_string(path)?)
+    }
+
+    /// Writes to a temporary file first, so a failed save never truncates the project.
+    pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
+        let json = self.to_json()?;
+        let tmp = path.with_extension(format!("{PROJECT_EXTENSION}.tmp"));
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
+fn rename_in_type(t: DataType, old: &str, new: &str) -> DataType {
+    match t {
+        DataType::Named(n) if n == old => DataType::Named(new.to_string()),
+        DataType::Array { lo, hi, elem } => DataType::Array { lo, hi, elem: Box::new(rename_in_type(*elem, old, new)) },
+        other => other,
+    }
+}
+
+impl Block {
+    pub fn block_type(&self) -> BlockType {
+        match self.kind {
+            BlockKind::Ob { .. } => BlockType::Ob,
+            BlockKind::Fc { .. } => BlockType::Fc,
+            BlockKind::Fb { .. } => BlockType::Fb,
+            BlockKind::Db(_) => BlockType::Db,
+        }
+    }
+
+    /// e.g. `Main [OB1]`
+    pub fn title(&self) -> String {
+        format!("{} [{}{}]", self.name, self.block_type().prefix(), self.number)
+    }
+
+    pub fn code(&self) -> Option<&CodeBlock> {
+        match &self.kind {
+            BlockKind::Ob { code, .. } | BlockKind::Fc { code } | BlockKind::Fb { code } => Some(code),
+            BlockKind::Db(_) => None,
+        }
+    }
+
+    pub fn code_mut(&mut self) -> Option<&mut CodeBlock> {
+        match &mut self.kind {
+            BlockKind::Ob { code, .. } | BlockKind::Fc { code } | BlockKind::Fb { code } => Some(code),
+            BlockKind::Db(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_project_has_main_ob1() {
+        let p = Project::new("Test", Device::Pico);
+        assert_eq!(p.blocks.len(), 1);
+        assert_eq!(p.blocks[0].title(), "Main [OB1]");
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let p = crate::example::example_project();
+        let back = Project::from_json(&p.to_json().unwrap()).unwrap();
+        assert_eq!(p, back);
+    }
+
+    #[test]
+    fn rejects_newer_format() {
+        let mut p = Project::new("Test", Device::Pico);
+        p.format_version = FORMAT_VERSION + 1;
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(matches!(Project::from_json(&json), Err(ProjectError::TooNew(_))));
+    }
+
+    #[test]
+    fn free_names_and_numbers() {
+        let p = Project::new("Test", Device::Pico);
+        assert_eq!(p.free_name("Main"), "Main_1");
+        assert_eq!(p.free_name("Pump"), "Pump");
+        assert_eq!(p.free_number(BlockType::Ob, 1), 2);
+        assert_eq!(p.free_number(BlockType::Fc, 1), 1);
+    }
+
+    #[test]
+    fn rename_updates_references() {
+        let mut p = crate::example::example_project();
+        p.rename("Conveyor", "Belt");
+        p.rename("MotorData", "MotorInfo");
+        p.rename("Data", "Values");
+        assert!(p.block_by_name("Belt").is_some());
+        assert!(matches!(&p.block_by_name("Conveyor_DB").unwrap().kind, BlockKind::Db(DataBlock::Instance { fb }) if fb == "Belt"));
+        let fb = p.block_by_name("Belt").unwrap().code().unwrap();
+        assert_eq!(fb.interface.stat[0].data_type, "\"MotorInfo\"");
+        let diags = crate::validate::check(&p);
+        assert!(diags.is_empty(), "{diags:#?}");
+    }
+
+    #[test]
+    fn reassign_io_moves_tags() {
+        use crate::io::{IoChannel, IoMode, Pull};
+        let mut p = crate::example::example_project();
+        // A new input on GPIO0 shifts Start (GPIO2) from %I0.0 to %I0.1 and Stop to %I0.2.
+        p.io.push(IoChannel::new(0, IoMode::DigitalIn { pull: Pull::None, inverted: false }));
+        p.reassign_io();
+        assert_eq!(p.tag("Start").unwrap().address, "%I0.1");
+        assert_eq!(p.tag("Stop").unwrap().address, "%I0.2");
+        assert_eq!(p.tag("Motor").unwrap().address, "%Q0.0");
+    }
+
+    #[test]
+    fn save_and_load_file() {
+        let dir = std::env::temp_dir().join(format!("plc-core-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.piproj");
+        let p = crate::example::example_project();
+        p.save(&path).unwrap();
+        assert_eq!(Project::load(&path).unwrap(), p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,0 +1,187 @@
+//! A client and a server talking through an in-memory pipe.
+
+use crate::client::Client;
+use crate::frame::Decoder;
+use crate::msg::*;
+use crate::server::{Config, Server, Storage};
+use plc_vm::image::{Family, Image};
+use plc_vm::runtime::NoGpio;
+use plc_vm::*;
+use plc_vm::Ty;
+use std::cell::RefCell;
+use std::io::{self, Read, Write};
+use std::rc::Rc;
+use std::string::{String, ToString};
+use std::vec;
+use std::vec::Vec;
+
+#[derive(Default)]
+struct Mem {
+    image: Option<Vec<u8>>,
+    run: bool,
+}
+
+#[derive(Clone, Default)]
+struct Shared(Rc<RefCell<Mem>>);
+
+impl Storage for Shared {
+    fn load(&mut self) -> Option<Vec<u8>> {
+        self.0.borrow().image.clone()
+    }
+    fn save(&mut self, image: &[u8]) -> Result<(), String> {
+        self.0.borrow_mut().image = Some(image.to_vec());
+        Ok(())
+    }
+    fn erase(&mut self) {
+        self.0.borrow_mut().image = None;
+    }
+    fn run_on_boot(&mut self) -> bool {
+        self.0.borrow().run
+    }
+    fn set_run_on_boot(&mut self, run: bool) {
+        self.0.borrow_mut().run = run;
+    }
+}
+
+fn clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64 % 1_000_000_000_000
+}
+
+fn server(storage: Shared) -> Server<NoGpio, Shared> {
+    let cfg = Config { family: Family::Pico, runtime: "test".into(), max_image: 64 * 1024, max_mem: 64 * 1024, clock, budget: plc_vm::plc::DEFAULT_BUDGET, sample_capacity: 100 };
+    Server::new(NoGpio, storage, cfg)
+}
+
+/// The "wire": the client writes requests, which the server answers immediately.
+struct Loop {
+    server: Server<NoGpio, Shared>,
+    dec: Decoder,
+    out: Vec<u8>,
+}
+
+impl Write for Loop {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for &b in buf {
+            if let Some(p) = self.dec.push(b) {
+                let answer = self.server.handle(&p);
+                self.out.extend(crate::frame::encode(&answer));
+            }
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for Loop {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.out.len().min(buf.len());
+        if n == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        buf[..n].copy_from_slice(&self.out[..n]);
+        self.out.drain(..n);
+        Ok(n)
+    }
+}
+
+/// %MW0 := %MW0 + 1 every cycle.
+fn counter_image(family: Family, size_pad: usize) -> Vec<u8> {
+    let mw0 = layout::M_START * 8;
+    let code = vec![Op::Load(Ty::I16, Base::Abs, mw0), Op::PushI(1), Op::AddI, Op::Wrap(Ty::I16), Op::Store(Ty::I16, Base::Abs, mw0), Op::Ret];
+    let stack_base = layout::DB_START + size_pad as u32;
+    let program = Program {
+        code,
+        functions: vec![Function { entry: 0, frame_size: 0 }],
+        tasks: vec![Task { kind: TaskKind::Cycle, func: 0, number: 1 }],
+        init_image: vec![0; stack_base as usize],
+        retain: vec![],
+        stack_base,
+        mem_size: stack_base + 1024,
+        trace_slots: 0,
+    };
+    Image { name: "counter".into(), family, device: "test".into(), io: vec![], program }.encode()
+}
+
+#[test]
+fn download_start_read_and_reboot() {
+    let storage = Shared::default();
+    let mut c = Client::new(Loop { server: server(storage.clone()), dec: Decoder::new(), out: vec![] });
+    let info = c.hello().unwrap();
+    assert_eq!(info.family, 1);
+    assert_eq!(c.status().unwrap().state, PlcState::NoProgram);
+    assert!(c.ok(&Request::Start { warm: false }).is_err());
+
+    // Large enough to need several chunks.
+    let image = counter_image(Family::Pico, 6000);
+    let mut chunks = 0;
+    c.download(&image, |_, _| chunks += 1).unwrap();
+    assert!(chunks >= 4);
+    let s = c.status().unwrap();
+    assert_eq!(s.state, PlcState::Stop);
+    assert_eq!(s.program.unwrap().id, plc_vm::image::checksum(&image));
+
+    c.ok(&Request::Start { warm: false }).unwrap();
+    assert!(storage.0.borrow().run, "remembers RUN for power-on");
+    for _ in 0..3 {
+        c.io_mut().server.poll();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    let mw0 = c.data(&Request::Read { addr: layout::M_START, len: 2 }).unwrap();
+    assert!(i16::from_le_bytes([mw0[0], mw0[1]]) >= 2);
+    c.ok(&Request::Write { addr: layout::M_START, data: vec![0x39, 0x05] }).unwrap();
+    assert_eq!(c.data(&Request::Read { addr: layout::M_START, len: 2 }).unwrap(), vec![0x39, 0x05]);
+    assert!(c.data(&Request::Read { addr: 10_000_000, len: 2 }).is_err());
+
+    // Power cycle: the stored program comes back in RUN.
+    let again = server(storage.clone());
+    assert_eq!(again.status().state, PlcState::Run);
+}
+
+#[test]
+fn rejects_wrong_family_and_bad_images_without_stopping() {
+    let storage = Shared::default();
+    let mut c = Client::new(Loop { server: server(storage.clone()), dec: Decoder::new(), out: vec![] });
+    c.download(&counter_image(Family::Pico, 0), |_, _| {}).unwrap();
+    c.ok(&Request::Start { warm: false }).unwrap();
+
+    let e = c.download(&counter_image(Family::RaspberryPi, 0), |_, _| {}).unwrap_err();
+    assert!(e.to_string().contains("built for"), "{e}");
+
+    let mut bad = counter_image(Family::Pico, 0);
+    let n = bad.len();
+    bad[n / 2] ^= 0xFF;
+    let e = c.download(&bad, |_, _| {}).unwrap_err();
+    assert!(e.to_string().contains("checksum"), "{e}");
+    assert_eq!(c.status().unwrap().state, PlcState::Run, "a rejected image does not stop the PLC");
+}
+
+#[test]
+fn writes_values_and_records_samples() {
+    let storage = Shared::default();
+    let mut c = Client::new(Loop { server: server(storage.clone()), dec: Decoder::new(), out: vec![] });
+    c.download(&counter_image(Family::Pico, 0), |_, _| {}).unwrap();
+    let mw0 = layout::M_START * 8;
+    c.ok(&Request::WriteValue { addr: mw0, ty: Ty::I16, value: (-5i64) as u64 }).unwrap();
+    // A bit write leaves the other bits of the byte alone.
+    c.ok(&Request::WriteValue { addr: mw0 + 8 + 3, ty: Ty::Bool, value: 0 }).unwrap();
+    assert_eq!(c.data(&Request::Read { addr: layout::M_START, len: 2 }).unwrap(), vec![0xFB, 0xF7]);
+    c.ok(&Request::WriteValue { addr: mw0, ty: Ty::I16, value: 0 }).unwrap();
+
+    c.ok(&Request::SampleConfig { points: vec![(mw0, Ty::I16), (mw0 + 3, Ty::Bool)] }).unwrap();
+    c.ok(&Request::Start { warm: false }).unwrap();
+    for _ in 0..4 {
+        c.io_mut().server.poll();
+        std::thread::sleep(std::time::Duration::from_millis(11));
+    }
+    let Response::Samples(s) = c.call(&Request::ReadSamples { from: 0 }).unwrap() else { panic!() };
+    assert_eq!(s.first, 0);
+    assert!(s.samples.len() >= 3, "{s:?}");
+    let counts: Vec<i64> = s.samples.iter().map(|x| x.values[0] as i64).collect();
+    assert!(counts.windows(2).all(|w| w[1] == w[0] + 1), "one sample per cycle: {counts:?}");
+    let next = s.first + s.samples.len() as u32;
+    let Response::Samples(s2) = c.call(&Request::ReadSamples { from: next }).unwrap() else { panic!() };
+    assert_eq!((s2.first, s2.samples.len()), (next, 0));
+    assert!(c.ok(&Request::SampleConfig { points: vec![(u32::MAX - 8, Ty::I16)] }).is_err());
+}
