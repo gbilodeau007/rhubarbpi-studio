@@ -79,6 +79,8 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ![Trend recorded by a real Pico, every PLC cycle: the onboard LED blinking every 500 ms, and the noise on its unconnected analog input (GPIO26) in raw counts and in percent](docs/screenshots/trend-pico.png)
 
+![Watch table online with a real Pico: live values of the analog input and its scaled percentage, and four memory values written to the Pico with Modify all ticked (1234, 16#00FF, TRUE and -50000, read back as 16#FFFF3CB0)](docs/screenshots/watch-pico.png)
+
 ### Raspberry Pi
 
 The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
