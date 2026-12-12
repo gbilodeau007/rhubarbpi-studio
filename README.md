@@ -75,6 +75,8 @@ on the device just as they do on the simulator. Otherwise, a running simulation 
 
 ![Device panel connected to a Raspberry Pi runtime: program downloaded and in RUN, the same as the project, with the IDE online](docs/screenshots/device.png)
 
+![Device panel connected to a real Raspberry Pi Pico over USB (/dev/ttyACM0): Conveyor demo in RUN, the same as the project, with live values from the Pico's analog input in the ladder editor](docs/screenshots/device-pico.png)
+
 ### Raspberry Pi
 
 The runtime is one static binary: download it (see [Download](#download)), or cross-compile it yourself (no toolchain needed on the Pi):
