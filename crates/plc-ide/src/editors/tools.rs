@@ -140,7 +140,7 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
         if let Some(r) = run {
             trend::status_label(ui, r);
         } else if ctx.trend.is_some_and(|r| r.active()) {
-            ui.label(RichText::new("Another trend is recording; starting this one stops it.").weak());
+            ui.add(egui::Label::new(RichText::new("Another trend is recording; starting this one stops it.").weak()).truncate());
         }
     });
     if let Some(e) = ctx.trend_error {

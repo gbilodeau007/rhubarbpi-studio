@@ -326,7 +326,11 @@ pub fn status_label(ui: &mut egui::Ui, run: &TrendRun) {
         RunState::Armed => Color32::from_rgb(230, 170, 0),
         _ => pal.muted,
     };
-    ui.label(RichText::new(format!("● {}", run.status())).color(if run.lost { pal.warning } else { color }));
+    // Shortened to the space left on the row (full text on hover), so a long status such as
+    // "Triggered on the device /dev/ttyACM0; recording complete." never widens the page.
+    let text = format!("● {}", run.status());
+    ui.add(egui::Label::new(RichText::new(&text).color(if run.lost { pal.warning } else { color })).truncate())
+        .on_hover_text(text);
 }
 
 #[cfg(test)]
