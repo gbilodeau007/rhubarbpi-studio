@@ -141,14 +141,20 @@ pub fn editor_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
 }
 
 /// Lists diagnostics inline, under an editor.
+///
+/// Drawn in a scope of its own, so the widgets after it keep their ids while the list
+/// grows or shrinks: otherwise fixing an error by typing would move the focus out of
+/// the field being typed in.
 pub fn diag_list(ui: &mut egui::Ui, diags: &[plc_core::validate::Diagnostic]) {
     let pal = palette(ui);
-    for d in diags {
-        let (icon, color) = match d.severity {
-            plc_core::validate::Severity::Error => ("⛔", pal.error),
-            plc_core::validate::Severity::Warning => ("⚠", pal.warning),
-        };
-        let text = if d.detail.is_empty() { d.message.clone() } else { format!("{}: {}", d.detail, d.message) };
-        ui.label(RichText::new(format!("{icon} {text}")).color(color));
-    }
+    ui.push_id("diag_list", |ui| {
+        for d in diags {
+            let (icon, color) = match d.severity {
+                plc_core::validate::Severity::Error => ("⛔", pal.error),
+                plc_core::validate::Severity::Warning => ("⚠", pal.warning),
+            };
+            let text = if d.detail.is_empty() { d.message.clone() } else { format!("{}: {}", d.detail, d.message) };
+            ui.label(RichText::new(format!("{icon} {text}")).color(color));
+        }
+    });
 }

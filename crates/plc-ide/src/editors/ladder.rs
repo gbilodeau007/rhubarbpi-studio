@@ -750,10 +750,13 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                     });
                 });
                 ui.add(TextEdit::multiline(&mut net.comment).hint_text("Comment").desired_rows(1).desired_width(f32::INFINITY));
-                for (_, msg, is_err) in net_diags.iter().filter(|d| d.0 == ni) {
-                    let color = if *is_err { pal.error } else { pal.warning };
-                    ui.label(RichText::new(format!("{} {msg}", if *is_err { "⛔" } else { "⚠" })).small().color(color));
-                }
+                // In a scope of its own, so the widgets below keep their ids as errors come and go.
+                ui.push_id("net_diags", |ui| {
+                    for (_, msg, is_err) in net_diags.iter().filter(|d| d.0 == ni) {
+                        let color = if *is_err { pal.error } else { pal.warning };
+                        ui.label(RichText::new(format!("{} {msg}", if *is_err { "⛔" } else { "⚠" })).small().color(color));
+                    }
+                });
 
                 // Canvas.
                 let content = measure_series(&net.elements, lab);
@@ -834,7 +837,16 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                         match (slot, text) {
                             (Some(rect), Some(text)) => {
                                 let r = rect.expand2(Vec2::new(30.0, 2.0));
-                                let edit = ui.put(r, TextEdit::singleline(text).font(FontId::monospace(13.0)).hint_text(PLACEHOLDER));
+                                // A fixed id: the error lines above the canvas come and go while
+                                // typing (one digit can fix "input is not connected"), and an
+                                // automatic id would change with them and drop the focus.
+                                let edit = ui.put(
+                                    r,
+                                    TextEdit::singleline(text)
+                                        .id_salt(("lad_operand", id, ni, &path, &field))
+                                        .font(FontId::monospace(13.0))
+                                        .hint_text(PLACEHOLDER),
+                                );
                                 if !st.edit_focus_requested {
                                     edit.request_focus();
                                     st.edit_focus_requested = true;
