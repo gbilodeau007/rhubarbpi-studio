@@ -192,6 +192,10 @@ impl<'a, 'p> Gen<'a, 'p> {
     // ---- Block entry and exit ---------------------------------------------------------
 
     fn prologue(&mut self) {
+        if let (BlockType::Ob, Some(at)) = (self.info.ty, self.cx.system) {
+            self.emit(Op::Addr(Base::Abs, bits(at)));
+            self.emit(Op::StdFb(StdFb::System));
+        }
         if self.info.ty != BlockType::Fc {
             return;
         }
@@ -464,6 +468,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         };
         match &lv.place {
             Place::Const(_) => return self.err(span, "a constant cannot be written"),
+            Place::Direct(Base::Abs, o) if self.cx.system.is_some_and(|at| (bits(at)..bits(at + 8)).contains(o)) => {
+                return self.err(span, "system tags are read-only");
+            }
             Place::Direct(b, o) => {
                 self.emit(Op::Store(ty, *b, *o));
             }

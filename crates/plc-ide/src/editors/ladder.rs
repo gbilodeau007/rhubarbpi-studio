@@ -433,6 +433,7 @@ fn suggestions(p: &Project, iface: &Interface) -> Vec<(String, String)> {
             }
     }
     v.extend(p.tags.iter().map(|t| (format!("\"{}\"", t.name), format!("{} · {}", t.data_type, t.address))));
+    v.extend(plc_core::system::SYSTEM_TAGS.iter().map(|t| (format!("\"{}\"", t.name), "Bool · system".to_string())));
     for b in &p.blocks {
         if let BlockKind::Db(db) = &b.kind {
             match db {

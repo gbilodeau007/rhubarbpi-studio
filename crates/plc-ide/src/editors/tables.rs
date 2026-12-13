@@ -115,6 +115,30 @@ pub fn tags(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                 ctx.discrete = true;
             }
         });
+        ui.add_space(12.0);
+        ui.label(RichText::new("System tags").strong());
+        ui.label(
+            RichText::new("Built in and read-only: use them in any block, with or without quotes. Clocks are TRUE for the first half of their period.")
+                .weak()
+                .small(),
+        );
+        egui::Grid::new("sys_tag_grid").striped(true).num_columns(4).spacing([10.0, 3.0]).show(ui, |ui| {
+            for h in ["Name", "Data type", "Online", "Meaning"] {
+                ui.label(RichText::new(h).weak());
+            }
+            ui.end_row();
+            for t in &plc_core::system::SYSTEM_TAGS {
+                ui.label(RichText::new(format!("\"{}\"", t.name)).monospace().color(pal.global));
+                ui.label("Bool");
+                match ctx.live.map(|o| o.watch(&format!("\"{}\"", t.name))) {
+                    Some(Ok(v)) => ui.label(RichText::new(&v).monospace().color(if v == "TRUE" { pal.live_on } else { pal.text })),
+                    Some(Err(e)) => ui.label(RichText::new("—").weak()).on_hover_text(e),
+                    None => ui.label(""),
+                };
+                ui.label(t.help);
+                ui.end_row();
+            }
+        });
     });
 }
 

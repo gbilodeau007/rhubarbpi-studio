@@ -155,6 +155,9 @@ pub enum StdFb {
     EncPos,
     /// Technology object: NeoPixel (WS2812) LED string.
     NeoPixel,
+    /// Refreshes the system tags (always on/off, clocks); the compiler calls it at
+    /// the start of every OB. Not callable from programs.
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

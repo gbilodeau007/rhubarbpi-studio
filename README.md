@@ -174,6 +174,11 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
 
   ![Device configuration for a Pico with a stepper on GPIO10 (DIR on GPIO11) using %QD128 target, %QD132 speed and %ID128 position, each with a tag; a KY-040 knob on GPIO12/13 at %ID136, a belt encoder on GPIO18/19 at %ID144, and the second pins shown as "DIR of GPIO10" and "B of GPIO12"](docs/screenshots/device-config-motion.png)
 - **PLC tag table:** checks that each tag's type matches its address width, and flags overlapping addresses.
+- **System tags:** built-in, read-only Bools that work in any block, quoted or not, with no tag table entry
+  (like the system and clock memory of a TIA Portal CPU): `_Always_On`, `_Always_Off`, and the clocks
+  `_Clock_30ms`, `_Clock_100ms`, `_Clock_1s` and `_Clock_2s`, which are TRUE for the first half of their period.
+  The tag table lists them with their live values. Programs that use them need firmware or a Pi runtime newer
+  than v0.2.0 (build from source until the next release); programs without them still run on v0.2.0.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.
 - **Compiler (Ctrl+B):** compiles ladder and ST to bytecode for the PLC virtual machine. Type errors are reported with their line or network.
   - ST supports IF/CASE/FOR/WHILE/REPEAT, arrays, UDTs, FC calls with return values, FB and timer instances, `X_TO_Y` conversions, and math/limit/shift functions.

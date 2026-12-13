@@ -90,6 +90,8 @@ pub struct Cx<'p> {
     pub udts: HashMap<String, usize>,
     pub globals: HashMap<String, Global>,
     pub blocks: HashMap<String, BlockInfo>,
+    /// Byte address of the system tags, when the program uses them.
+    pub system: Option<u32>,
 }
 
 impl Cx<'_> {
@@ -170,7 +172,7 @@ pub struct Compiled {
 
 pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     let mut errors = Vec::new();
-    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new() };
+    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new(), system: None };
 
     // ---- 1. Layout ids for UDTs and FBs, so types can refer to each other. --------
     for u in &p.udts {
@@ -256,6 +258,15 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
         next = at + size.max(1);
         cx.globals.insert(b.name.to_ascii_lowercase(), Global { addr: bits(at), ty: ty.clone() });
         dbs.push((b, at, ty));
+    }
+    // The system tags (always on/off, clocks), refreshed at the start of every OB.
+    if plc_core::system::used_in(p) {
+        let at = align_up(next, 8);
+        next = at + StdFb::System.size();
+        for (i, t) in plc_core::system::SYSTEM_TAGS.iter().enumerate() {
+            cx.globals.insert(t.name.to_ascii_lowercase(), Global { addr: bits(at + i as u32), ty: CType::BOOL });
+        }
+        cx.system = Some(at);
     }
     let stack_base = align_up(next, 8);
     image.resize(stack_base as usize, 0);
@@ -610,6 +621,12 @@ impl Compiled {
             })
         };
         let global = |n: &str| self.globals.get(&n.to_ascii_lowercase()).map(|g| (g.addr, g.ty.clone()));
+        if let Root::Global(n) | Root::Bare(n) = &v.root
+            && plc_core::system::system_tag(n).is_some()
+            && global(n).is_none()
+        {
+            return Err(format!("{n} is a system tag; the program doesn't use any, so they aren't updated"));
+        }
         let (mut addr, mut ty) = match &v.root {
             Root::Local(n) => local_var(n).ok_or_else(|| format!("#{n} is not declared"))??,
             Root::Bare(n) => match local_var(n) {

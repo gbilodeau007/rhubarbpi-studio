@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 14] = [
+    pub const ALL: [StdFb; 15] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -203,6 +203,7 @@ impl StdFb {
         StdFb::EncDial,
         StdFb::EncPos,
         StdFb::NeoPixel,
+        StdFb::System,
     ];
 
     pub fn name(self) -> &'static str {
@@ -221,6 +222,8 @@ impl StdFb {
             StdFb::EncDial => "TPO_EncDial",
             StdFb::EncPos => "TPO_EncPos",
             StdFb::NeoPixel => "TPO_NeoPixel",
+            // Not an identifier, so no program can name it.
+            StdFb::System => "SYS$TAGS",
         }
     }
 
@@ -240,6 +243,7 @@ impl StdFb {
             StdFb::EncDial => 56,
             StdFb::EncPos => 64,
             StdFb::NeoPixel => (NEO_RAW + 3 * NEO_MAX as u32).next_multiple_of(8),
+            StdFb::System => 8,
         }
     }
 
@@ -257,6 +261,7 @@ impl StdFb {
             StdFb::EncDial => ENC_DIAL,
             StdFb::EncPos => ENC_POS,
             StdFb::NeoPixel => NEO,
+            StdFb::System => &[],
         }
     }
 
@@ -274,6 +279,7 @@ impl StdFb {
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
             StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel => "Enable",
+            StdFb::System => "",
         }
     }
 
@@ -335,6 +341,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::EncDial => enc_dial(m, at),
         StdFb::EncPos => enc_pos(m, at, now),
         StdFb::NeoPixel => neopixel(m, at, now),
+        StdFb::System => system(m, at, now),
     }
 }
 
@@ -542,6 +549,18 @@ fn enc_pos(m: &mut impl InstanceMem, at: u32, now: i64) {
     }
     m.set_i32(at + POS_LAST_COUNT, count);
     m.set_bool(at + 16, m.get_bool(at) && m.get_bool(at + POS_HOMED));
+}
+
+/// The system tags, one byte each in the system area: always on, always off, then
+/// square-wave clocks (half the period on, half off) with these periods in ms.
+pub const SYSTEM_CLOCKS_MS: [i64; 4] = [30, 100, 1000, 2000];
+
+fn system(m: &mut impl InstanceMem, at: u32, now: i64) {
+    m.set_bool(at, true);
+    m.set_bool(at + 1, false);
+    for (i, p) in SYSTEM_CLOCKS_MS.iter().enumerate() {
+        m.set_bool(at + 2 + i as u32, now.rem_euclid(*p) < p / 2);
+    }
 }
 
 /// NeoPixel modes, by value of the Mode input.

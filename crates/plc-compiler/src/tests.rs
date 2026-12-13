@@ -976,3 +976,61 @@ fn neopixel_pins_are_checked() {
     assert!(IoMode::NeoPixel.supported_by(&pi.pin(10).unwrap()));
     assert!(!IoMode::NeoPixel.supported_by(&pi.pin(4).unwrap()));
 }
+
+#[test]
+fn system_tags_tick_and_are_read_only() {
+    let mut p = st_project(
+        &[],
+        "IF \"_Clock_100ms\" AND NOT \"Prev\" THEN\n    \"Count\" := \"Count\" + 1;\nEND_IF;\n\"Prev\" := _Clock_100ms;\n\"On\" := \"_Always_On\";\n\"Off\" := \"_Always_Off\";\n\"Slow\" := \"_Clock_2s\";\n",
+    );
+    for (n, t, a) in [("Prev", "Bool", "%M0.0"), ("On", "Bool", "%M0.1"), ("Off", "Bool", "%M0.2"), ("Slow", "Bool", "%M0.3"), ("Count", "Int", "%MW2")] {
+        tag(&mut p, n, t, a);
+    }
+    let diags = plc_core::validate::check(&p);
+    assert!(diags.iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{diags:?}");
+    let mut s = Sim::new(&p);
+    s.set("\"Off\"", 1.0);
+    s.run(10);
+    assert!(s.on("\"On\"") && !s.on("\"Off\""));
+    // 10 Hz: ten rising edges a second (eleven counting the first cycle at t = 10 ms).
+    s.run(990);
+    assert!((10.0..=11.0).contains(&s.get("\"Count\"")), "{}", s.get("\"Count\""));
+    // 2 s period: on from 0 to 999 ms, off from 1000 to 1999 ms.
+    assert!(!s.on("\"Slow\""), "t = 1000 ms");
+    s.run(990);
+    assert!(!s.on("\"Slow\""), "t = 1990 ms");
+    s.run(10);
+    assert!(s.on("\"Slow\""), "t = 2000 ms");
+    // Watchable, read-only.
+    assert!(s.on("\"_Always_On\"") && s.on("_Always_On"));
+    let mut w = p.clone();
+    w.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::St("\"_Always_On\" := FALSE;\n".into());
+    assert!(errors(&w).iter().any(|e| e.message.contains("read-only")));
+}
+
+#[test]
+fn system_tags_in_ladder_and_checks() {
+    use plc_core::ladder::{CoilKind, ContactKind, LadElem, Network};
+    use plc_core::validate::{check, Severity};
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    tag(&mut p, "Lamp", "Bool", "%Q0.0");
+    let net = |c: &str, q: &str| Network { elements: vec![LadElem::contact(ContactKind::No, c), LadElem::coil(CoilKind::Normal, q)], ..Default::default() };
+    let set = |p: &mut Project, n: Network| p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![n]);
+    let errs = |p: &Project| check(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
+    // A program without system tags compiles as before, for older firmware.
+    set(&mut p, net("\"Lamp\"", "\"Lamp\""));
+    assert!(!compile(&p).unwrap().program.code.iter().any(|o| matches!(o, plc_vm::Op::StdFb(plc_vm::StdFb::System))));
+    set(&mut p, net("_Clock_1s", "\"Lamp\""));
+    assert!(errs(&p).is_empty(), "{:?}", errs(&p));
+    let mut s = Sim::new(&p);
+    s.run(100);
+    assert!(s.on("\"Lamp\""));
+    s.run(500);
+    assert!(!s.on("\"Lamp\""));
+    set(&mut p, net("\"_Always_On\"", "\"_Clock_1s\""));
+    assert!(errs(&p).iter().any(|m| m.contains("system tag and can only be read")), "{:?}", errs(&p));
+    // The names are reserved.
+    set(&mut p, net("\"Lamp\"", "\"Lamp\""));
+    tag(&mut p, "_Always_On", "Bool", "%M0.0");
+    assert!(errs(&p).iter().any(|m| m.contains("reserved for a system tag")));
+}

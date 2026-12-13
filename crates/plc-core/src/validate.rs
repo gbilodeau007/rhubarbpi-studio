@@ -131,6 +131,9 @@ impl<'a> Checker<'a> {
             if p.block_by_name(&t.name).is_some() {
                 self.err(Location::Tags, &detail, "a block has the same name");
             }
+            if crate::system::system_tag(&t.name).is_some() {
+                self.err(Location::Tags, &detail, "this name is reserved for a system tag");
+            }
             let ty = match t.data_type.parse::<DataType>() {
                 Ok(DataType::Elementary(e)) => Some(e),
                 Ok(_) => {
@@ -431,7 +434,7 @@ impl<'a> Checker<'a> {
         match r {
             Reference::Local(n) => iface.find(n).is_none().then(|| format!("#{n} is not declared in the block interface")),
             Reference::Global(n) => {
-                let known = self.p.tag(n).is_some() || self.p.block_by_name(n).is_some();
+                let known = self.p.tag(n).is_some() || self.p.block_by_name(n).is_some() || crate::system::system_tag(n).is_some();
                 (!known).then(|| format!("\"{n}\" is not a PLC tag or block"))
             }
         }
@@ -450,6 +453,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(rest) = op.strip_prefix('"') {
             let Some(close) = rest.find('"') else { return Some(format!("{op}: missing closing quote")) };
+            if writable && crate::system::system_tag(&rest[..close]).is_some() {
+                return Some(format!("{op} is a system tag and can only be read"));
+            }
             return self.reference(iface, &Reference::Global(rest[..close].to_string()));
         }
         if op.starts_with('%') {
@@ -465,6 +471,9 @@ impl<'a> Checker<'a> {
         }
         // A bare name, as TIA accepts while typing: resolve it as local first, then global.
         let name = &op[..base_end(op)];
+        if iface.find(name).is_none() && crate::system::system_tag(name).is_some() {
+            return writable.then(|| format!("{op} is a system tag and can only be read"));
+        }
         if iface.find(name).is_some() || self.p.tag(name).is_some() || self.p.block_by_name(name).is_some() {
             None
         } else {
