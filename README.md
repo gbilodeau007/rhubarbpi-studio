@@ -101,7 +101,7 @@ For 32-bit Raspberry Pi OS use `armv7-unknown-linux-musleabihf`. On the Pi:
 
 ```bash
 sudo ./plc-runtime              # listens on TCP port 7878; program kept in /var/lib/plc-runtime
-./plc-runtime --help            # --port, --bind, --data, --no-gpio
+./plc-runtime --help            # --port, --bind, --data, --no-gpio, --serial
 ```
 
 Without root, the program is stored in `~/.local/share/plc-runtime`. The user needs to be in the `gpio` group.
@@ -170,6 +170,10 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - A NeoPixel channel drives a string of WS2812B LEDs, set from its `TPO_NeoPixel` object (no process image
     address). On a Pico, any pin and up to 4 strings; on a Raspberry Pi, one string on GPIO10 (SPI0 MOSI:
     enable SPI with `sudo raspi-config`).
+  - A serial port (UART) carries the telegrams of a `TPO_Serial` object (no process image address): TX on the
+    chosen pin and RX on the next. On a Pico, TX on GPIO0, 12 or 16 (UART0) or GPIO4, 8 or 20 (UART1), up to 2
+    ports; on a Raspberry Pi, GPIO14/15 (`/dev/serial0`: enable the serial port and turn off its login shell with
+    `sudo raspi-config`; `--serial PATH` picks another device, such as a USB adapter).
   - Addresses (`%I0.0`, `%Q0.0`, `%IW64`, `%QW64`) are assigned automatically, and tags follow their pin when addresses shift.
 
   ![Device configuration for a Pico with a stepper on GPIO10 (DIR on GPIO11) using %QD128 target, %QD132 speed and %ID128 position, each with a tag; a KY-040 knob on GPIO12/13 at %ID136, a belt encoder on GPIO18/19 at %ID144, and the second pins shown as "DIR of GPIO10" and "B of GPIO12"](docs/screenshots/device-config-motion.png)
@@ -229,8 +233,26 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
     5 V supply: about 60 mA per LED at full white); Speed sets the blink, chase or rainbow rate; ColorOrder is
     GRB or RGB. The page picks the NeoPixel channel it drives. The device sends the colours only when they
     change, in the background (PIO and DMA on a Pico, SPI on a Pi), so a long string doesn't slow the scan.
+  - **Serial communication, RS232 (`TPO_Serial`):** exchanges telegrams of 1 to 50 words with another device.
+    The settings are the baud rate, byte size (7 or 8 bits), parity, stop bits, the number of words (the same
+    both ways), the checksum, the send and receive DBs (global DBs, by number; their first Words words are the
+    data), and a timeout. A rising edge of Send sends the words of SendDB; a good telegram received is copied
+    into RecvDB and sets NewData for one call. Valid is TRUE while the last telegram received was good (and
+    came within Timeout); GoodCount, BadCount and SentCount count telegrams, and Reset clears them. The pins are
+    3.3 V: for RS232 levels put a converter such as a MAX3232 in between. The telegram, with 8 data bits:
+
+    ```text
+    STX (02) | N | word 1 high byte, low byte | … | word N | checksum | ETX (03)
+    ```
+
+    With 7 data bits the same bytes go as uppercase hex text: `:` N, the words and the checksum in hex, then
+    CR LF. The checksum covers N and the data bytes: an 8-bit sum, an 8-bit XOR, or a CRC-16/Modbus (two bytes,
+    low byte first). A telegram with the wrong length, checksum or framing, or cut off for longer than 20
+    character times (at least 50 ms), counts as bad and leaves RecvDB as it was. Needs firmware or a Pi runtime
+    newer than v0.2.0.
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
-    move towards their target at the commanded speed; LED strings are drawn as they would light.
+    move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
+    loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
@@ -239,6 +261,8 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   ![Technology object page for a belt encoder, online with the simulator: the encoder spinning at 320 counts/s reads 8.0 mm/s at 40 counts/mm, at 32.75 mm from where it was homed; the page lists both Encoder channels, with GPIO18 + B GPIO19 marked connected](docs/screenshots/tpo-encoder.png)
 
   ![Technology object page for a NeoPixel string, online with the simulator: the TPO_NeoPixel box in bar-graph mode (Mode 3, green on dim blue) with Value 66.9 %, and its configuration of 10 LEDs at 30 % brightness. The simulator panel shows that string with six LEDs lit green and most of a seventh, and a second string of 24 LEDs in rainbow mode while the motor runs](docs/screenshots/tpo-neopixel.png)
+
+  ![Technology object page for a serial link, online with the simulator: the TPO_Serial box with Enable, Valid and NewData TRUE, GoodCount 14, BadCount 0 and SentCount 26, and a picture of the telegram (STX, N, the words, checksum, ETX). The configuration shows 9600 baud, 8 data bits, no parity, 1 stop bit, 3 words, an 8-bit sum checksum, SendDB DB11 "Tx" and RecvDB DB12 "Rx". The simulator panel shows the port on GPIO0 with loopback on](docs/screenshots/tpo-serial.png)
 
   ![Technology object page for an RC servo following a tank level in percent: Move TRUE, Position 63.3 %, the ramped ActPos at 60.5 % and its 1605 µs pulse, the configuration with the unit set to percent, and GPIO16 listed as the servo output it drives; the simulator panel shows the same pulse as a bar](docs/screenshots/tpo-servo.png)
 

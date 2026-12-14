@@ -37,6 +37,40 @@ pub trait Gpio {
     /// LED colours for a NeoPixel string, 3 bytes per LED in wire order. Called every
     /// cycle: implementations send only when it changed. Empty: switch the LEDs off.
     fn write_pixels(&mut self, _gpio: u8, _bytes: &[u8]) {}
+    /// Bytes received on the serial port whose TX is `gpio`: how many were put in
+    /// `buf` (0 when none are waiting), or None after a parity or framing error.
+    fn serial_read(&mut self, _gpio: u8, _buf: &mut [u8]) -> Option<usize> {
+        Some(0)
+    }
+    /// Queues a telegram. False when there is no room for all of it yet: it is offered
+    /// again next cycle.
+    fn serial_write(&mut self, _gpio: u8, _bytes: &[u8]) -> bool {
+        true
+    }
+}
+
+/// Passes what a serial port received to its TPO_Serial.
+pub fn serial_inputs(plc: &mut Plc, p: &IoPoint, hw: &mut impl Gpio, now: i64) {
+    let mut buf = [0u8; 64];
+    // Bounded, in case a port keeps reporting errors.
+    for _ in 0..64 {
+        match hw.serial_read(p.gpio, &mut buf) {
+            Some(0) => break,
+            Some(n) => crate::serial::receive(&mut plc.vm, p, &buf[..n.min(buf.len())], false, now),
+            None => crate::serial::receive(&mut plc.vm, p, &[], true, now),
+        }
+    }
+    // Also with nothing new, so a telegram cut off in the middle is noticed.
+    crate::serial::receive(&mut plc.vm, p, &[], false, now);
+}
+
+/// Sends the telegram a TPO_Serial asked for, if any.
+pub fn serial_outputs(plc: &mut Plc, p: &IoPoint, hw: &mut impl Gpio) {
+    if let Some(t) = crate::serial::telegram(&plc.vm, p)
+        && hw.serial_write(p.gpio, &t)
+    {
+        crate::serial::sent(&mut plc.vm, p);
+    }
 }
 
 /// The bytes of a NeoPixel buffer at bit address `addr` in VM memory.
@@ -63,7 +97,7 @@ impl Gpio for NoGpio {
 }
 
 /// Copies the inputs into the process image.
-pub fn read_inputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio) {
+pub fn read_inputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio, now: i64) {
     for p in io {
         match p.kind {
             IoKind::DigitalIn { inverted, .. } => {
@@ -81,13 +115,14 @@ pub fn read_inputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio) {
             IoKind::Stepper { pos, .. } => {
                 let _ = plc.vm.write(Ty::I32, pos, hw.read_count(p.gpio) as u32 as u64);
             }
+            IoKind::Serial { .. } => serial_inputs(plc, p, hw, now),
             _ => {}
         }
     }
 }
 
 /// Copies the process image outputs to the pins.
-pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
+pub fn write_outputs(plc: &mut Plc, io: &[IoPoint], hw: &mut impl Gpio) {
     for p in io {
         match p.kind {
             IoKind::DigitalOut => hw.write(p.gpio, plc.vm.read(Ty::Bool, p.addr).unwrap_or(0) != 0),
@@ -105,6 +140,7 @@ pub fn write_outputs(plc: &Plc, io: &[IoPoint], hw: &mut impl Gpio) {
                 hw.write_stepper(p.gpio, target, speed.max(0) as u32);
             }
             IoKind::NeoPixel => hw.write_pixels(p.gpio, pixel_bytes(&plc.vm.mem, p.addr)),
+            IoKind::Serial { .. } => serial_outputs(plc, p, hw),
             _ => {}
         }
     }
@@ -154,13 +190,13 @@ impl Runtime {
     }
 
     pub fn start(&mut self, now: i64, warm: bool, hw: &mut impl Gpio) -> Result<(), PlcFault> {
-        read_inputs(&mut self.plc, &self.io, hw);
+        read_inputs(&mut self.plc, &self.io, hw, now);
         let r = self.plc.start(now, warm);
         self.next_cycle = now;
         if r.is_err() {
             outputs_off(&self.io, hw);
         } else {
-            write_outputs(&self.plc, &self.io, hw);
+            write_outputs(&mut self.plc, &self.io, hw);
         }
         r
     }
@@ -177,9 +213,9 @@ impl Runtime {
             return now + self.period_ms;
         }
         if now >= self.next_cycle {
-            read_inputs(&mut self.plc, &self.io, hw);
+            read_inputs(&mut self.plc, &self.io, hw, now);
             match self.plc.cycle(now) {
-                Ok(()) => write_outputs(&self.plc, &self.io, hw),
+                Ok(()) => write_outputs(&mut self.plc, &self.io, hw),
                 Err(_) => outputs_off(&self.io, hw),
             }
             self.next_cycle += self.period_ms;

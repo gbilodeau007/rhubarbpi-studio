@@ -50,9 +50,9 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         );
         ui.add_space(4.0);
         config_table(ui, &pal, p, id, t, &name, ctx);
-        let wiring = if t == TpoType::NeoPixel {
+        let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
-            led_pin(ui, &pal, p, id, &name, ctx);
+            linked_pin(ui, &pal, p, id, t, &name, ctx);
             Vec::new()
         } else if t.hardware().is_some() {
             ui.add_space(10.0);
@@ -220,6 +220,26 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 painter.text(Pos2::new(x0 - 6.0, (lo + hi) / 2.0), Align2::RIGHT_CENTER, *label, FontId::proportional(10.0), pal.muted);
             }
         }
+        TpoType::Serial => {
+            // A telegram: start, word count, data words, checksum, end; sent and received.
+            let cells = [("STX", 0.9), ("N", 0.6), ("W1", 0.8), ("W2", 0.8), ("…", 0.7), ("Wn", 0.8), ("CS", 0.8), ("ETX", 0.9)];
+            let total: f32 = cells.iter().map(|c| c.1).sum();
+            let h = 18.0;
+            let mut x = pic.left();
+            let y = pic.top() + 6.0;
+            for (label, w) in cells {
+                let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w / total * pic.width(), h));
+                painter.rect_stroke(r, 2.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+                let color = if label.starts_with('W') || label == "…" { pal.literal } else { pal.muted };
+                painter.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), color);
+                x = r.right();
+            }
+            let ay = y + h + 16.0;
+            painter.arrow(Pos2::new(pic.left(), ay), Vec2::new(pic.width() * 0.4, 0.0), stroke);
+            painter.text(Pos2::new(pic.left(), ay + 9.0), Align2::LEFT_CENTER, "TX: SendDB", FontId::proportional(10.0), pal.muted);
+            painter.arrow(Pos2::new(pic.right(), ay), Vec2::new(-pic.width() * 0.4, 0.0), stroke);
+            painter.text(Pos2::new(pic.right(), ay + 9.0), Align2::RIGHT_CENTER, "RX: RecvDB", FontId::proportional(10.0), pal.muted);
+        }
         TpoType::NeoPixel => {
             // A strip of LEDs in rainbow colours, with the data line in.
             let n = 8;
@@ -242,17 +262,30 @@ pub fn hue_rgb(h: f32) -> [u8; 3] {
     [c[0], c[1], c[2]]
 }
 
-/// Picks the NeoPixel channel this object drives (its Pin start value).
-fn led_pin(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
-    ui.heading("NeoPixel LEDs channels");
-    let chans: Vec<u8> = p.io.iter().filter(|c| c.mode == plc_core::io::IoMode::NeoPixel).map(|c| c.gpio).collect();
-    let cur = p.block(id).and_then(Project::neopixel_pin).unwrap_or(-1);
+/// Picks the channel this object works on (its Pin start value): a NeoPixel string,
+/// or a serial port.
+fn linked_pin(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: TpoType, name: &str, ctx: &mut EditCtx) {
+    use plc_core::io::{Family, IoMode};
+    let serial = t == TpoType::Serial;
+    ui.heading(if serial { "Serial ports" } else { "NeoPixel LEDs channels" });
+    let chans: Vec<(u8, Option<u8>)> = p
+        .io
+        .iter()
+        .filter_map(|c| match c.mode {
+            IoMode::NeoPixel if !serial => Some((c.gpio, None)),
+            IoMode::Serial { rx } if serial => Some((c.gpio, Some(rx))),
+            _ => None,
+        })
+        .collect();
+    let cur = p.block(id).and_then(Project::linked_pin).map_or(-1, |l| l.1);
     if chans.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(match p.device.family() {
-                    plc_core::io::Family::RaspberryPi => "⚠ No GPIO is set to NeoPixel LEDs yet. On a Raspberry Pi it is GPIO10 (SPI0 MOSI); enable SPI with raspi-config.",
-                    plc_core::io::Family::Pico => "⚠ No GPIO is set to NeoPixel LEDs yet. Any pin works; up to 4 strings.",
+                RichText::new(match (serial, p.device.family()) {
+                    (false, Family::RaspberryPi) => "⚠ No GPIO is set to NeoPixel LEDs yet. On a Raspberry Pi it is GPIO10 (SPI0 MOSI); enable SPI with raspi-config.",
+                    (false, Family::Pico) => "⚠ No GPIO is set to NeoPixel LEDs yet. Any pin works; up to 4 strings.",
+                    (true, Family::RaspberryPi) => "⚠ No serial port yet. On a Raspberry Pi it is GPIO14 (TX) and GPIO15 (RX); enable the serial port with raspi-config and turn off its login shell.",
+                    (true, Family::Pico) => "⚠ No serial port yet. Set GPIO0, 4, 8, 12, 16 or 20 to Serial port; RX is the next pin. Up to 2 ports (UART0 and UART1).",
                 })
                 .color(pal.warning),
             );
@@ -262,19 +295,28 @@ fn led_pin(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str
         });
         return;
     }
-    ui.label("Connect the string's data input (DIN) to one of these. Power the LEDs from 5 V; tie the grounds together.");
+    ui.label(if serial {
+        "The pins are 3.3 V TTL. For RS232, put a level converter such as a MAX3232 in between; connect TX to the other device's RX, RX to its TX, and the grounds."
+    } else {
+        "Connect the string's data input (DIN) to one of these. Power the LEDs from 5 V; tie the grounds together."
+    });
     let mut pick = None;
-    egui::Grid::new(("neo_chans", name)).num_columns(3).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
-        for g in &chans {
+    egui::Grid::new(("linked_chans", name)).num_columns(3).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+        for (g, rx) in &chans {
             let mine = cur == *g as i64;
-            ui.label(RichText::new(format!("GPIO{g}{}", if mine { "  ✔ connected" } else { "" })).monospace());
-            let others: Vec<String> = p.neopixels_on(*g).iter().filter(|b| b.id != id).map(|b| format!("\"{}\"", b.name)).collect();
+            let what = match rx {
+                Some(rx) => format!("TX GPIO{g}, RX GPIO{rx}"),
+                None => format!("GPIO{g}"),
+            };
+            ui.label(RichText::new(format!("{what}{}", if mine { "  ✔ connected" } else { "" })).monospace());
+            let users = if serial { p.serials_on(*g) } else { p.neopixels_on(*g) };
+            let others: Vec<String> = users.iter().filter(|b| b.id != id).map(|b| format!("\"{}\"", b.name)).collect();
             if others.is_empty() {
                 ui.label("");
             } else {
                 ui.label(RichText::new(format!("used by {}", others.join(", "))).color(pal.warning));
             }
-            if !mine && ui.small_button("Use this pin").clicked() {
+            if !mine && ui.small_button(if serial { "Use this port" } else { "Use this pin" }).clicked() {
                 pick = Some(*g as i64);
             }
             ui.end_row();
@@ -320,6 +362,13 @@ fn start_value(p: &mut Project, id: Id) -> Option<&mut Vec<StartValue>> {
 }
 
 fn config_table(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: TpoType, name: &str, ctx: &mut EditCtx) {
+    // Global DBs, for the send and receive DBs of a serial object.
+    let dbs: Vec<(u16, String)> = p
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.kind, BlockKind::Db(DataBlock::Global { .. })))
+        .map(|b| (b.number, b.name.clone()))
+        .collect();
     let Some(start) = start_value(p, id) else { return };
     egui::Grid::new(("tpo_cfg", name)).num_columns(6).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
         for h in ["Parameter", "Start value", "Unit", "Online", "", "Meaning"] {
@@ -327,14 +376,14 @@ fn config_table(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: Tp
         }
         ui.end_row();
         for prm in t.params() {
-            // Picked under "NeoPixel LEDs channels".
-            if t == TpoType::NeoPixel && prm.name == "Pin" {
+            // Picked under "NeoPixel LEDs channels" or "Serial ports".
+            if matches!(t, TpoType::NeoPixel | TpoType::Serial) && prm.name == "Pin" {
                 continue;
             }
             ui.label(RichText::new(prm.name).monospace());
             let current = start.iter().find(|s| s.name.eq_ignore_ascii_case(prm.name)).map(|s| s.value.clone());
             let mut text = current.clone().unwrap_or_default();
-            let changed = edit_value(ui, prm, &mut text);
+            let changed = if prm.unit == "DB" { pick_db(ui, prm, &mut text, &dbs) } else { edit_value(ui, prm, &mut text) };
             if changed {
                 set_start(start, prm, &text);
                 ctx.discrete = !prm.options.is_empty();
@@ -359,6 +408,29 @@ fn config_table(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: Tp
             ui.end_row();
         }
     });
+}
+
+/// Picks a global DB by number (0 = none). Returns whether it changed.
+fn pick_db(ui: &mut egui::Ui, prm: &TpoParam, text: &mut String, dbs: &[(u16, String)]) -> bool {
+    let cur: i64 = text.trim().parse().unwrap_or(0);
+    let label = |n: i64| match dbs.iter().find(|d| d.0 as i64 == n) {
+        _ if n == 0 => "none".to_string(),
+        Some((n, name)) => format!("DB{n} \"{name}\""),
+        None => format!("DB{n} (missing)"),
+    };
+    let mut sel = cur;
+    egui::ComboBox::from_id_salt(("db", prm.name)).width(90.0).selected_text(label(cur)).show_ui(ui, |ui| {
+        ui.selectable_value(&mut sel, 0, "none");
+        for (n, _) in dbs {
+            ui.selectable_value(&mut sel, *n as i64, label(*n as i64));
+        }
+    });
+    if sel != cur {
+        *text = sel.to_string();
+        true
+    } else {
+        false
+    }
 }
 
 /// Edits a start value; an empty text means the default. Returns whether it changed.

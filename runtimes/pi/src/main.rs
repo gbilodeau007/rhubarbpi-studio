@@ -27,6 +27,8 @@ Options:
   --data DIR      where the program is stored
                   (default /var/lib/plc-runtime as root, else ~/.local/share/plc-runtime)
   --no-gpio       do not touch the GPIOs (for testing on any Linux machine)
+  --serial PATH   device of the serial port (TX GPIO14, RX GPIO15; default
+                  /dev/serial0). With --no-gpio, serial ports work only if given.
   -h, --help      show this help
 ";
 
@@ -178,6 +180,70 @@ struct PiGpio {
     pwm: HashMap<u8, (rppal::gpio::OutputPin, f64, u16)>,
     fast: Option<FastThread>,
     leds: Option<LedThread>,
+    serial: SerialPort,
+}
+
+/// The serial port of a TPO_Serial: the Pi's UART, or a device given on the command line.
+#[derive(Default)]
+struct SerialPort {
+    path: Option<String>,
+    uart: Option<(u8, rppal::uart::Uart)>,
+}
+
+impl SerialPort {
+    /// Opens the port for the first serial channel in `io`, if there is one.
+    fn configure(&mut self, io: &[IoPoint], only_gpio: Option<u8>) {
+        use rppal::uart::{Parity, Uart};
+        self.uart = None;
+        let Some(p) = io.iter().find(|p| matches!(p.kind, IoKind::Serial { .. })) else { return };
+        let IoKind::Serial { line, .. } = p.kind else { return };
+        if only_gpio.is_some_and(|g| g != p.gpio) {
+            log(&format!("GPIO{}: the serial port is on GPIO14 (TX) and GPIO15 (RX)", p.gpio));
+            return;
+        }
+        let Some(path) = &self.path else {
+            log("serial port: not opened without hardware (give --serial PATH to use one)");
+            return;
+        };
+        let parity = match line.parity {
+            1 => Parity::Odd,
+            2 => Parity::Even,
+            _ => Parity::None,
+        };
+        let opened = Uart::with_path(path, line.baud, parity, line.data_bits, line.stop_bits).and_then(|mut u| {
+            u.set_read_mode(0, Duration::ZERO)?;
+            u.set_write_mode(true)?;
+            Ok(u)
+        });
+        match opened {
+            Ok(u) => {
+                log(&format!("serial port {path}: {} baud, {}{}{}", line.baud, line.data_bits, ["N", "O", "E"][line.parity as usize % 3], line.stop_bits));
+                self.uart = Some((p.gpio, u));
+            }
+            Err(e) => log(&format!("serial port {path}: {e}")),
+        }
+    }
+
+    fn read(&mut self, gpio: u8, buf: &mut [u8]) -> Option<usize> {
+        match &mut self.uart {
+            Some((g, u)) if *g == gpio => u.read(buf).ok(),
+            _ => Some(0),
+        }
+    }
+
+    fn write(&mut self, gpio: u8, bytes: &[u8]) -> bool {
+        match &mut self.uart {
+            // Only when the kernel buffer has room for all of it, so writing never waits long.
+            Some((g, u)) if *g == gpio => {
+                if u.output_len().unwrap_or(0) + bytes.len() > 2048 {
+                    return false;
+                }
+                let _ = u.write(bytes);
+                true
+            }
+            _ => true,
+        }
+    }
 }
 
 /// SPI bit rate for NeoPixels: three SPI bits per LED bit gives WS2812's 800 kHz.
@@ -257,12 +323,13 @@ impl Drop for LedThread {
 }
 
 impl PiGpio {
-    fn open() -> PiGpio {
+    fn open(serial: Option<String>) -> PiGpio {
+        let serial = SerialPort { path: Some(serial.unwrap_or_else(|| "/dev/serial0".into())), uart: None };
         match rppal::gpio::Gpio::new() {
-            Ok(g) => PiGpio { gpio: Some(g), ..Default::default() },
+            Ok(g) => PiGpio { gpio: Some(g), serial, ..Default::default() },
             Err(e) => {
                 log(&format!("GPIO not available ({e}); running without I/O"));
-                PiGpio::default()
+                PiGpio { serial, ..Default::default() }
             }
         }
     }
@@ -280,6 +347,7 @@ impl Gpio for PiGpio {
         if self.gpio.is_some() && io.iter().any(|p| p.kind == IoKind::NeoPixel && p.gpio == 10) {
             self.leds = LedThread::start();
         }
+        self.serial.configure(io, Some(14));
         let Some(g) = &self.gpio else { return };
         for p in io {
             if p.kind == IoKind::NeoPixel {
@@ -316,7 +384,7 @@ impl Gpio for PiGpio {
                 IoKind::AnalogIn => log(&format!("GPIO{}: the Raspberry Pi has no analog inputs", p.gpio)),
                 // Owned by the fast I/O thread.
                 IoKind::Encoder { .. } | IoKind::Stepper { .. } => {}
-                IoKind::NeoPixel => {}
+                IoKind::NeoPixel | IoKind::Serial { .. } => {}
             }
         }
     }
@@ -366,6 +434,14 @@ impl Gpio for PiGpio {
             l.write(bytes);
         }
     }
+
+    fn serial_read(&mut self, gpio: u8, buf: &mut [u8]) -> Option<usize> {
+        self.serial.read(gpio, buf)
+    }
+
+    fn serial_write(&mut self, gpio: u8, bytes: &[u8]) -> bool {
+        self.serial.write(gpio, bytes)
+    }
 }
 
 /// Without hardware: keeps the output values, reads inputs as off. Steppers count
@@ -373,12 +449,20 @@ impl Gpio for PiGpio {
 #[derive(Default)]
 struct NoGpio {
     fast: Option<FastThread>,
+    serial: SerialPort,
 }
 
 impl Gpio for NoGpio {
     fn configure(&mut self, io: &[IoPoint]) {
         self.fast = None;
         self.fast = FastThread::start(io, None);
+        self.serial.configure(io, None);
+    }
+    fn serial_read(&mut self, gpio: u8, buf: &mut [u8]) -> Option<usize> {
+        self.serial.read(gpio, buf)
+    }
+    fn serial_write(&mut self, gpio: u8, bytes: &[u8]) -> bool {
+        self.serial.write(gpio, bytes)
     }
     fn read_count(&mut self, gpio: u8) -> i32 {
         FAST.count(gpio)
@@ -403,6 +487,7 @@ struct Args {
     bind: String,
     data: PathBuf,
     no_gpio: bool,
+    serial: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -411,7 +496,7 @@ fn parse_args() -> Result<Args, String> {
     } else {
         std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share/plc-runtime")
     };
-    let mut a = Args { port: plc_link::TCP_PORT, bind: "0.0.0.0".into(), data: default_dir, no_gpio: false };
+    let mut a = Args { port: plc_link::TCP_PORT, bind: "0.0.0.0".into(), data: default_dir, no_gpio: false, serial: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -420,6 +505,7 @@ fn parse_args() -> Result<Args, String> {
             "--bind" => a.bind = val("--bind")?,
             "--data" => a.data = PathBuf::from(val("--data")?),
             "--no-gpio" => a.no_gpio = true,
+            "--serial" => a.serial = Some(val("--serial")?),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -523,7 +609,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let r = if args.no_gpio { serve(NoGpio::default(), &args) } else { serve(PiGpio::open(), &args) };
+    let r = if args.no_gpio {
+        serve(NoGpio { serial: SerialPort { path: args.serial.clone(), uart: None }, ..Default::default() }, &args)
+    } else {
+        serve(PiGpio::open(args.serial.clone()), &args)
+    };
     if let Err(e) = r {
         eprintln!("plc-runtime: {e}");
         std::process::exit(1);

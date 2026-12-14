@@ -660,6 +660,11 @@ struct FastHw {
     counts: std::collections::HashMap<u8, i32>,
     steppers: std::collections::HashMap<u8, plc_vm::hsio::StepGen>,
     pixels: std::collections::HashMap<u8, Vec<u8>>,
+    /// Serial ports: what was sent, and what waits to be received.
+    sent: std::collections::HashMap<u8, Vec<u8>>,
+    incoming: std::collections::HashMap<u8, std::collections::VecDeque<u8>>,
+    /// Sent telegrams come back on the same port, as with TX wired to RX.
+    loopback: bool,
 }
 
 impl plc_vm::runtime::Gpio for FastHw {
@@ -684,6 +689,21 @@ impl plc_vm::runtime::Gpio for FastHw {
     fn write_pixels(&mut self, gpio: u8, bytes: &[u8]) {
         self.pixels.insert(gpio, bytes.to_vec());
     }
+    fn serial_read(&mut self, gpio: u8, buf: &mut [u8]) -> Option<usize> {
+        let q = self.incoming.entry(gpio).or_default();
+        let n = q.len().min(buf.len());
+        for b in buf.iter_mut().take(n) {
+            *b = q.pop_front().unwrap();
+        }
+        Some(n)
+    }
+    fn serial_write(&mut self, gpio: u8, bytes: &[u8]) -> bool {
+        self.sent.entry(gpio).or_default().extend_from_slice(bytes);
+        if self.loopback {
+            self.incoming.entry(gpio).or_default().extend(bytes);
+        }
+        true
+    }
 }
 
 impl Sim {
@@ -692,9 +712,9 @@ impl Sim {
     fn run_hw(&mut self, ms: i64, io: &[plc_vm::image::IoPoint], hw: &mut FastHw) {
         let end = self.now + ms;
         while self.now < end {
-            plc_vm::runtime::read_inputs(&mut self.plc, io, hw);
+            plc_vm::runtime::read_inputs(&mut self.plc, io, hw, self.now + 10);
             self.plc.cycle(self.now + 10).unwrap_or_else(|f| panic!("PLC fault: {f:?}"));
-            plc_vm::runtime::write_outputs(&self.plc, io, hw);
+            plc_vm::runtime::write_outputs(&mut self.plc, io, hw);
             for us in 0..10_000u64 {
                 for g in hw.steppers.values_mut() {
                     g.poll(self.now as u64 * 1000 + us);
@@ -975,6 +995,119 @@ fn neopixel_pins_are_checked() {
     let pi = plc_core::io::Device::RaspberryPi4;
     assert!(IoMode::NeoPixel.supported_by(&pi.pin(10).unwrap()));
     assert!(!IoMode::NeoPixel.supported_by(&pi.pin(4).unwrap()));
+}
+
+/// A project with a serial port on GPIO0/1, sending DB1 "Tx" and receiving into DB2
+/// "Rx" (3 Ints each).
+fn serial_project(settings: &[(&str, &str)]) -> Project {
+    use plc_core::io::{IoChannel, IoMode};
+    let mut p = st_project(
+        &[],
+        "\"Link\"(Enable := \"En\", Send := \"Go\", Reset := \"Clear\", Valid => \"Ok\", NewData => \"New\",\n    GoodCount => \"Good\", BadCount => \"Bad\", SentCount => \"Sent\");\n",
+    );
+    for (n, t, a) in [
+        ("En", "Bool", "%M0.0"),
+        ("Go", "Bool", "%M0.1"),
+        ("Clear", "Bool", "%M0.2"),
+        ("Ok", "Bool", "%M0.3"),
+        ("New", "Bool", "%M0.4"),
+        ("Good", "DInt", "%MD4"),
+        ("Bad", "DInt", "%MD8"),
+        ("Sent", "DInt", "%MD12"),
+    ] {
+        tag(&mut p, n, t, a);
+    }
+    p.io.push(IoChannel::new(0, IoMode::Serial { rx: 1 }));
+    p.reassign_io();
+    for (name, n) in [("Tx", 1), ("Rx", 2)] {
+        p.add_block(name, n, BlockKind::Db(DataBlock::Global { vars: vec![VarDecl::new("w", "Array[1..3] of Int")] }));
+    }
+    let mut sv = vec![start("Pin", "0"), start("Words", "3"), start("SendDB", "1"), start("RecvDB", "2")];
+    sv.extend(settings.iter().map(|(n, v)| start(n, v)));
+    p.add_block("Link", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_Serial".into(), start: sv }));
+    let diags = plc_core::validate::check(&p);
+    assert!(diags.iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{diags:?}");
+    p
+}
+
+#[test]
+fn serial_telegrams_go_between_dbs() {
+    for (bits, check) in [("8", "0"), ("8", "2"), ("7", "1")] {
+        let p = serial_project(&[("DataBits", bits), ("Checksum", check), ("Timeout", "200")]);
+        let mut s = Sim::new(&p);
+        let image = crate::build_image(&p, &s.c).unwrap();
+        let mut hw = FastHw { loopback: true, ..Default::default() };
+        for (i, v) in [1234.0, -2.0, 32767.0].iter().enumerate() {
+            s.set(&format!("\"Tx\".w[{}]", i + 1), *v);
+        }
+        // Disabled: nothing goes out.
+        s.set("\"Go\"", 1.0);
+        s.run_hw(20, &image.io, &mut hw);
+        assert!(hw.sent.get(&0).is_none_or(|v| v.is_empty()));
+        s.set("\"Go\"", 0.0);
+        s.set("\"En\"", 1.0);
+        s.run_hw(20, &image.io, &mut hw);
+        assert!(!s.on("\"Ok\""));
+        // A rising edge of Send sends one telegram; it comes back and lands in Rx.
+        s.set("\"Go\"", 1.0);
+        s.run_hw(50, &image.io, &mut hw);
+        let line = plc_vm::serial::Line::of(&image.io[0]).unwrap();
+        assert_eq!(hw.sent[&0].len(), line.telegram_len(), "{bits} bits");
+        assert_eq!([s.get("\"Rx\".w[1]"), s.get("\"Rx\".w[2]"), s.get("\"Rx\".w[3]")], [1234.0, -2.0, 32767.0]);
+        assert!(s.on("\"Ok\""));
+        assert_eq!([s.get("\"Good\""), s.get("\"Bad\""), s.get("\"Sent\"")], [1.0, 0.0, 1.0]);
+        // A corrupted telegram is counted and drops Valid; Rx keeps the good data.
+        let mut t = hw.sent[&0].clone();
+        t[3] ^= 0x10;
+        hw.incoming.entry(0).or_default().extend(t);
+        s.run_hw(20, &image.io, &mut hw);
+        assert!(!s.on("\"Ok\""));
+        assert_eq!([s.get("\"Good\""), s.get("\"Bad\"")], [1.0, 1.0]);
+        assert_eq!(s.get("\"Rx\".w[1]"), 1234.0);
+        // Half a telegram, then nothing: counted as bad once the line goes quiet.
+        let t = hw.sent[&0].clone();
+        hw.incoming.entry(0).or_default().extend(&t[..t.len() / 2]);
+        s.run_hw(200, &image.io, &mut hw);
+        assert_eq!(s.get("\"Bad\""), 2.0);
+        // Good again; then Valid times out after 200 ms without telegrams.
+        s.set("\"Go\"", 0.0);
+        s.run_hw(10, &image.io, &mut hw);
+        s.set("\"Go\"", 1.0);
+        s.run_hw(20, &image.io, &mut hw);
+        assert!(s.on("\"Ok\""));
+        s.run_hw(250, &image.io, &mut hw);
+        assert!(!s.on("\"Ok\""), "timeout");
+        assert_eq!(s.get("\"Sent\""), 2.0);
+        s.set("\"Clear\"", 1.0);
+        s.run_hw(10, &image.io, &mut hw);
+        assert_eq!([s.get("\"Good\""), s.get("\"Bad\""), s.get("\"Sent\"")], [0.0, 0.0, 0.0]);
+    }
+}
+
+#[test]
+fn serial_settings_are_checked() {
+    use plc_core::validate::{check as validate, Severity};
+    let errors = |p: &Project| validate(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| format!("{} {}", d.detail, d.message)).collect::<Vec<_>>();
+    let p = serial_project(&[]);
+    assert!(errors(&p).is_empty());
+    for (k, v, msg) in [("Words", "51", "Words must be 1 to 50"), ("DataBits", "6", "DataBits must be 7 or 8"), ("SendDB", "9", "SendDB there is no DB9"), ("RecvDB", "3", "RecvDB DB3 is an instance DB")] {
+        let mut p = serial_project(&[]);
+        let BlockKind::Db(DataBlock::Instance { start, .. }) = &mut p.blocks.iter_mut().find(|b| b.name == "Link").unwrap().kind else { panic!() };
+        start.retain(|s| s.name != k);
+        start.push(super::tests::start(k, v));
+        assert!(errors(&p).iter().any(|m| m.contains(msg)), "{k}: {:?}", errors(&p));
+    }
+    // The DBs must hold Words words.
+    let p = serial_project(&[("Words", "4")]);
+    let s = Sim::new(&p);
+    let e = crate::build_image(&p, &s.c).unwrap_err();
+    assert!(e.contains("has 6 bytes; 4 words need 8"), "{e}");
+    // RX is the pin after TX; a port without an object is an error.
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    p.io.push(plc_core::io::IoChannel::new(4, plc_core::io::IoMode::Serial { rx: 7 }));
+    let e = errors(&p);
+    assert!(e.iter().any(|m| m.contains("the RX pin of this serial port is GPIO5")), "{e:?}");
+    assert!(e.iter().any(|m| m.contains("no TPO_Serial has Pin = 4")), "{e:?}");
 }
 
 #[test]

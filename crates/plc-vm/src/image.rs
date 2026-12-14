@@ -46,6 +46,9 @@ pub enum IoKind {
     /// NeoPixel (WS2812) data line. `addr` is the pixel buffer of a TPO_NeoPixel
     /// instance: the LED count (u16), then 3 bytes per LED in wire order from byte 4.
     NeoPixel,
+    /// Serial port (UART): TX on `gpio`, RX on `rx`. `addr` is the TPO_Serial instance
+    /// that sends and receives the telegrams.
+    Serial { rx: u8, line: crate::serial::Line },
 }
 
 impl IoKind {
@@ -54,6 +57,7 @@ impl IoKind {
         match *self {
             IoKind::Encoder { b } => Some(b),
             IoKind::Stepper { dir, .. } => Some(dir),
+            IoKind::Serial { rx, .. } => Some(rx),
             _ => None,
         }
     }
@@ -471,6 +475,16 @@ impl Image {
                     w.u32(pos);
                 }
                 IoKind::NeoPixel => w.u8(7),
+                IoKind::Serial { rx, line } => {
+                    w.u8(8);
+                    w.u8(rx);
+                    w.u32(line.baud);
+                    for v in [line.data_bits, line.parity, line.stop_bits, line.words, line.check] {
+                        w.u8(v);
+                    }
+                    w.u32(line.send);
+                    w.u32(line.recv);
+                }
             }
         }
 
@@ -572,6 +586,19 @@ impl Image {
                 5 => IoKind::Encoder { b: r.u8()? },
                 6 => IoKind::Stepper { dir: r.u8()?, pos: r.u32()? },
                 7 => IoKind::NeoPixel,
+                8 => IoKind::Serial {
+                    rx: r.u8()?,
+                    line: crate::serial::Line {
+                        baud: r.u32()?,
+                        data_bits: r.u8()?,
+                        parity: r.u8()?,
+                        stop_bits: r.u8()?,
+                        words: r.u8()?,
+                        check: r.u8()?,
+                        send: r.u32()?,
+                        recv: r.u32()?,
+                    },
+                },
                 _ => return Err(ImageError::BadValue("I/O mode")),
             };
             io.push(IoPoint { gpio, kind, addr });

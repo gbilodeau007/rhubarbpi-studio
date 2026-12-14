@@ -696,19 +696,49 @@ impl Project {
         }
     }
 
-    /// The Pin start value of a TPO_NeoPixel instance DB (-1 when not set).
-    pub fn neopixel_pin(b: &Block) -> Option<i64> {
+    /// The Pin start value of a technology object linked to its channel by a Pin
+    /// setting (NeoPixel, serial), and which object it is (-1 when not set).
+    pub fn linked_pin(b: &Block) -> Option<(crate::tpo::TpoType, i64)> {
+        use crate::tpo::TpoType;
         match &b.kind {
-            BlockKind::Db(DataBlock::Instance { fb, start }) if fb.eq_ignore_ascii_case("TPO_NeoPixel") => Some(
-                start.iter().find(|sv| sv.name.eq_ignore_ascii_case("Pin")).and_then(|sv| sv.value.trim().parse().ok()).unwrap_or(-1),
-            ),
+            BlockKind::Db(db @ DataBlock::Instance { start, .. }) => {
+                let t = db.tpo().filter(|t| matches!(t, TpoType::NeoPixel | TpoType::Serial))?;
+                let pin = start.iter().find(|sv| sv.name.eq_ignore_ascii_case("Pin")).and_then(|sv| sv.value.trim().parse().ok());
+                Some((t, pin.unwrap_or(-1)))
+            }
             _ => None,
         }
+    }
+
+    /// The Pin start value of a TPO_NeoPixel instance DB (-1 when not set).
+    pub fn neopixel_pin(b: &Block) -> Option<i64> {
+        Self::linked_pin(b).filter(|(t, _)| *t == crate::tpo::TpoType::NeoPixel).map(|(_, p)| p)
     }
 
     /// The TPO_NeoPixel instance DBs whose Pin is `gpio`.
     pub fn neopixels_on(&self, gpio: u8) -> Vec<&Block> {
         self.blocks.iter().filter(|b| Self::neopixel_pin(b) == Some(gpio as i64)).collect()
+    }
+
+    /// The TPO_Serial instance DBs whose Pin is `gpio`.
+    pub fn serials_on(&self, gpio: u8) -> Vec<&Block> {
+        let on = |b: &&Block| Self::linked_pin(b) == Some((crate::tpo::TpoType::Serial, gpio as i64));
+        self.blocks.iter().filter(on).collect()
+    }
+
+    /// A start value of an instance DB, or the object's default.
+    pub fn start_value(b: &Block, name: &str) -> Option<String> {
+        let BlockKind::Db(db @ DataBlock::Instance { start, .. }) = &b.kind else { return None };
+        start
+            .iter()
+            .find(|sv| sv.name.eq_ignore_ascii_case(name))
+            .map(|sv| sv.value.trim().to_string())
+            .or_else(|| db.tpo()?.params().iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.default.to_string()))
+    }
+
+    /// The DB with this number.
+    pub fn db_by_number(&self, number: i64) -> Option<&Block> {
+        self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Db(_)) && b.number as i64 == number)
     }
 
     /// The PLC tag mapped to exactly `address`, if any.

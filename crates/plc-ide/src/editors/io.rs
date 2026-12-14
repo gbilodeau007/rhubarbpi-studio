@@ -18,6 +18,7 @@ enum ModeChoice {
     Encoder,
     Stepper,
     Leds,
+    Serial,
 }
 
 impl ModeChoice {
@@ -32,10 +33,11 @@ impl ModeChoice {
             Some(IoMode::Encoder { .. }) => ModeChoice::Encoder,
             Some(IoMode::Stepper { .. }) => ModeChoice::Stepper,
             Some(IoMode::NeoPixel) => ModeChoice::Leds,
+            Some(IoMode::Serial { .. }) => ModeChoice::Serial,
         }
     }
 
-    const ALL: [ModeChoice; 9] = [
+    const ALL: [ModeChoice; 10] = [
         ModeChoice::Unused,
         ModeChoice::In,
         ModeChoice::Out,
@@ -45,6 +47,7 @@ impl ModeChoice {
         ModeChoice::Encoder,
         ModeChoice::Stepper,
         ModeChoice::Leds,
+        ModeChoice::Serial,
     ];
 
     /// The mode, with the second pin of two-pin modes left at 0 (see [`second_default`]).
@@ -59,6 +62,7 @@ impl ModeChoice {
             ModeChoice::Encoder => Some(IoMode::Encoder { b: 0 }),
             ModeChoice::Stepper => Some(IoMode::Stepper { dir: 0 }),
             ModeChoice::Leds => Some(IoMode::NeoPixel),
+            ModeChoice::Serial => Some(IoMode::Serial { rx: 0 }),
         }
     }
 
@@ -73,6 +77,7 @@ impl ModeChoice {
             ModeChoice::Encoder => "Encoder (A/B)",
             ModeChoice::Stepper => "Stepper (STEP/DIR)",
             ModeChoice::Leds => "NeoPixel LEDs",
+            ModeChoice::Serial => "Serial port (TX/RX)",
         }
     }
 }
@@ -93,6 +98,11 @@ fn taken(p: &Project) -> Vec<u8> {
 /// Pins that can be the second pin of `mode` on `gpio`: free and able to do it.
 fn second_choices(p: &Project, gpio: u8, mode: &IoMode, current: Option<u8>) -> Vec<u8> {
     let taken = taken(p);
+    // A serial port's RX is fixed: the pin its UART has after TX.
+    if let IoMode::Serial { .. } = mode {
+        let rx = p.device.pin(gpio).and_then(|pin| pin.uart).map(|u| u.1);
+        return rx.into_iter().filter(|r| Some(*r) == current || !taken.contains(r)).collect();
+    }
     let digital = second_mode(mode);
     p.device
         .pins()
@@ -123,8 +133,8 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
             ctx.status = Some(format!("Target changed to {}. Pins it lacks are flagged in the check results.", p.device.label()));
         }
         let note = match p.device.family() {
-            Family::RaspberryPi => "Runs as a Linux process. No analog inputs; PWM on GPIO12/13/18/19; NeoPixels on GPIO10 (SPI0, enable SPI).",
-            Family::Pico => "Runs as firmware. ADC on GPIO26–28; PWM on every pin; up to 4 NeoPixel strings.",
+            Family::RaspberryPi => "Runs as a Linux process. No analog inputs; PWM on GPIO12/13/18/19; NeoPixels on GPIO10 (SPI0, enable SPI); serial port on GPIO14/15.",
+            Family::Pico => "Runs as firmware. ADC on GPIO26–28; PWM on every pin; up to 4 NeoPixel strings; 2 serial ports (TX on GPIO0/12/16 or 4/8/20).",
         };
         ui.label(RichText::new(note).weak());
     });
@@ -183,6 +193,9 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                         if let Some(s) = m.second_pin_mut() {
                             *s = second;
                         }
+                        if let IoMode::Serial { rx } = &mut m {
+                            *rx = second;
+                        }
                         m
                     });
                     match (idx, mode) {
@@ -201,6 +214,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                     m.second_pin().map(|s| second_choices(p, pin.gpio, &m, Some(s.0)))
                 });
                 let strip = p.neopixels_on(pin.gpio).first().map(|b| b.name.clone());
+                let p_serial = p.serials_on(pin.gpio).first().map(|b| b.name.clone());
                 match idx {
                     Some(i) => {
                         let ch = &mut p.io[i];
@@ -239,6 +253,19 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                                         changed = true;
                                     }
                                 }
+                            }
+                            IoMode::Serial { rx } => {
+                                let uart = pin.uart.map_or(0, |u| u.0);
+                                ui.label(RichText::new(format!("TX here, RX: GPIO{rx} (UART{uart})")).weak()).on_hover_text(
+                                    "TTL levels (3.3 V): for RS232 put a level converter such as a MAX3232 between the pins and the cable. \
+                                     Cross the lines: TX to the other device's RX, RX to its TX, and connect the grounds.",
+                                );
+                                match p_serial.as_ref() {
+                                    Some(name) => ui.label(RichText::new(format!("used by \"{name}\"")).color(pal.live_on)),
+                                    None => ui.label(RichText::new("no serial object yet").color(pal.warning)).on_hover_text(
+                                        "Add a Serial communication object under Technology objects and pick this port on its page.",
+                                    ),
+                                };
                             }
                             IoMode::NeoPixel => match &strip {
                                 Some(name) => {

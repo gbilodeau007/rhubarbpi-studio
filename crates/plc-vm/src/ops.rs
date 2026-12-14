@@ -158,6 +158,8 @@ pub enum StdFb {
     /// Refreshes the system tags (always on/off, clocks); the compiler calls it at
     /// the start of every OB. Not callable from programs.
     System,
+    /// Technology object: serial (RS232) telegrams.
+    Serial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

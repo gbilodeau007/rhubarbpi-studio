@@ -358,10 +358,21 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 }
                 if buttons(ui, "OK", problem.is_none(), &mut keep) {
                     let id = app.project.add_block(&d.name, d.number, BlockKind::Db(DataBlock::instance(d.ty.fb_name())));
-                    // A new LED string takes the one NeoPixel pin no other string uses.
-                    if d.ty == plc_core::tpo::TpoType::NeoPixel {
+                    // A new LED string or serial object takes the one channel of its kind
+                    // that no other object uses.
+                    if matches!(d.ty, plc_core::tpo::TpoType::NeoPixel | plc_core::tpo::TpoType::Serial) {
+                        use plc_core::io::IoMode;
                         let p = &app.project;
-                        let free: Vec<u8> = p.io.iter().filter(|c| c.mode == plc_core::io::IoMode::NeoPixel && p.neopixels_on(c.gpio).is_empty()).map(|c| c.gpio).collect();
+                        let free: Vec<u8> = p
+                            .io
+                            .iter()
+                            .filter(|c| match c.mode {
+                                IoMode::NeoPixel => d.ty == plc_core::tpo::TpoType::NeoPixel && p.neopixels_on(c.gpio).is_empty(),
+                                IoMode::Serial { .. } => d.ty == plc_core::tpo::TpoType::Serial && p.serials_on(c.gpio).is_empty(),
+                                _ => false,
+                            })
+                            .map(|c| c.gpio)
+                            .collect();
                         if let ([g], Some(b)) = (free.as_slice(), app.project.block_mut(id))
                             && let BlockKind::Db(DataBlock::Instance { start, .. }) = &mut b.kind
                         {

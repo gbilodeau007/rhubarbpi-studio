@@ -671,6 +671,54 @@ pub fn neopixel_for(p: &Project, gpio: u8) -> Option<String> {
     p.neopixels_on(gpio).first().map(|b| b.name.clone())
 }
 
+/// The serial port with TX on `gpio`: its TPO_Serial's settings, and where its send
+/// and receive DBs are.
+fn serial_point(p: &Project, c: &Compiled, gpio: u8, rx: u8) -> Result<plc_vm::image::IoPoint, String> {
+    use plc_vm::serial::{Line, NO_DB};
+    let err = |m: String| format!("GPIO{gpio}: {m}");
+    let obj = p.serials_on(gpio).into_iter().next().ok_or_else(|| err(format!("no TPO_Serial has Pin = {gpio}")))?;
+    let base = c.globals.get(&obj.name.to_ascii_lowercase()).ok_or_else(|| err(format!("\"{}\" is not compiled", obj.name)))?.addr;
+    // The settings as the program starts with them.
+    let value = |name: &str| -> i64 {
+        let Some((_, ty, off, _)) = StdFb::Serial.field(name) else { return 0 };
+        let at = (base / 8 + off) as usize;
+        let bytes = |n: usize| c.program.init_image.get(at..at + n).map_or(0, |b| b.iter().rev().fold(0i64, |a, x| a << 8 | *x as i64));
+        match ty {
+            plc_vm::Ty::I16 => bytes(2) as i16 as i64,
+            _ => bytes(4) as i32 as i64,
+        }
+    };
+    let words = value("Words");
+    if !(1..=plc_core::io::MAX_SERIAL_WORDS).contains(&words) {
+        return Err(err(format!("\"{}\".Words must be 1 to 50", obj.name)));
+    }
+    let db = |setting: &str| -> Result<u32, String> {
+        let n = value(setting);
+        if n == 0 {
+            return Ok(NO_DB);
+        }
+        let b = p.db_by_number(n).filter(|b| matches!(b.kind, BlockKind::Db(DataBlock::Global { .. })));
+        let b = b.ok_or_else(|| err(format!("\"{}\".{setting}: DB{n} is not a global DB", obj.name)))?;
+        let g = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{n} is not compiled")))?;
+        let (size, _) = size_align(&g.ty, &c.layouts);
+        if size < 2 * words as u32 {
+            return Err(err(format!("\"{}\" (DB{n}) has {size} bytes; {words} words need {}", b.name, 2 * words)));
+        }
+        Ok(g.addr)
+    };
+    let line = Line {
+        baud: value("Baud").clamp(300, 921_600) as u32,
+        data_bits: value("DataBits").clamp(7, 8) as u8,
+        parity: value("Parity").clamp(0, 2) as u8,
+        stop_bits: value("StopBits").clamp(1, 2) as u8,
+        words: words as u8,
+        check: value("Checksum").clamp(0, 2) as u8,
+        send: db("SendDB")?,
+        recv: db("RecvDB")?,
+    };
+    Ok(plc_vm::image::IoPoint { gpio, kind: plc_vm::image::IoKind::Serial { rx, line }, addr: base })
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
@@ -683,6 +731,10 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
             let (count, _) = c.resolve(&format!("\"{db}\".Count"), None).map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
             let base = count - 8 * plc_vm::StdFb::NeoPixel.field("Count").map_or(0, |f| f.2);
             io.push(IoPoint { gpio: ch.gpio, kind: IoKind::NeoPixel, addr: base + 8 * plc_vm::stdfb::NEO_HEADER });
+            continue;
+        }
+        if let IoMode::Serial { rx } = ch.mode {
+            io.push(serial_point(p, c, ch.gpio, rx)?);
             continue;
         }
         let addr = tag_address(&ch.address).map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
@@ -704,7 +756,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
                 let pos = ch.addresses().get(2).map(|a| tag_address(&a.0)).transpose().map_err(|e| format!("GPIO{}: {e}", ch.gpio))?;
                 IoKind::Stepper { dir, pos: pos.unwrap_or(addr) }
             }
-            IoMode::NeoPixel => unreachable!(),
+            IoMode::NeoPixel | IoMode::Serial { .. } => unreachable!(),
         };
         io.push(IoPoint { gpio: ch.gpio, kind, addr });
     }

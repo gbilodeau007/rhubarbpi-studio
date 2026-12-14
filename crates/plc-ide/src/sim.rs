@@ -35,6 +35,16 @@ pub struct Sim {
     pub steppers: Vec<SimStepper>,
     /// NeoPixel strings: GPIO and the address of their pixel buffer.
     pub leds: Vec<(u8, u32)>,
+    /// Serial ports, with no device on the other end.
+    pub serial: Vec<SimSerial>,
+}
+
+/// A serial port in the simulation. With loopback on, its telegrams come back to it,
+/// as with TX wired to RX; otherwise what it sends goes nowhere.
+pub struct SimSerial {
+    pub point: plc_vm::image::IoPoint,
+    pub loopback: bool,
+    incoming: std::collections::VecDeque<u8>,
 }
 
 /// An encoder in the simulation: turned by hand from the panel, or spinning.
@@ -108,9 +118,16 @@ impl Sim {
             encoders: Vec::new(),
             steppers: Vec::new(),
             leds: Vec::new(),
+            serial: Vec::new(),
         };
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
             s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
+            s.serial = image
+                .io
+                .iter()
+                .filter(|p| matches!(p.kind, plc_vm::image::IoKind::Serial { .. }))
+                .map(|p| SimSerial { point: *p, loopback: true, incoming: Default::default() })
+                .collect();
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
@@ -137,8 +154,14 @@ impl Sim {
     pub fn reload(&mut self, compiled: Compiled, project: &Project) {
         let period = self.period_ms;
         let inputs = self.plc.vm.mem[I_START as usize..(I_START + I_SIZE) as usize].to_vec();
+        let loopback: Vec<(u8, bool)> = self.serial.iter().map(|p| (p.point.gpio, p.loopback)).collect();
         *self = Sim::with_inputs(compiled, project, Some(inputs));
         self.period_ms = period;
+        for p in &mut self.serial {
+            if let Some((_, on)) = loopback.iter().find(|l| l.0 == p.point.gpio) {
+                p.loopback = *on;
+            }
+        }
     }
 
     /// Online access to the simulated program.
@@ -163,6 +186,26 @@ impl Sim {
         self.plc.stop();
         for st in &mut self.steppers {
             st.speed = 0;
+        }
+    }
+
+    /// Hands what the serial ports received to their objects.
+    fn serial_inputs(&mut self, now: i64) {
+        for p in &mut self.serial {
+            let bytes: Vec<u8> = p.incoming.drain(..).collect();
+            plc_vm::serial::receive(&mut self.plc.vm, &p.point, &bytes, false, now);
+        }
+    }
+
+    /// Sends the telegrams the program asked for: back to the port with loopback on.
+    fn serial_outputs(&mut self) {
+        for p in &mut self.serial {
+            if let Some(t) = plc_vm::serial::telegram(&self.plc.vm, &p.point) {
+                if p.loopback {
+                    p.incoming.extend(t);
+                }
+                plc_vm::serial::sent(&mut self.plc.vm, &p.point);
+            }
         }
     }
 
@@ -220,6 +263,7 @@ impl Sim {
         let mut n = 0;
         while self.next_cycle <= now && n < 200 {
             self.fast_inputs();
+            self.serial_inputs(self.next_cycle);
             let t = Instant::now();
             let r = self.plc.cycle(self.next_cycle);
             self.cycle_us = t.elapsed().as_secs_f64() * 1e6;
@@ -229,6 +273,7 @@ impl Sim {
                 return;
             }
             self.fast_outputs(self.period_ms as f64 / 1000.0);
+            self.serial_outputs();
             if !self.probe.is_empty() {
                 let values = self.probe.iter().map(|(a, t)| self.plc.vm.read(*t, *a).unwrap_or(0)).collect();
                 self.samples.push(Sample { t_ms: self.next_cycle as u32, values });
@@ -482,6 +527,32 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                             ui.label(strip.map(|n| format!("\"{n}\"")).unwrap_or_default());
                             match sim.leds.iter().find(|l| l.0 == ch.gpio) {
                                 Some(&(_, addr)) => led_strip(ui, &led_colors(sim, addr)),
+                                None => {
+                                    ui.label(RichText::new("download to simulate").weak());
+                                }
+                            }
+                            ui.end_row();
+                        }
+                        IoMode::Serial { rx } => {
+                            any = true;
+                            let obj = project.serials_on(ch.gpio).first().map(|b| b.name.clone());
+                            ui.label(RichText::new(format!("GPIO{}", ch.gpio)).monospace()).on_hover_text(format!("Serial port: TX GPIO{}, RX GPIO{rx}", ch.gpio));
+                            ui.label(obj.as_ref().map(|n| format!("\"{n}\"")).unwrap_or_default());
+                            let counts = obj.and_then(|n| {
+                                let get = |f: &str| crate::online::Online::watch(&sim.view(), &format!("\"{n}\".{f}")).ok();
+                                Some((get("GoodCount")?, get("BadCount")?, get("SentCount")?))
+                            });
+                            match sim.serial.iter_mut().find(|p| p.point.gpio == ch.gpio) {
+                                Some(port) => {
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut port.loopback, "TX → RX").on_hover_text(
+                                            "Loopback: telegrams sent come back to this port, as with TX wired to RX. Off: they go nowhere.",
+                                        );
+                                        if let Some((good, bad, sent)) = counts {
+                                            ui.label(RichText::new(format!("sent {sent} · good {good} · bad {bad}")).monospace().small());
+                                        }
+                                    });
+                                }
                                 None => {
                                     ui.label(RichText::new("download to simulate").weak());
                                 }

@@ -36,7 +36,7 @@ pub struct Diagnostic {
 }
 
 /// Standard function blocks that may be declared as multi-instances.
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -166,6 +166,46 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The settings of a TPO_Serial.
+    fn serial_object(&mut self, b: &Block, loc: &Location) {
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        let pin = int("Pin").unwrap_or(-1);
+        let channel = u8::try_from(pin).ok().and_then(|g| self.p.io.iter().find(|c| c.gpio == g));
+        if pin < 0 {
+            self.warn(loc.clone(), "Pin", "not connected to a serial port; pick one on the object's page");
+        } else if !channel.is_some_and(|c| matches!(c.mode, IoMode::Serial { .. })) {
+            self.warn(loc.clone(), "Pin", format!("GPIO{pin} is not set to a serial port in the device configuration"));
+        }
+        type Rule = (&'static str, fn(i64) -> bool, &'static str);
+        let checks: [Rule; 5] = [
+            ("Baud", |v| (300..=921_600).contains(&v), "must be 300 to 921600"),
+            ("DataBits", |v| v == 7 || v == 8, "must be 7 or 8"),
+            ("StopBits", |v| v == 1 || v == 2, "must be 1 or 2"),
+            ("Words", |v| (1..=crate::io::MAX_SERIAL_WORDS).contains(&v), "must be 1 to 50"),
+            ("Parity", |v| (0..=2).contains(&v), "must be 0 (none), 1 (odd) or 2 (even)"),
+        ];
+        for (name, ok, msg) in checks {
+            match int(name) {
+                Some(v) if ok(v) => {}
+                _ => self.err(loc.clone(), name, msg),
+            }
+        }
+        let (send, recv) = (int("SendDB").unwrap_or(0), int("RecvDB").unwrap_or(0));
+        for (name, n) in [("SendDB", send), ("RecvDB", recv)] {
+            if n == 0 {
+                continue;
+            }
+            match self.p.db_by_number(n).map(|d| &d.kind) {
+                None => self.err(loc.clone(), name, format!("there is no DB{n}")),
+                Some(BlockKind::Db(DataBlock::Global { .. })) => {}
+                Some(_) => self.err(loc.clone(), name, format!("DB{n} is an instance DB; use a global DB")),
+            }
+        }
+        if send == 0 && recv == 0 {
+            self.warn(loc.clone(), "", "neither SendDB nor RecvDB is set: no data goes anywhere");
+        }
+    }
+
     fn io(&mut self) {
         let p = self.p;
         let mut seen = HashSet::new();
@@ -182,12 +222,25 @@ impl<'a> Checker<'a> {
                 self.err(Location::Io, &detail, "GPIO configured more than once");
             }
         }
-        // The second pin of encoders and steppers.
+        // The second pin of encoders and steppers, and a serial port's RX.
         let mut fast = 0;
+        let mut uarts = HashSet::new();
         for ch in &p.io {
             let Some((g, what)) = ch.mode.second_pin() else { continue };
-            fast += 1;
             let detail = format!("GPIO{}", ch.gpio);
+            if let IoMode::Serial { rx } = ch.mode {
+                let Some((uart, want)) = p.device.pin(ch.gpio).and_then(|pin| pin.uart) else { continue };
+                if rx != want {
+                    self.err(Location::Io, &detail, format!("the RX pin of this serial port is GPIO{want}"));
+                } else if !seen.insert(rx) {
+                    self.err(Location::Io, &detail, format!("RX pin GPIO{rx} is also used by another channel"));
+                }
+                if !uarts.insert(uart) {
+                    self.err(Location::Io, &detail, format!("UART{uart} is already used by another serial port"));
+                }
+                continue;
+            }
+            fast += 1;
             let digital = if matches!(ch.mode, IoMode::Encoder { .. }) {
                 IoMode::DigitalIn { pull: crate::io::Pull::Up, inverted: false }
             } else {
@@ -210,6 +263,14 @@ impl<'a> Checker<'a> {
                 0 => self.err(Location::Io, format!("GPIO{g}"), format!("no TPO_NeoPixel has Pin = {g}: add a NeoPixel technology object and pick this pin")),
                 1 => {}
                 n => self.err(Location::Io, format!("GPIO{g}"), format!("{n} TPO_NeoPixel objects have Pin = {g}; one string can have only one")),
+            }
+        }
+        for ch in p.io.iter().filter(|c| matches!(c.mode, IoMode::Serial { .. })) {
+            let g = ch.gpio;
+            match p.serials_on(g).len() {
+                0 => self.err(Location::Io, format!("GPIO{g}"), format!("no TPO_Serial has Pin = {g}: add a serial technology object and pick this port")),
+                1 => {}
+                n => self.err(Location::Io, format!("GPIO{g}"), format!("{n} TPO_Serial objects have Pin = {g}; a port can have only one")),
             }
         }
         if strings.len() > crate::io::MAX_LED_STRINGS {
@@ -349,6 +410,9 @@ impl<'a> Checker<'a> {
                     } else if !channel.is_some_and(|c| c.mode == crate::io::IoMode::NeoPixel) {
                         self.warn(loc.clone(), "Pin", format!("GPIO{pin} is not set to NeoPixel LEDs in the device configuration"));
                     }
+                }
+                if tpo == Some(crate::tpo::TpoType::Serial) {
+                    self.serial_object(b, &loc);
                 }
             }
             BlockKind::Ob { event, code } => {

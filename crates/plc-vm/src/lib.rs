@@ -13,6 +13,7 @@ pub mod layout;
 pub mod ops;
 pub mod plc;
 pub mod runtime;
+pub mod serial;
 pub mod stdfb;
 pub mod vm;
 

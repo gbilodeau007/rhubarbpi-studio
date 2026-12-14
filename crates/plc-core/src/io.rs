@@ -11,6 +11,8 @@ pub const FAST_START_BYTE: u32 = 128;
 pub const MAX_FAST: usize = 15;
 /// Most NeoPixel strings on a Pico (one on a Pi, on SPI0 MOSI).
 pub const MAX_LED_STRINGS: usize = 4;
+/// Most words in a serial telegram.
+pub const MAX_SERIAL_WORDS: i64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
@@ -40,6 +42,8 @@ pub struct PinInfo {
     pub hw_pwm: bool,
     /// Can drive a NeoPixel string (any Pico pin; SPI0 MOSI on a Pi).
     pub led_string: bool,
+    /// Can be the TX pin of a serial port: (UART number, RX GPIO).
+    pub uart: Option<(u8, u8)>,
     /// Extra description, e.g. "onboard LED", "ADC0", "I2C1 SDA".
     pub note: &'static str,
 }
@@ -85,6 +89,7 @@ impl Device {
                     analog_in: false,
                     hw_pwm: matches!(gpio, 12 | 13 | 18 | 19),
                     led_string: gpio == 10,
+                    uart: (gpio == 14).then_some((0, 15)),
                     note,
                 })
                 .collect(),
@@ -97,6 +102,12 @@ impl Device {
                         analog_in: matches!(gpio, 26..=28),
                         hw_pwm: true,
                         led_string: true,
+                        // UART0 TX on GPIO0, 12 and 16, UART1 TX on GPIO4, 8 and 20; RX on the next pin.
+                        uart: match gpio {
+                            0 | 12 | 16 => Some((0, gpio + 1)),
+                            4 | 8 | 20 => Some((1, gpio + 1)),
+                            _ => None,
+                        },
                         note: match gpio {
                             26 => "ADC0",
                             27 => "ADC1",
@@ -108,7 +119,7 @@ impl Device {
                 // On the non-W boards GPIO25 drives the onboard LED. On W boards the LED
                 // hangs off the wireless chip and is not a plain GPIO.
                 if matches!(self, Device::Pico | Device::Pico2) {
-                    v.push(PinInfo { gpio: 25, header_pin: None, analog_in: false, hw_pwm: true, led_string: false, note: "onboard LED" });
+                    v.push(PinInfo { gpio: 25, header_pin: None, analog_in: false, hw_pwm: true, led_string: false, uart: None, note: "onboard LED" });
                 }
                 v
             }
@@ -206,6 +217,9 @@ pub enum IoMode {
     Stepper { dir: u8 },
     /// NeoPixel (WS2812) LED string: driven by the TPO_NeoPixel whose Pin is this GPIO.
     NeoPixel,
+    /// Serial port (UART), TX on this pin and RX on `rx`: telegrams of the TPO_Serial
+    /// whose Pin is this GPIO.
+    Serial { rx: u8 },
 }
 
 impl IoMode {
@@ -219,6 +233,7 @@ impl IoMode {
             IoMode::Encoder { .. } => "Encoder (A/B)",
             IoMode::Stepper { .. } => "Stepper (STEP/DIR)",
             IoMode::NeoPixel => "NeoPixel LEDs",
+            IoMode::Serial { .. } => "Serial port (TX/RX)",
         }
     }
 
@@ -227,10 +242,12 @@ impl IoMode {
         match *self {
             IoMode::Encoder { b } => Some((b, "B")),
             IoMode::Stepper { dir } => Some((dir, "DIR")),
+            IoMode::Serial { rx } => Some((rx, "RX")),
             _ => None,
         }
     }
 
+    /// The second pin, when the user picks it (a serial port's RX is fixed).
     pub fn second_pin_mut(&mut self) -> Option<&mut u8> {
         match self {
             IoMode::Encoder { b } => Some(b),
@@ -248,6 +265,7 @@ impl IoMode {
             // Linux can do software PWM on any pin, but the IDE only offers hardware PWM.
             IoMode::PwmOut { .. } | IoMode::ServoOut => pin.hw_pwm,
             IoMode::NeoPixel => pin.led_string,
+            IoMode::Serial { .. } => pin.uart.is_some(),
         }
     }
 }
@@ -275,7 +293,7 @@ impl IoChannel {
             IoMode::DigitalIn { .. } | IoMode::DigitalOut => "Bool",
             IoMode::AnalogIn | IoMode::PwmOut { .. } | IoMode::ServoOut => "Int",
             IoMode::Encoder { .. } | IoMode::Stepper { .. } => "DInt",
-            IoMode::NeoPixel => return Vec::new(),
+            IoMode::NeoPixel | IoMode::Serial { .. } => return Vec::new(),
         };
         let mut v = vec![(self.address.clone(), "", ty)];
         if let IoMode::Stepper { .. } = self.mode
@@ -315,8 +333,9 @@ pub fn assign_addresses(channels: &mut [IoChannel]) {
                 aq += 1;
                 Address::word(Area::Q, ANALOG_START_BYTE + 2 * (aq - 1))
             }
-            // No process image: the LEDs are set through their TPO_NeoPixel.
-            IoMode::NeoPixel => {
+            // No process image: the LEDs are set through their TPO_NeoPixel, the
+            // telegrams go through their TPO_Serial.
+            IoMode::NeoPixel | IoMode::Serial { .. } => {
                 c.address = String::new();
                 continue;
             }
@@ -342,6 +361,14 @@ mod tests {
         assert!(Device::Pico.pin(26).unwrap().analog_in);
         assert!(!Device::RaspberryPi5.pins().iter().any(|p| p.analog_in));
         assert_eq!(Device::RaspberryPi4.pin(17).unwrap().header_pin, Some(11));
+    }
+
+    #[test]
+    fn serial_pins() {
+        assert_eq!(Device::RaspberryPi4.pin(14).unwrap().uart, Some((0, 15)));
+        assert_eq!(Device::Pico.pin(8).unwrap().uart, Some((1, 9)));
+        assert_eq!(Device::Pico.pin(1).unwrap().uart, None);
+        assert!(IoMode::Serial { rx: 1 }.supported_by(&Device::Pico.pin(0).unwrap()));
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub enum TpoType {
     EncPos,
     /// NeoPixel (WS2812) LED string: colours and effects.
     NeoPixel,
+    /// Serial (RS232) telegrams of words between DBs and another device.
+    Serial,
 }
 
 /// One configuration value of a TPO.
@@ -193,8 +195,48 @@ const NEO_INPUTS: &[TpoPin] = &[
 ];
 const NEO_OUTPUTS: &[TpoPin] = &[pin("Active", "Bool", "TRUE when enabled.")];
 
+const SERIAL_PARAMS: &[TpoParam] = &[
+    param("Baud", "DInt", "9600", "bit/s", "Baud rate: 300 to 921600, e.g. 9600, 19200, 38400, 57600, 115200."),
+    param("DataBits", "Int", "8", "bits", "Byte size, 7 or 8. With 7 the telegram is sent as hex text."),
+    TpoParam {
+        name: "Parity",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "Parity bit of each byte.",
+        options: &["None", "Odd", "Even"],
+    },
+    param("StopBits", "Int", "1", "bits", "Stop bits, 1 or 2."),
+    param("Words", "Int", "10", "words", "Words in each telegram, 1 to 50, the same both ways."),
+    TpoParam {
+        name: "Checksum",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "How the telegram's checksum is made, over the word count and the data bytes.",
+        options: &["Sum (8-bit)", "XOR (8-bit)", "CRC-16 (Modbus)"],
+    },
+    param("SendDB", "Int", "0", "DB", "Number of the global DB whose first Words words are sent. 0 = only receive."),
+    param("RecvDB", "Int", "0", "DB", "Number of the global DB a good telegram's words are copied into. 0 = only send."),
+    param("Timeout", "DInt", "0", "ms", "Valid goes FALSE when no good telegram came for this long. 0 = no timeout."),
+    param("Pin", "Int", "-1", "GPIO", "The TX GPIO of the serial port channel; set it on this page. Applies at the next download."),
+];
+const SERIAL_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: send and receive. FALSE: telegrams are ignored, Valid is FALSE."),
+    pin("Send", "Bool", "A rising edge sends one telegram with the words of SendDB."),
+    pin("Reset", "Bool", "TRUE: sets GoodCount, BadCount and SentCount to 0."),
+];
+const SERIAL_OUTPUTS: &[TpoPin] = &[
+    pin("Valid", "Bool", "TRUE when the last telegram received was good (and came within Timeout)."),
+    pin("NewData", "Bool", "TRUE for one call after a good telegram was copied into RecvDB."),
+    pin("GoodCount", "DInt", "Good telegrams received."),
+    pin("BadCount", "DInt", "Bad telegrams received: wrong checksum, length or framing."),
+    pin("SentCount", "DInt", "Telegrams sent."),
+];
+
 impl TpoType {
-    pub const ALL: [TpoType; 6] = [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos, TpoType::NeoPixel];
+    pub const ALL: [TpoType; 7] =
+        [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos, TpoType::NeoPixel, TpoType::Serial];
 
     /// The I/O channel it works with, and which pin connects to which of the
     /// channel's addresses (by the role [`crate::io::IoChannel::addresses`] gives).
@@ -207,6 +249,7 @@ impl TpoType {
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
             // Linked by its Pin setting rather than by wiring.
             TpoType::NeoPixel => Some((IoMode::NeoPixel, &[])),
+            TpoType::Serial => Some((IoMode::Serial { rx: 0 }, &[])),
         }
     }
 
@@ -219,6 +262,7 @@ impl TpoType {
             TpoType::EncDial => "TPO_EncDial",
             TpoType::EncPos => "TPO_EncPos",
             TpoType::NeoPixel => "TPO_NeoPixel",
+            TpoType::Serial => "TPO_Serial",
         }
     }
 
@@ -234,6 +278,7 @@ impl TpoType {
             TpoType::EncDial => "Encoder, dial type",
             TpoType::EncPos => "Encoder, motor/machine position",
             TpoType::NeoPixel => "NeoPixel LED string",
+            TpoType::Serial => "Serial communication (RS232)",
         }
     }
 
@@ -246,6 +291,7 @@ impl TpoType {
             TpoType::EncDial => "Dial",
             TpoType::EncPos => "EncPos",
             TpoType::NeoPixel => "Strip",
+            TpoType::Serial => "Serial",
         }
     }
 
@@ -276,6 +322,11 @@ impl TpoType {
                 "Drives a string of NeoPixel (WS2812B) LEDs on a NeoPixel channel: one colour, blinking, a bar graph, \
                  a running light, a rainbow, or each LED set by the program. The device sends the colours when they change."
             }
+            TpoType::Serial => {
+                "Exchanges telegrams of 1 to 50 words with another device over a serial port (RS232 through a level \
+                 converter such as a MAX3232). Send sends the words of SendDB; good telegrams received are copied into \
+                 RecvDB. Each telegram carries a checksum; bad ones are counted and dropped."
+            }
         }
     }
 
@@ -287,6 +338,7 @@ impl TpoType {
             TpoType::EncDial => DIAL_PARAMS,
             TpoType::EncPos => ENCPOS_PARAMS,
             TpoType::NeoPixel => NEO_PARAMS,
+            TpoType::Serial => SERIAL_PARAMS,
         }
     }
 
@@ -302,6 +354,7 @@ impl TpoType {
             TpoType::EncDial => DIAL_INPUTS,
             TpoType::EncPos => ENCPOS_INPUTS,
             TpoType::NeoPixel => NEO_INPUTS,
+            TpoType::Serial => SERIAL_INPUTS,
         }
     }
 
@@ -313,6 +366,7 @@ impl TpoType {
             TpoType::EncDial => DIAL_OUTPUTS,
             TpoType::EncPos => ENCPOS_OUTPUTS,
             TpoType::NeoPixel => NEO_OUTPUTS,
+            TpoType::Serial => SERIAL_OUTPUTS,
         }
     }
 
@@ -321,7 +375,7 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Run",
             TpoType::RcServo | TpoType::Stepper => "Move",
-            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel => "Enable",
+            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial => "Enable",
         }
     }
 
@@ -333,6 +387,7 @@ impl TpoType {
             TpoType::EncDial => "Changed",
             TpoType::EncPos => "Homed",
             TpoType::NeoPixel => "Active",
+            TpoType::Serial => "Valid",
         }
     }
 
@@ -352,6 +407,9 @@ impl TpoType {
             TpoType::EncPos => format!("\"{instance}\"(Enable := TRUE, Home := \"Home_Switch\", Count := \"Encoder\",\n    Position => \"Act_Pos\", Velocity => \"Act_Speed\");"),
             TpoType::NeoPixel => format!(
                 "// A green bar graph of the level, on a dim blue background:\n\"{instance}\"(Enable := TRUE, Mode := 3, Value := \"Level_pct\",\n    Color := 16#00FF00, Color2 := 16#000010);\n// Or set LEDs one by one (#i: an Int in Temp):\nFOR #i := 0 TO 7 DO\n    \"{instance}\"(Enable := TRUE, Mode := 6, Index := #i, Color := 16#FF8000, Set := TRUE);\nEND_FOR;"
+            ),
+            TpoType::Serial => format!(
+                "// Send every second; the answer lands in RecvDB:\n\"{instance}\"(Enable := TRUE, Send := \"_Clock_1s\",\n    Valid => \"Link_OK\", BadCount => \"Link_Errors\");"
             ),
         }
     }

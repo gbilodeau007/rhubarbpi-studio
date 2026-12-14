@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod leds;
+mod uarts;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -37,6 +38,8 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
     ADC_IRQ_FIFO => adc::InterruptHandler;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
+    UART0_IRQ => embassy_rp::uart::BufferedInterruptHandler<embassy_rp::peripherals::UART0>;
+    UART1_IRQ => embassy_rp::uart::BufferedInterruptHandler<embassy_rp::peripherals::UART1>;
 });
 
 #[cfg(not(feature = "rp2350"))]
@@ -199,6 +202,7 @@ struct PicoGpio {
     pins: [PinUse; PINS],
     adc: Adc<'static, adc::Async>,
     leds: leds::Leds,
+    uarts: uarts::Uarts,
 }
 
 /// Divider (in 1/16) and TOP for a PWM frequency.
@@ -246,6 +250,7 @@ impl Gpio for PicoGpio {
             self.release(g);
         }
         self.leds.configure(io.iter().filter(|p| p.kind == IoKind::NeoPixel).map(|p| p.gpio));
+        self.uarts.configure(io);
         let mut fast = Vec::new();
         for p in io {
             let g = p.gpio as usize;
@@ -308,8 +313,8 @@ impl Gpio for PicoGpio {
                     }
                     fast.push((plc_vm::hsio::KIND_STEPPER, p.gpio, dir));
                 }
-                // Taken by the PIO above.
-                IoKind::NeoPixel => {}
+                // Taken by the PIO and the UARTs above.
+                IoKind::NeoPixel | IoKind::Serial { .. } => {}
             }
         }
         FAST.configure(fast.into_iter());
@@ -325,6 +330,14 @@ impl Gpio for PicoGpio {
 
     fn write_pixels(&mut self, gpio: u8, bytes: &[u8]) {
         self.leds.write(gpio, bytes);
+    }
+
+    fn serial_read(&mut self, gpio: u8, buf: &mut [u8]) -> Option<usize> {
+        self.uarts.read(gpio, buf)
+    }
+
+    fn serial_write(&mut self, gpio: u8, bytes: &[u8]) -> bool {
+        self.uarts.write(gpio, bytes, micros())
     }
 
     fn read(&mut self, gpio: u8) -> bool {
@@ -378,6 +391,7 @@ async fn main(_spawner: Spawner) {
         pins: core::array::from_fn(|_| PinUse::Free),
         adc: Adc::new(p.ADC, Irqs, adc::Config::default()),
         leds: leds::Leds::new(common, sm0, sm1, sm2, sm3),
+        uarts: uarts::Uarts::default(),
     };
     let store = FlashStore { flash: Flash::new_blocking(p.FLASH) };
     let cfg = Config {
