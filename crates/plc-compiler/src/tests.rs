@@ -1239,3 +1239,40 @@ fn norm_x_and_scale_x() {
     let p = st_project(&[("b", "Bool"), ("r", "Real")], "#r := NORM_X(MIN := 0, VALUE := #b, MAX := 10);");
     assert!(errors(&p).iter().any(|e| e.message.contains("NORM_X needs a number")));
 }
+
+#[test]
+fn ladder_limit_box() {
+    use plc_core::ladder::*;
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    for (n, t, a) in [("In", "Int", "%IW0"), ("Out", "Int", "%MW0"), ("R", "Real", "%MD4"), ("ROut", "Real", "%MD8"), ("En", "Bool", "%M20.0")] {
+        tag(&mut p, n, t, a);
+    }
+    let mk = |pins: [(&str, &str); 4]| {
+        let mut b = FuncBox::new(BoxKind::Limit);
+        for (pin, op) in pins {
+            b.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
+        }
+        LadElem::Box(b)
+    };
+    let int_box = mk([("MN", "-10"), ("IN", "\"In\""), ("MX", "100"), ("OUT", "\"Out\"")]);
+    let real_box = mk([("MN", "0.5"), ("IN", "\"R\""), ("MX", "1.5"), ("OUT", "\"ROut\"")]);
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![
+        Network { elements: vec![LadElem::contact(ContactKind::No, "\"En\""), int_box], ..Default::default() },
+        Network { elements: vec![real_box], ..Default::default() },
+    ]);
+    let mut s = Sim::new(&p);
+    s.set("\"In\"", 500.0);
+    s.set("\"R\"", 0.25);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), 0.0); // not enabled
+    assert_eq!(s.get("\"ROut\""), 0.5);
+    s.set("\"En\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), 100.0);
+    s.set("\"In\"", -50.0);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), -10.0);
+    s.set("\"In\"", 42.0);
+    s.run(10);
+    assert_eq!(s.get("\"Out\""), 42.0);
+}

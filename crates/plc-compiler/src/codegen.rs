@@ -1733,13 +1733,17 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.patch_here(skip);
                 r
             }
-            BoxKind::NormX | BoxKind::ScaleX => {
-                let fname = if b.kind == BoxKind::NormX { "NORM_X" } else { "SCALE_X" };
+            BoxKind::Limit | BoxKind::NormX | BoxKind::ScaleX => {
+                let (fname, pins) = match b.kind {
+                    BoxKind::Limit => ("LIMIT", ["MN", "IN", "MX"]),
+                    BoxKind::NormX => ("NORM_X", ["MIN", "VALUE", "MAX"]),
+                    _ => ("SCALE_X", ["MIN", "VALUE", "MAX"]),
+                };
                 self.emit(Op::Dup);
                 let skip = self.emit(Op::Jz(0));
                 let r = (|| {
                     let mut args = Vec::new();
-                    for name in ["MIN", "VALUE", "MAX"] {
+                    for name in pins {
                         let e = self.operand_expr(Self::pin(b, name))?;
                         args.push(Arg { name: Some(name.into()), span: e.span, value: ArgValue::In(e) });
                     }
