@@ -1167,3 +1167,75 @@ fn system_tags_in_ladder_and_checks() {
     tag(&mut p, "_Always_On", "Bool", "%M0.0");
     assert!(errs(&p).iter().any(|m| m.contains("reserved for a system tag")));
 }
+
+#[test]
+fn norm_x_and_scale_x() {
+    use plc_core::ladder::*;
+    // ST: raw analog 0..27648 to 0.0..1.0 to 0..100 % and to an Int 0..1000.
+    let mut p = st_project(
+        &[],
+        r#"
+        "Norm" := NORM_X(MIN := 0, VALUE := "Raw", MAX := 27648);
+        "Pct" := SCALE_X(MIN := 0.0, VALUE := "Norm", MAX := 100.0);
+        "Permil" := SCALE_X(MIN := 0, VALUE := "Norm", MAX := 1000);
+        "Clamped" := SCALE_X(MIN := 0, VALUE := 2.0, MAX := 30000);
+        "Mixed" := SCALE_X(0, NORM_X(10, "Raw", 20), 10) + 1;
+        "LNorm" := NORM_X(MIN := 0, VALUE := "Raw", MAX := LREAL#27648.0);
+        "Pct2" := SCALE_X(MIN := 0, VALUE := 0.25, MAX := 10);
+        "#,
+    );
+    for (n, t, a) in [
+        ("Raw", "Int", "%IW0"),
+        ("Norm", "Real", "%MD0"),
+        ("Pct", "Real", "%MD4"),
+        ("Permil", "Int", "%MW8"),
+        ("Clamped", "Int", "%MW10"),
+        ("Mixed", "Real", "%MD12"),
+        ("LNorm", "LReal", "%MD16"),
+        ("Pct2", "Real", "%MD24"),
+        ("BoxOut", "Int", "%MW30"),
+        ("BoxNorm", "Real", "%MD32"),
+        ("En", "Bool", "%M40.0"),
+    ] {
+        tag(&mut p, n, t, a);
+    }
+    let mut s = Sim::new(&p);
+    s.set("\"Raw\"", 6912.0);
+    s.run(10);
+    assert_eq!(s.get("\"Norm\""), 0.25);
+    assert_eq!(s.get("\"Pct\""), 25.0);
+    assert_eq!(s.get("\"Permil\""), 250.0);
+    assert_eq!(s.get("\"Clamped\""), 32767.0);
+    assert_eq!(s.get("\"LNorm\""), 0.25);
+    assert_eq!(s.get("\"Pct2\""), 2.5);
+    s.set("\"Raw\"", 15.0);
+    s.run(10);
+    assert_eq!(s.get("\"Mixed\""), 6.0);
+
+    // Ladder boxes, enabled by En.
+    let mut norm = FuncBox::new(BoxKind::NormX);
+    for (pin, op) in [("MIN", "0"), ("VALUE", "\"Raw\""), ("MAX", "27648"), ("OUT", "\"BoxNorm\"")] {
+        norm.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
+    }
+    let mut scale = FuncBox::new(BoxKind::ScaleX);
+    for (pin, op) in [("MIN", "-50"), ("VALUE", "\"BoxNorm\""), ("MAX", "150"), ("OUT", "\"BoxOut\"")] {
+        scale.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
+    }
+    let main = p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap();
+    main.body = Body::Lad(vec![Network {
+        elements: vec![LadElem::contact(ContactKind::No, "\"En\""), LadElem::Box(norm), LadElem::Box(scale)],
+        ..Default::default()
+    }]);
+    let mut s = Sim::new(&p);
+    s.set("\"Raw\"", 13824.0);
+    s.run(10);
+    assert_eq!(s.get("\"BoxOut\""), 0.0);
+    s.set("\"En\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"BoxNorm\""), 0.5);
+    assert_eq!(s.get("\"BoxOut\""), 50.0);
+
+    // NORM_X needs numbers.
+    let p = st_project(&[("b", "Bool"), ("r", "Real")], "#r := NORM_X(MIN := 0, VALUE := #b, MAX := 10);");
+    assert!(errors(&p).iter().any(|e| e.message.contains("NORM_X needs a number")));
+}

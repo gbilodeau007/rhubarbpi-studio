@@ -614,7 +614,7 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
             });
             ui.separator();
             ui.label(RichText::new("Move & math").weak());
-            for k in [BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div] {
+            for k in [BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::NormX, BoxKind::ScaleX] {
                 if ui.button(k.title()).clicked() {
                     boxed = Some(Action::Insert(Template::Box(k)));
                 }

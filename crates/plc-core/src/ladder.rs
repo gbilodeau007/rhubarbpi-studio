@@ -152,6 +152,10 @@ pub enum BoxKind {
     Sub,
     Mul,
     Div,
+    /// NORM_X: OUT = (VALUE - MIN) / (MAX - MIN).
+    NormX,
+    /// SCALE_X: OUT = VALUE * (MAX - MIN) + MIN.
+    ScaleX,
     /// A call of an FC or FB of the project, by name.
     Call(String),
     /// A technology object (its instance is the object's DB).
@@ -163,7 +167,7 @@ impl BoxKind {
     pub fn builtins() -> Vec<BoxKind> {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
-        v.extend([BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div]);
+        v.extend([BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::NormX, BoxKind::ScaleX]);
         v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
@@ -181,6 +185,8 @@ impl BoxKind {
             BoxKind::Sub => "SUB".into(),
             BoxKind::Mul => "MUL".into(),
             BoxKind::Div => "DIV".into(),
+            BoxKind::NormX => "NORM_X".into(),
+            BoxKind::ScaleX => "SCALE_X".into(),
             BoxKind::Call(name) => format!("\"{name}\""),
             BoxKind::Tpo(t) => t.fb_name().into(),
         }
@@ -205,6 +211,7 @@ impl BoxKind {
             BoxKind::Add | BoxKind::Sub | BoxKind::Mul | BoxKind::Div => {
                 vec![pin("IN1", In), pin("IN2", In), pin("OUT", Out)]
             }
+            BoxKind::NormX | BoxKind::ScaleX => vec![pin("MIN", In), pin("VALUE", In), pin("MAX", In), pin("OUT", Out)],
             BoxKind::Call(_) => vec![],
             // Every parameter but the power-flow input, which is the rung.
             BoxKind::Tpo(t) => t

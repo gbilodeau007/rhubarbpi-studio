@@ -633,6 +633,17 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     /// Evaluates `e` as a value of type `to`.
     fn expr_to(&mut self, e: &Expr, to: &CType) -> R<()> {
+        // SCALE_X takes its result type from the destination, as in TIA Portal.
+        if let ExprKind::Call(c) = &e.kind
+            && let CallTarget::Name(n) = &c.target
+            && n.eq_ignore_ascii_case("SCALE_X")
+            && (to.is_int() || to.is_real())
+            && !to.is_time()
+            && !matches!(to, CType::AnyInt | CType::AnyReal)
+        {
+            self.scale_x(c, Some(to))?;
+            return Ok(());
+        }
         if let ExprKind::Int(v, None) = e.kind
             && let CType::Elem(t) = to
                 && to.is_int() {
@@ -898,7 +909,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             u.as_str(),
             "ABS" | "SQRT" | "LN" | "LOG" | "EXP" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "MIN" | "MAX" | "LIMIT"
                 | "SEL" | "SHL" | "SHR" | "ROL" | "ROR" | "TRUNC" | "ROUND" | "EXPT" | "MUX" | "LEN" | "CONCAT" | "LEFT"
-                | "RIGHT" | "MID"
+                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X"
         )
     }
 
@@ -1034,8 +1045,87 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let args = self.in_args(c, &["IN1", "IN2"])?;
                 self.binary(BinOp::Pow, args[0], args[1], c.span)
             }
+            "NORM_X" => self.norm_x(c),
+            "SCALE_X" => self.scale_x(c, None),
             _ => self.err(c.span, format!("{u} is not supported yet")),
         }
+    }
+
+    /// Evaluates a NORM_X / SCALE_X argument as an LReal.
+    fn num_arg(&mut self, fname: &str, e: &Expr) -> R<()> {
+        let t = self.expr(e)?;
+        if !(t.is_int() || t.is_real()) || t.is_time() {
+            return self.err(e.span, format!("{fname} needs a number, found {}", self.tname(&t)));
+        }
+        self.implicit(&t, &CType::Elem(E::LReal), e.span)
+    }
+
+    /// `NORM_X(MIN, VALUE, MAX)` = (VALUE - MIN) / (MAX - MIN), as a Real
+    /// (an LReal if any argument is one).
+    fn norm_x(&mut self, c: &Call) -> R<CType> {
+        let args = self.in_args(c, &["MIN", "VALUE", "MAX"])?;
+        let mut lreal = false;
+        for a in &args {
+            lreal |= self.dry(|g| g.expr(a))? == CType::Elem(E::LReal);
+        }
+        // [min] [min min] [min min v] [min v min] [min v-min] [v-min min]
+        // [d min max] [d max min] [d max-min] [d/(max-min)]
+        self.num_arg("NORM_X", args[0])?;
+        self.emit(Op::Dup);
+        self.num_arg("NORM_X", args[1])?;
+        self.emit(Op::Swap);
+        self.emit(Op::SubF);
+        self.emit(Op::Swap);
+        self.num_arg("NORM_X", args[2])?;
+        self.emit(Op::Swap);
+        self.emit(Op::SubF);
+        self.emit(Op::DivF);
+        let t = if lreal { CType::Elem(E::LReal) } else { CType::REAL };
+        self.round_if_real(&t);
+        Ok(t)
+    }
+
+    /// `SCALE_X(MIN, VALUE, MAX)` = VALUE * (MAX - MIN) + MIN. The result has type
+    /// `out` when the destination is known (an integer result is rounded and limited
+    /// to the type's range), else the common type of MIN and MAX.
+    fn scale_x(&mut self, c: &Call, out: Option<&CType>) -> R<CType> {
+        let args = self.in_args(c, &["MIN", "VALUE", "MAX"])?;
+        let t = match out {
+            Some(t) => t.clone(),
+            None => {
+                let a = self.dry(|g| g.expr(args[0]))?;
+                let b = self.dry(|g| g.expr(args[2]))?;
+                match self.common_ty(&a, &b) {
+                    Some(t) if (t.is_int() || t.is_real()) && !t.is_time() && t != CType::AnyInt => t,
+                    _ => CType::AnyReal,
+                }
+            }
+        };
+        // [min] [min min] [min min max] [min max min] [min max-min] [min d v] [min d*v] [res]
+        self.num_arg("SCALE_X", args[0])?;
+        self.emit(Op::Dup);
+        self.num_arg("SCALE_X", args[2])?;
+        self.emit(Op::Swap);
+        self.emit(Op::SubF);
+        self.num_arg("SCALE_X", args[1])?;
+        self.emit(Op::MulF);
+        self.emit(Op::AddF);
+        if t.is_real() {
+            self.round_if_real(&t);
+        } else {
+            self.emit(Op::F2IRound);
+            if let CType::Elem(e) = &t {
+                let (lo, hi) = int_range(*e);
+                if int_info(*e).0 < 8 {
+                    self.emit(Op::PushI(lo as i64));
+                    self.emit(Op::MaxI);
+                    self.emit(Op::PushI(hi as i64));
+                    self.emit(Op::MinI);
+                }
+            }
+            self.emit(Op::Wrap(t.vm_ty().unwrap()));
+        }
+        Ok(t)
     }
 
     /// Generates a call; returns the type of its return value, if any.
@@ -1639,6 +1729,24 @@ impl<'a, 'p> Gen<'a, 'p> {
                     let span = a.span.to(c.span);
                     let e = Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(c)), span };
                     self.assign(&dst, &e)
+                })();
+                self.patch_here(skip);
+                r
+            }
+            BoxKind::NormX | BoxKind::ScaleX => {
+                let fname = if b.kind == BoxKind::NormX { "NORM_X" } else { "SCALE_X" };
+                self.emit(Op::Dup);
+                let skip = self.emit(Op::Jz(0));
+                let r = (|| {
+                    let mut args = Vec::new();
+                    for name in ["MIN", "VALUE", "MAX"] {
+                        let e = self.operand_expr(Self::pin(b, name))?;
+                        args.push(Arg { name: Some(name.into()), span: e.span, value: ArgValue::In(e) });
+                    }
+                    let dst = self.operand_ref(Self::pin(b, "OUT"))?;
+                    let span = dst.span;
+                    let call = Call { target: CallTarget::Name(fname.into()), args, span };
+                    self.assign(&dst, &Expr { kind: ExprKind::Call(call), span })
                 })();
                 self.patch_here(skip);
                 r
