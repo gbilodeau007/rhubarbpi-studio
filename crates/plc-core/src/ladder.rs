@@ -148,6 +148,8 @@ pub enum BoxKind {
     Ctd,
     Cmp(CmpOp),
     Move,
+    /// CONV: OUT = IN converted to OUT's type (Real to integer rounds).
+    Conv,
     Add,
     Sub,
     Mul,
@@ -169,7 +171,7 @@ impl BoxKind {
     pub fn builtins() -> Vec<BoxKind> {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
-        v.extend([BoxKind::Move, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::Limit, BoxKind::NormX, BoxKind::ScaleX]);
+        v.extend([BoxKind::Move, BoxKind::Conv, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::Limit, BoxKind::NormX, BoxKind::ScaleX]);
         v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
@@ -183,6 +185,7 @@ impl BoxKind {
             BoxKind::Ctd => "CTD".into(),
             BoxKind::Cmp(op) => format!("CMP {}", op.symbol()),
             BoxKind::Move => "MOVE".into(),
+            BoxKind::Conv => "CONV".into(),
             BoxKind::Add => "ADD".into(),
             BoxKind::Sub => "SUB".into(),
             BoxKind::Mul => "MUL".into(),
@@ -211,6 +214,7 @@ impl BoxKind {
             BoxKind::Ctd => vec![pin("LD", In), pin("PV", In), pin("Q", Out), pin("CV", Out)],
             BoxKind::Cmp(_) => vec![pin("IN1", In), pin("IN2", In)],
             BoxKind::Move => vec![pin("IN", In), pin("OUT1", Out)],
+            BoxKind::Conv => vec![pin("IN", In), pin("OUT", Out)],
             BoxKind::Add | BoxKind::Sub | BoxKind::Mul | BoxKind::Div => {
                 vec![pin("IN1", In), pin("IN2", In), pin("OUT", Out)]
             }

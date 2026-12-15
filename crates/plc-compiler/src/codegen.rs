@@ -1733,6 +1733,34 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.patch_here(skip);
                 r
             }
+            BoxKind::Conv => {
+                self.emit(Op::Dup);
+                let skip = self.emit(Op::Jz(0));
+                let r = (|| {
+                    let src = self.operand_expr(Self::pin(b, "IN"))?;
+                    let dst = self.operand_ref(Self::pin(b, "OUT"))?;
+                    let from = self.dry(|g| g.expr(&src))?;
+                    let to = self.var_type(&dst)?;
+                    match (&from, &to) {
+                        // Untyped integer constants and same-type moves: an ordinary assignment.
+                        (CType::AnyInt, _) => self.assign(&dst, &src),
+                        _ if from == to => self.assign(&dst, &src),
+                        (CType::AnyReal | CType::Elem(_), CType::Elem(t)) => {
+                            let f = if let CType::Elem(f) = from { f } else { E::LReal };
+                            self.expr(&src)?;
+                            self.explicit(f, *t, src.span)?;
+                            let lv = self.var(&dst)?;
+                            self.store_top(&lv, dst.span)
+                        }
+                        _ => self.err(
+                            src.span,
+                            format!("CONV converts elementary types, not {} to {}", self.tname(&from), self.tname(&to)),
+                        ),
+                    }
+                })();
+                self.patch_here(skip);
+                r
+            }
             BoxKind::Limit | BoxKind::NormX | BoxKind::ScaleX => {
                 let (fname, pins) = match b.kind {
                     BoxKind::Limit => ("LIMIT", ["MN", "IN", "MX"]),

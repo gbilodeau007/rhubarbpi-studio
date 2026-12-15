@@ -1276,3 +1276,57 @@ fn ladder_limit_box() {
     s.run(10);
     assert_eq!(s.get("\"Out\""), 42.0);
 }
+
+#[test]
+fn ladder_conv_box() {
+    use plc_core::ladder::*;
+    let mut p = Project::new("t", plc_core::io::Device::Pico);
+    for (n, t, a) in [
+        ("R", "Real", "%MD0"),
+        ("I", "Int", "%MW4"),
+        ("D", "DInt", "%MD8"),
+        ("R2", "Real", "%MD12"),
+        ("B", "Bool", "%M16.0"),
+        ("W", "Word", "%MW18"),
+        ("K", "Int", "%MW20"),
+        ("En", "Bool", "%M16.1"),
+    ] {
+        tag(&mut p, n, t, a);
+    }
+    let conv = |inp: &str, out: &str| {
+        let mut b = FuncBox::new(BoxKind::Conv);
+        b.pins[0].operand = inp.into();
+        b.pins[1].operand = out.into();
+        LadElem::Box(b)
+    };
+    let net = |e| Network { elements: vec![LadElem::contact(ContactKind::No, "\"En\""), e], ..Default::default() };
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![
+        net(conv("\"R\"", "\"I\"")),  // Real -> Int, rounded
+        net(conv("\"D\"", "\"R2\"")), // DInt -> Real
+        net(conv("\"B\"", "\"W\"")),  // Bool -> Word
+        net(conv("2.6", "\"K\"")),    // constant Real -> Int
+    ]);
+    let mut s = Sim::new(&p);
+    s.set("\"R\"", 41.6);
+    s.set("\"D\"", 123456.0);
+    s.set("\"B\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"I\""), 0.0); // not enabled
+    s.set("\"En\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"I\""), 42.0);
+    assert_eq!(s.get("\"R2\""), 123456.0);
+    assert_eq!(s.get("\"W\""), 1.0);
+    assert_eq!(s.get("\"K\""), 3.0);
+    s.set("\"R\"", -41.4);
+    s.run(10);
+    assert_eq!(s.get("\"I\""), -41.0);
+
+    // A constant that does not fit is an error, as with MOVE.
+    let mut b = FuncBox::new(BoxKind::Conv);
+    b.pins[0].operand = "100000".into();
+    b.pins[1].operand = "\"I\"".into();
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body =
+        Body::Lad(vec![Network { elements: vec![LadElem::Box(b)], ..Default::default() }]);
+    assert!(!errors(&p).is_empty());
+}
