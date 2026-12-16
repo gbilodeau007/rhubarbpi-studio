@@ -44,7 +44,7 @@ pub fn show(
             }
         }
         ui.separator();
-        ui.menu_button("Variables ▾", |ui| {
+        ui.menu_button("Variables ⏷", |ui| {
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 for (s, v) in iface.all() {
                     if ui.button(format!("#{}  ({}: {})", v.name, s.label(), v.data_type)).clicked() {

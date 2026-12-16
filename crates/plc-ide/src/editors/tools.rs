@@ -200,12 +200,12 @@ fn std_fb_members(fb: &str) -> Option<&'static [(&'static str, &'static str)]> {
     })
 }
 
-/// A ▾ button that lists the operands of [`trendable_operands`]; picking one replaces `text`.
+/// A ⏷ button that lists the operands of [`trendable_operands`]; picking one replaces `text`.
 /// Returns whether it did.
 fn pick_operand(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &mut String, list: &[(String, String, String)]) -> bool {
     let mut picked = None;
     ui.push_id(salt, |ui| {
-        ui.menu_button("▾", |ui| {
+        ui.menu_button("⏷", |ui| {
             if list.is_empty() {
                 ui.label(RichText::new("The project has no tags or data blocks yet.").weak());
                 return;

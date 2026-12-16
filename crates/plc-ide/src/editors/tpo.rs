@@ -62,7 +62,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         };
         ui.add_space(10.0);
         ui.heading("Use it in the program");
-        ui.label(format!("Ladder: Box ▾ › Technology objects › {}, with \"{name}\" as the instance. Power flow drives {}; {} continues the rung.", t.fb_name(), t.power_input(), t.power_output()));
+        ui.label(format!("Ladder: Box ⏷ › Technology objects › {}, with \"{name}\" as the instance. Power flow drives {}; {} continues the rung.", t.fb_name(), t.power_input(), t.power_output()));
         ui.label("Structured text:");
         let mut example = rewire(&t.st_example(&name), &wiring);
         ui.add(TextEdit::multiline(&mut example).code_editor().desired_rows(2).desired_width(560.0).interactive(true));

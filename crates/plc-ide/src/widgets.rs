@@ -62,7 +62,7 @@ impl VarTable<'_> {
                         r.on_hover_text(e.to_string());
                     }
                     if !self.read_only {
-                        ui.menu_button("▾", |ui| {
+                        ui.menu_button("⏷", |ui| {
                             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                                 for c in choices {
                                     if ui.button(c).clicked() {

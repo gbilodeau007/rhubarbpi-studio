@@ -210,7 +210,7 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
   - Record continuously (scrolling window), or arm a trigger on a tag: rising/falling edge, or a value rising above or falling below a limit.
   - Set the recording length and how much of it comes before the trigger. Hover the chart to read the values at that moment.
 - **Technology objects (TPO):** ready-made objects in their own folder of the project tree, like technology objects
-  in TIA Portal. Each one is a DB holding its configuration; call it from ladder (Box ▾ › Technology objects)
+  in TIA Portal. Each one is a DB holding its configuration; call it from ladder (Box ⏷ › Technology objects)
   or from ST. Its page shows the object as a box with live values on its pins, the configuration (start values,
   and while online a Write button to change a value in the running PLC), and the servo outputs it can drive.
   - **Ramp function generator (`TPO_RFG`):** ramps SP_Out towards the setpoint SP, at AccRate moving away from 0

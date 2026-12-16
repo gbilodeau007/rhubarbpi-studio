@@ -596,7 +596,7 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
         b(ui, "(S)", "Set coil", Action::Insert(Template::Coil(CoilKind::Set)));
         b(ui, "(R)", "Reset coil", Action::Insert(Template::Coil(CoilKind::Reset)));
         ui.separator();
-        ui.menu_button("▭ Box ▾", |ui| {
+        ui.menu_button("▭ Box ⏷", |ui| {
             ui.label(RichText::new("Timers & counters").weak());
             for k in [BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd] {
                 if ui.button(k.title()).clicked() {
