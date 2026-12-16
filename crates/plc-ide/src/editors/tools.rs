@@ -22,6 +22,7 @@ pub(super) fn online_note(ui: &mut egui::Ui, ctx: &EditCtx) {
 
 pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
     let pal = palette(ui);
+    let choices = trendable_operands(p);
     let Some(t) = p.watch_table_mut(id) else { return };
     ui.horizontal(|ui| {
         editor_header(ui, &t.name, "Watch table");
@@ -49,6 +50,7 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
     ui.separator();
     let mut remove = None;
     let mut add_after = None;
+    let mut picked = false;
     egui::ScrollArea::both().id_salt(("watch", id)).auto_shrink([false, false]).show(ui, |ui| {
         egui::Grid::new(("watch_grid", id)).num_columns(7).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
             for h in ["", "Operand", "Monitor value", "Modify value", "", "Comment", ""] {
@@ -57,7 +59,12 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
             ui.end_row();
             for (i, row) in t.rows.iter_mut().enumerate() {
                 ui.checkbox(&mut row.modify_enabled, "").on_hover_text("Include in \"Modify all ticked\"");
-                ui.add(TextEdit::singleline(&mut row.operand).font(egui::FontId::monospace(13.0)).hint_text("\"Tag\", %MW10, \"DB\".x").desired_width(220.0).min_size(egui::vec2(220.0, 0.0)));
+                ui.horizontal(|ui| {
+                    ui.add(TextEdit::singleline(&mut row.operand).font(egui::FontId::monospace(13.0)).hint_text("\"Tag\", %MW10, \"DB\".x").desired_width(220.0).min_size(egui::vec2(220.0, 0.0)));
+                    if pick_operand(ui, ("watch_operand", i), &mut row.operand, &choices) {
+                        picked = true;
+                    }
+                });
                 let value = if row.operand.trim().is_empty() { None } else { ctx.live.map(|o| o.watch(&row.operand)) };
                 match value {
                     None => ui.label(""),
@@ -104,6 +111,9 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
                 .small(),
         );
     });
+    if picked {
+        ctx.discrete = true;
+    }
     if let Some(i) = remove {
         t.rows.remove(i);
         ctx.discrete = true;
@@ -114,7 +124,7 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
     }
 }
 
-/// Values a trend can record, grouped for the picker: (group, operand, type).
+/// Values a trend can record (and a watch table can show), grouped for the picker: (group, operand, type).
 /// Tags and the numeric and Bool members of global and instance DBs
 /// (structures one level deep). System tags are left out: they only exist online when the
 /// program uses them, so they can still be typed in.
@@ -190,7 +200,7 @@ fn std_fb_members(fb: &str) -> Option<&'static [(&'static str, &'static str)]> {
     })
 }
 
-/// A ▾ button that lists the operands a trend can record; picking one replaces `text`.
+/// A ▾ button that lists the operands of [`trendable_operands`]; picking one replaces `text`.
 /// Returns whether it did.
 fn pick_operand(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &mut String, list: &[(String, String, String)]) -> bool {
     let mut picked = None;
