@@ -528,7 +528,13 @@ impl App {
         }
         self.stop_sampling();
         let TrendCmd::Start(id) = cmd else { return };
-        let Some(cfg) = self.project.trends.iter().find(|t| t.id == id).cloned() else { return };
+        let Some(mut cfg) = self.project.trends.iter().find(|t| t.id == id).cloned() else { return };
+        // Empty rows (a tag just added, or one cleared) are left out of the recording.
+        cfg.tags.retain(|t| !t.trim().is_empty());
+        if cfg.tags.is_empty() {
+            self.trend_error = Some("Enter at least one tag to record.".into());
+            return;
+        }
         let mut operands: Vec<String> = cfg.tags.clone();
         if let plc_core::TrendTrigger::OnTag { operand, .. } = &cfg.trigger {
             operands.push(operand.clone());

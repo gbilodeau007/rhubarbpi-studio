@@ -6,7 +6,8 @@ use crate::style::palette;
 use crate::trend::{self, TrendCmd};
 use crate::widgets::editor_header;
 use egui::{RichText, TextEdit};
-use plc_core::{Id, Project, TrendTrigger, TriggerCondition, WatchRow, TREND_TAGS};
+use plc_core::types::{DataType, Elementary};
+use plc_core::{BlockKind, DataBlock, Id, Project, TrendTrigger, TriggerCondition, VarDecl, WatchRow, TREND_TAGS};
 
 /// Says where live values come from, or how to get some.
 pub(super) fn online_note(ui: &mut egui::Ui, ctx: &EditCtx) {
@@ -113,8 +114,131 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
     }
 }
 
+/// Values a trend can record, grouped for the picker: (group, operand, type).
+/// Tags and the numeric and Bool members of global and instance DBs
+/// (structures one level deep). System tags are left out: they only exist online when the
+/// program uses them, so they can still be typed in.
+pub(super) fn trendable_operands(p: &Project) -> Vec<(String, String, String)> {
+    let mut v = Vec::new();
+    // Adds `prefix.name` if it is a single value, or its members if it is a structure.
+    let add = |v: &mut Vec<(String, String, String)>, group: &str, prefix: &str, d: &VarDecl| {
+        match d.data_type.parse::<DataType>() {
+            Ok(DataType::Elementary(e)) if !matches!(e, Elementary::String | Elementary::Char) => {
+                v.push((group.to_string(), format!("{prefix}.{}", d.name), d.data_type.clone()));
+            }
+            Ok(DataType::Named(n)) => {
+                if let Some(members) = std_fb_members(&n) {
+                    // A timer or counter kept inside a function block (multi-instance).
+                    for (m, ty) in members {
+                        v.push((group.to_string(), format!("{prefix}.{}.{m}", d.name), ty.to_string()));
+                    }
+                } else if let Some(u) = p.udt_by_name(n.trim_matches('"')) {
+                    for m in &u.members {
+                        if matches!(m.data_type.parse::<DataType>(), Ok(DataType::Elementary(e)) if !matches!(e, Elementary::String | Elementary::Char)) {
+                            v.push((group.to_string(), format!("{prefix}.{}.{}", d.name, m.name), m.data_type.clone()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    for t in &p.tags {
+        if !matches!(t.data_type.parse::<DataType>(), Ok(DataType::Elementary(Elementary::String | Elementary::Char))) {
+            v.push(("Tags".into(), format!("\"{}\"", t.name), format!("{} · {}", t.data_type, t.address)));
+        }
+    }
+    for b in &p.blocks {
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let group = format!("\"{}\"", b.name);
+        match db {
+            DataBlock::Global { vars } => {
+                for d in vars {
+                    add(&mut v, &group, &group, d);
+                }
+            }
+            DataBlock::Instance { fb, .. } => {
+                if let Some(tpo) = db.tpo() {
+                    for pin in tpo.inputs().iter().chain(tpo.outputs()) {
+                        add(&mut v, &group, &group, &VarDecl::new(pin.name, pin.data_type));
+                    }
+                } else if let Some(members) = std_fb_members(fb) {
+                    for (name, ty) in members {
+                        add(&mut v, &group, &group, &VarDecl::new(name, ty));
+                    }
+                } else if let Some(code) = p.block_by_name(fb).and_then(|f| f.code()) {
+                    let i = &code.interface;
+                    for d in i.input.iter().chain(&i.output).chain(&i.in_out).chain(&i.stat) {
+                        add(&mut v, &group, &group, d);
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+/// The members of a standard timer, counter or edge instance.
+fn std_fb_members(fb: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    Some(match fb.to_ascii_uppercase().as_str() {
+        "TON" | "TOF" | "TP" => &[("IN", "Bool"), ("PT", "Time"), ("Q", "Bool"), ("ET", "Time")],
+        "CTU" => &[("CU", "Bool"), ("R", "Bool"), ("PV", "Int"), ("Q", "Bool"), ("CV", "Int")],
+        "CTD" => &[("CD", "Bool"), ("LD", "Bool"), ("PV", "Int"), ("Q", "Bool"), ("CV", "Int")],
+        "CTUD" => &[("CU", "Bool"), ("CD", "Bool"), ("R", "Bool"), ("LD", "Bool"), ("PV", "Int"), ("QU", "Bool"), ("QD", "Bool"), ("CV", "Int")],
+        "R_TRIG" | "F_TRIG" => &[("CLK", "Bool"), ("Q", "Bool")],
+        _ => return None,
+    })
+}
+
+/// A ▾ button that lists the operands a trend can record; picking one replaces `text`.
+/// Returns whether it did.
+fn pick_operand(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &mut String, list: &[(String, String, String)]) -> bool {
+    let mut picked = None;
+    ui.push_id(salt, |ui| {
+        ui.menu_button("▾", |ui| {
+            if list.is_empty() {
+                ui.label(RichText::new("The project has no tags or data blocks yet.").weak());
+                return;
+            }
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                let mut group = None;
+                for (g, op, ty) in list {
+                    if group != Some(g) {
+                        if group.is_some() {
+                            ui.separator();
+                        }
+                        ui.label(RichText::new(g).strong().small());
+                        group = Some(g);
+                    }
+                    let current = op.eq_ignore_ascii_case(text.trim());
+                    let label = format!("{op}   ");
+                    let r = ui.horizontal(|ui| {
+                        let r = ui.selectable_label(current, RichText::new(label).monospace());
+                        ui.label(RichText::new(ty).weak().small());
+                        r
+                    });
+                    if r.inner.clicked() {
+                        picked = Some(op.clone());
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text("Pick from the project's tags and data blocks");
+    });
+    match picked {
+        Some(op) if op != *text => {
+            *text = op;
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
     let pal = palette(ui);
+    let choices = trendable_operands(p);
     let Some(t) = p.trend_mut(id) else { return };
     let run = ctx.trend.filter(|r| r.trend == id);
     let running = run.is_some_and(|r| r.active());
@@ -133,7 +257,8 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
             }
         } else {
             let label = if matches!(t.trigger, TrendTrigger::Continuous) { "▶ Start" } else { "▶ Arm trigger" };
-            if ui.add_enabled(ctx.live.is_some() && !t.tags.is_empty(), egui::Button::new(label)).clicked() {
+            let any = t.tags.iter().any(|g| !g.trim().is_empty());
+            if ui.add_enabled(ctx.live.is_some() && any, egui::Button::new(label)).clicked() {
                 ctx.trend_cmd = Some(TrendCmd::Start(id));
             }
         }
@@ -158,6 +283,9 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
                         ui.horizontal(|ui| {
                             trend::swatch(ui, i);
                             ui.add(TextEdit::singleline(tag).font(egui::FontId::monospace(13.0)).hint_text("\"Tag\", %IW64, \"DB\".x").desired_width(240.0).min_size(egui::vec2(240.0, 0.0)));
+                            if pick_operand(ui, ("trend_tag", i), tag, &choices) {
+                                ctx.discrete = true;
+                            }
                             if let Some(e) = ctx.live.and_then(|o| o.watch(tag).err()).filter(|_| !tag.trim().is_empty()) {
                                 ui.label(RichText::new("⚠").color(pal.warning)).on_hover_text(e);
                             }
@@ -170,7 +298,14 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
                         t.tags.remove(i);
                         ctx.discrete = true;
                     }
-                    if t.tags.len() < TREND_TAGS && ui.small_button("➕ Add tag").clicked() {
+                    let full = t.tags.len() >= TREND_TAGS;
+                    let add = ui.add_enabled(!full, egui::Button::new("➕ Add tag").small());
+                    let add = if full {
+                        add.on_disabled_hover_text(format!("A trend records at most {TREND_TAGS} tags: delete one (🗑) or type over it."))
+                    } else {
+                        add
+                    };
+                    if add.clicked() {
                         t.tags.push(String::new());
                         ctx.discrete = true;
                     }
@@ -193,6 +328,9 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
                     ui.label("Trigger");
                     ui.horizontal(|ui| {
                         ui.add(TextEdit::singleline(operand).font(egui::FontId::monospace(13.0)).hint_text("\"Start\"").desired_width(180.0).min_size(egui::vec2(180.0, 0.0)));
+                        if pick_operand(ui, "trend_trigger", operand, &choices) {
+                            ctx.discrete = true;
+                        }
                         egui::ComboBox::from_id_salt(("cond", id)).selected_text(condition.label()).show_ui(ui, |ui| {
                             for c in TriggerCondition::ALL {
                                 ui.selectable_value(condition, c, c.label());
@@ -227,4 +365,24 @@ pub fn trend(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_trend_choice_resolves_to_one_value() {
+        let p = plc_core::example::example_project();
+        let compiled = plc_compiler::compile(&p).expect("example compiles");
+        let list = trendable_operands(&p);
+        let ops: Vec<&str> = list.iter().map(|(_, op, _)| op.as_str()).collect();
+        for want in ["\"Level\"", "\"Data\".level_pct", "\"Conveyor_DB\".run", "\"Conveyor_DB\".tmr.ET"] {
+            assert!(ops.contains(&want), "{want} missing from {ops:?}");
+        }
+        for op in ops {
+            let (_, ty) = compiled.resolve(op, None).unwrap_or_else(|e| panic!("{op}: {e}"));
+            assert!(ty.vm_ty().is_some(), "{op} has no single value");
+        }
+    }
 }
