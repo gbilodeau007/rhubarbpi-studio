@@ -29,19 +29,21 @@ Raspberry Pi Pico targets. Written in Rust.
 ## Download
 
 Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
-For the current release, **v0.2.0**:
+For the current release, **v0.3.0**:
 
 | For | Download |
 | --- | --- |
-| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.2.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.2.0/rhubarbpi-studio-linux-x86_64-v0.2.0.tar.gz) |
-| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.2.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.2.0/rhubarbpi-runtime-pi-aarch64-v0.2.0.tar.gz) |
-| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.2.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.2.0/rhubarbpi-runtime-pi-armv7-v0.2.0.tar.gz) |
-| Raspberry Pi Pico / Pico W (RP2040) | [rhubarbpi-pico-rp2040-v0.2.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.2.0/rhubarbpi-pico-rp2040-v0.2.0.uf2) |
-| Raspberry Pi Pico 2 / Pico 2 W (RP2350) | [rhubarbpi-pico2-rp2350-v0.2.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.2.0/rhubarbpi-pico2-rp2350-v0.2.0.uf2) |
+| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-studio-linux-x86_64-v0.3.0.tar.gz) |
+| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-runtime-pi-aarch64-v0.3.0.tar.gz) |
+| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-runtime-pi-armv7-v0.3.0.tar.gz) |
+| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico-rp2040-v0.3.0.uf2) |
+| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-picow-rp2040-v0.3.0.uf2) |
+| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico2-rp2350-v0.3.0.uf2) |
+| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico2w-rp2350-v0.3.0.uf2) |
 
 - **IDE:** unpack it and run `rhubarbpi-studio`. It needs glibc 2.39 or newer (Ubuntu 24.04, Linux Mint 22, Debian 13 or later); on older systems, build from source as shown below.
 - **Raspberry Pi:** `uname -m` on the Pi tells you which file: `aarch64` means 64-bit, `armv7l` means 32-bit. Unpack it on the Pi and run `sudo ./plc-runtime` (see [Raspberry Pi](#raspberry-pi) below).
-- **Pico:** hold BOOTSEL while plugging it in, then copy the `.uf2` file onto the drive that appears. This replaces whatever was on the Pico (see [Raspberry Pi Pico / Pico 2](#raspberry-pi-pico--pico-2) below).
+- **Pico:** hold BOOTSEL while plugging it in, then copy the `.uf2` file onto the drive that appears. On a Pico W or Pico 2 W, take the W file if you want the web server; the plain file also runs there, without Wi-Fi. This replaces whatever was on the Pico (see [Raspberry Pi Pico / Pico 2](#raspberry-pi-pico--pico-2) below).
 
 The release notes list what has been tested on real hardware, and the SHA-256 checksums.
 
@@ -188,8 +190,8 @@ or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a w
 - **System tags:** built-in, read-only Bools that work in any block, quoted or not, with no tag table entry
   (like the system and clock memory of a TIA Portal CPU): `_Always_On`, `_Always_Off`, and the clocks
   `_Clock_30ms`, `_Clock_100ms`, `_Clock_1s` and `_Clock_2s`, which are TRUE for the first half of their period.
-  The tag table lists them with their live values. Programs that use them need firmware or a Pi runtime newer
-  than v0.2.0 (build from source until the next release); programs without them still run on v0.2.0.
+  The tag table lists them with their live values. Programs that use them need firmware or a Pi runtime
+  v0.3.0 or newer; programs without them still run on v0.2.0.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.
 - **Compiler (Ctrl+B):** compiles ladder and ST to bytecode for the PLC virtual machine. Type errors are reported with their line or network.
   - ST supports IF/CASE/FOR/WHILE/REPEAT, arrays, UDTs, FC calls with return values, FB and timer instances, `X_TO_Y` conversions, and math/limit/shift functions.
@@ -256,7 +258,7 @@ or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a w
     CR LF. The checksum covers N and the data bytes: an 8-bit sum, an 8-bit XOR, or a CRC-16/Modbus (two bytes,
     low byte first). A telegram with the wrong length, checksum or framing, or cut off for longer than 20
     character times (at least 50 ms), counts as bad and leaves RecvDB as it was. Needs firmware or a Pi runtime
-    newer than v0.2.0.
+    v0.3.0 or newer.
   - **Web server (`TPO_WebServer`):** serves a page listing the tags you choose (tags, DB members, addresses),
     refreshed every second, for a phone or PC on the same network. Tags marked writable get a field (TRUE/FALSE
     buttons for a Bool) to change them; changes land between two PLC cycles, only in RUN and while Enable is
@@ -266,8 +268,8 @@ or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a w
     `POST /api/write` with `tag=<name>&value=<v>&pin=<PIN>` changes one. One web server per program, on a
     Raspberry Pi (on its own network connection), or on a Pico W or Pico 2 W, which joins the Wi-Fi network set
     on the object's page (the password is saved in the project and sent with the program) and lights its LED
-    while connected. It is plain HTTP without login: use it on a network you trust. Needs a Pi runtime newer
-    than v0.2.0, or the Pico W firmware (`--features wifi`).
+    while connected. It is plain HTTP without login: use it on a network you trust. Needs a Pi runtime v0.3.0
+    or newer, or the Pico W / Pico 2 W firmware (the files with a W).
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
     move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
     loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad; the web
