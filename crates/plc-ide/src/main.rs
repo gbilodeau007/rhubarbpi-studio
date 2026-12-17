@@ -11,6 +11,9 @@ mod dialogs;
 mod editors;
 mod history;
 mod library;
+#[cfg(target_os = "macos")]
+mod macos;
+mod open_files;
 mod sim;
 mod sim_web;
 mod style;
@@ -20,7 +23,8 @@ mod widgets;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    // Old macOS versions pass a -psn_ process serial number to apps started from Finder
+    let path = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("-psn_")).map(PathBuf::from);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RhubarbPi Studio")
         // Matches the installed .desktop file, so Wayland docks show its icon
@@ -34,10 +38,11 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    let result = eframe::run_native("RhubarbPi Studio", options, Box::new(move |cc| {
+    let creator: eframe::AppCreator<'_> = Box::new(move |cc| {
         add_windows_symbol_fonts(&cc.egui_ctx);
         Ok(Box::new(app::App::new(cc, path)))
-    }));
+    });
+    let result = run("RhubarbPi Studio", options, creator);
     if let Err(e) = &result {
         // A window can be opened only once per process, so a second try is a new process
         if let Some(code) = retry_with_opengl() {
@@ -52,6 +57,22 @@ fn main() -> eframe::Result {
             .show();
     }
     result
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(name: &str, options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
+    eframe::run_native(name, options, creator)
+}
+
+/// On macOS the IDE makes the event loop itself, so it can add the handler for
+/// files opened from Finder before the app finishes launching.
+#[cfg(target_os = "macos")]
+fn run(name: &str, options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
+    let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    macos::handle_open_files();
+    let mut app = eframe::create_native(name, options, creator, &event_loop);
+    event_loop.run_app(&mut app)?;
+    Ok(())
 }
 
 /// The icons in menus, the toolbar and the project tree (📁 ⚙ ▶ ...) are not in

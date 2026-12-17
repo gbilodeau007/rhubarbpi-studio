@@ -199,6 +199,20 @@ fn stem(path: &Path) -> String {
 }
 
 impl App {
+    /// Opens a library file in the Libraries panel (or reloads it, if it is open).
+    pub fn open_library(&mut self, path: PathBuf) {
+        match Library::load(&path) {
+            Ok(lib) => {
+                self.libraries.retain(|l| l.path != path);
+                self.set_status(format!("Opened library {}", lib.name));
+                self.libraries.push(OpenLibrary { path, lib });
+                self.show_libraries = true;
+                remember_open_libraries(&self.libraries);
+            }
+            Err(e) => self.dialog = Some(Dialog::Error(format!("Could not open {}:\n{e}", path.display()))),
+        }
+    }
+
     pub fn library_action(&mut self, a: LibAction) {
         match a {
             LibAction::New { then_add } => {
@@ -220,16 +234,7 @@ impl App {
             }
             LibAction::Open => {
                 let Some(path) = rfd::FileDialog::new().add_filter("RhubarbPi library", &[LIBRARY_EXTENSION]).pick_file() else { return };
-                match Library::load(&path) {
-                    Ok(lib) => {
-                        self.libraries.retain(|l| l.path != path);
-                        self.set_status(format!("Opened library {}", lib.name));
-                        self.libraries.push(OpenLibrary { path, lib });
-                        self.show_libraries = true;
-                        remember_open_libraries(&self.libraries);
-                    }
-                    Err(e) => self.dialog = Some(Dialog::Error(format!("Could not open {}:\n{e}", path.display()))),
-                }
+                self.open_library(path);
             }
             LibAction::Close(i) => {
                 if i < self.libraries.len() {

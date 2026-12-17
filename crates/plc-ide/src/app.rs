@@ -86,15 +86,26 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(_cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
         let mut app = Self::with_project(plc_core::example::example_project(), None);
         app.libraries = crate::library::load_open_libraries();
+        app.status = "Loaded the example project. Use Project ▸ New to start your own.".into();
         if let Some(path) = path {
-            app.open_path(path);
-        } else {
-            app.status = "Loaded the example project. Use Project ▸ New to start your own.".into();
+            app.open_file(path);
         }
+        crate::open_files::set_context(&cc.egui_ctx);
         app
+    }
+
+    /// Opens a file given on the command line or by the system (a double-click in the
+    /// file manager): a library in the Libraries panel, anything else as the project.
+    pub fn open_file(&mut self, path: PathBuf) {
+        let is_library = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(plc_core::library::LIBRARY_EXTENSION));
+        if is_library {
+            self.open_library(path);
+        } else {
+            self.request(Pending::Open(path));
+        }
     }
 
     fn with_project(project: Project, path: Option<PathBuf>) -> Self {
@@ -928,6 +939,9 @@ fn sanitize_file_name(name: &str) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        for path in crate::open_files::take() {
+            self.open_file(path);
+        }
         self.discrete = false;
         self.shortcuts(&ctx);
 

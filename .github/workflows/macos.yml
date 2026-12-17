@@ -1,0 +1,75 @@
+# Builds the macOS app and disk image on a GitHub Mac, then installs it from the
+# disk image and starts it, as a smoke test. Run it from the Actions tab
+# ("Run workflow"); the .dmg and the screenshots are kept as the run's artifacts.
+name: macOS installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app and the disk image
+        run: sh packaging/build-installer-macos.sh
+
+      - name: Install from the disk image
+        run: |
+          dmg=$(ls target/installer/*.dmg)
+          hdiutil attach -nobrowse -mountpoint /Volumes/rhubarbpi "$dmg"
+          ls -la /Volumes/rhubarbpi
+          cp -R "/Volumes/rhubarbpi/RhubarbPi Studio.app" /Applications/
+          hdiutil detach /Volumes/rhubarbpi
+          codesign --verify --strict --verbose=2 "/Applications/RhubarbPi Studio.app"
+
+      - name: "Smoke test: start the IDE"
+        run: |
+          mkdir -p shots
+          exe="/Applications/RhubarbPi Studio.app/Contents/MacOS/rhubarbpi-studio"
+          "$exe" > shots/run.log 2>&1 &
+          pid=$!
+          sleep 20
+          screencapture -x shots/1-started.png || true
+          if ! kill -0 $pid 2>/dev/null; then
+            echo "::error::The IDE quit on its own"; cat shots/run.log; exit 1
+          fi
+          kill $pid; sleep 2
+          cat shots/run.log
+
+      - name: "Smoke test: open a project and a library from Finder"
+        run: |
+          lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          "$lsregister" -f "/Applications/RhubarbPi Studio.app"
+          cp Conveyor_demo.piproj "$RUNNER_TEMP/CI_test.piproj"
+          printf '{"format_version": 1, "name": "CI_library"}\n' > "$RUNNER_TEMP/CI_library.pilib"
+          # Which app each file opens with
+          for f in CI_test.piproj CI_library.pilib; do
+            mdls -name kMDItemContentType "$RUNNER_TEMP/$f" || true
+          done
+          # Launched by the project file, as a double-click does
+          open "$RUNNER_TEMP/CI_test.piproj"
+          sleep 20
+          screencapture -x shots/2-opened-project.png || true
+          # Sent to the running IDE
+          open "$RUNNER_TEMP/CI_library.pilib"
+          sleep 8
+          screencapture -x shots/3-opened-library.png || true
+          osascript -e 'tell application "System Events" to get name of every window of (every process whose name contains "rhubarbpi" or name contains "RhubarbPi")' > shots/windows.txt 2>&1 || true
+          cat shots/windows.txt
+          pgrep -fl rhubarbpi-studio || { echo "::error::The IDE is not running after open"; exit 1; }
+          osascript -e 'quit app "RhubarbPi Studio"' || pkill -f rhubarbpi-studio || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-installer
+          path: |
+            target/installer/*.dmg
+            shots/
+          if-no-files-found: warn

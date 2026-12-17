@@ -2559,6 +2559,7 @@ dependencies = [
  "rfd",
  "serde_json",
  "serialport",
+ "winit",
 ]
 
 [[package]]

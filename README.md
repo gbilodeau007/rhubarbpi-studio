@@ -81,6 +81,14 @@ Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.p
 
 It needs Windows 10 or 11. The build needs `rustup target add x86_64-pc-windows-gnu` and `sudo apt install mingw-w64 nsis`. On Windows the Pico shows up as a `COMn` port. If Direct3D 12 is missing (some virtual machines and remote desktops), the IDE starts again with OpenGL.
 
+### macOS installer
+
+`packaging/build-installer-macos.sh` runs on a Mac (Rust and the Xcode command line tools) and makes `target/installer/rhubarbpi-studio-<version>-macos-universal.dmg`: one app for Apple Silicon and Intel Macs, macOS 11 or later. Open the disk image and drag **RhubarbPi Studio** onto **Applications**. Finder then opens `.piproj` and `.pilib` files with it. On a Mac the Pico shows up as `/dev/cu.usbmodem…`.
+
+Without a Mac, the **macOS installer** workflow (`.github/workflows/macos.yml`, run it from the Actions tab) builds the same disk image on GitHub, installs it, starts the IDE and opens a project and a library, and keeps the `.dmg` and screenshots as artifacts.
+
+The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks it the first time: open it, then go to **System Settings › Privacy & Security** and click **Open Anyway** (on macOS 14 and earlier, Control-click the app and choose **Open** instead).
+
 ## Running programs on a device
 
 Which pin does what is set in **Device configuration** (project tree): pick the board, then a mode for each GPIO.

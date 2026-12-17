@@ -364,7 +364,8 @@ pub fn serial_ports() -> Vec<String> {
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with("ttyACM") || n.starts_with("ttyUSB"))
+                // Linux: ttyACM0 (a Pico), ttyUSB0 (USB serial adapters); macOS: cu.usbmodem1101, cu.usbserial-...
+                .filter(|n| n.starts_with("ttyACM") || n.starts_with("ttyUSB") || n.starts_with("cu.usbmodem") || n.starts_with("cu.usbserial"))
                 .map(|n| format!("/dev/{n}"))
                 .collect()
         })
