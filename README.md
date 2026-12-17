@@ -70,6 +70,17 @@ On Linux, eframe needs the usual X11/Wayland libraries (present on any desktop i
 
 Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.piproj` and `.pilib` files with it on a double-click, and puts the Conveyor demo in `share/rhubarbpi-studio/examples`. To talk to a Pico over USB your user must be in the `dialout` group; the `.run` installer says so if you are not.
 
+### Windows installer
+
+`packaging/build-installer-windows.sh` cross-compiles the IDE for 64-bit Windows on Linux and makes, in `target/installer/`:
+
+| File | Installs |
+| --- | --- |
+| `rhubarbpi-studio-<version>-windows-x86_64-setup.exe` | Asks for administrator rights and installs into `Program Files`, with a Start menu shortcut, an optional desktop shortcut, and `.piproj`/`.pilib` files opening in the IDE. Remove it from **Settings › Apps**. `/S` installs silently. |
+| `rhubarbpi-studio-<version>-windows-x86_64.zip` | Just the program, to unpack and run without installing. |
+
+It needs Windows 10 or 11. The build needs `rustup target add x86_64-pc-windows-gnu` and `sudo apt install mingw-w64 nsis`. On Windows the Pico shows up as a `COMn` port. If Direct3D 12 is missing (some virtual machines and remote desktops), the IDE starts again with OpenGL.
+
 ## Running programs on a device
 
 Which pin does what is set in **Device configuration** (project tree): pick the board, then a mode for each GPIO.

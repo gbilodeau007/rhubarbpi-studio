@@ -59,3 +59,17 @@ os.makedirs(out, exist_ok=True)
 for size in (32, 48, 64, 128, 256, 512):
     img.resize((size, size), Image.LANCZOS).save(os.path.join(out, f"{size}.png"))
 print("wrote", out)
+
+# Windows: one .ico with every size Explorer asks for, embedded in the .exe and used by the installer
+win = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows")
+os.makedirs(win, exist_ok=True)
+img.save(os.path.join(win, "rhubarbpi-studio.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+print("wrote", win)
+
+# The installer's welcome/finish page picture (NSIS wants 164x314, 24-bit BMP)
+side = Image.new("RGB", (164, 314), (32, 44, 52))
+logo = img.resize((128, 128), Image.LANCZOS)
+side.paste(logo, (18, 40), logo)
+sd = ImageDraw.Draw(side)
+sd.rectangle([0, 300, 164, 314], fill=(205, 48, 78))
+side.save(os.path.join(win, "wizard.bmp"))

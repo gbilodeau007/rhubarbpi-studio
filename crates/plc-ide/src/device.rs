@@ -349,6 +349,16 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
 }
 
 /// Serial ports that may be a Pico.
+#[cfg(windows)]
+pub fn serial_ports() -> Vec<String> {
+    // COM1, COM3...: Windows names a Pico's USB serial port COMn
+    let mut v: Vec<String> = serialport::available_ports().map(|p| p.into_iter().map(|p| p.port_name).collect()).unwrap_or_default();
+    v.sort_by_key(|n| (n.len(), n.clone()));
+    v
+}
+
+/// Serial ports that may be a Pico.
+#[cfg(not(windows))]
 pub fn serial_ports() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir("/dev")
         .map(|d| {

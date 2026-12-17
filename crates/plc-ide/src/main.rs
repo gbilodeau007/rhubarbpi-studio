@@ -1,5 +1,8 @@
 //! RhubarbPi Studio: a ladder/ST programming environment for Raspberry Pi and Pi Pico PLCs.
 
+// No console window behind the IDE on Windows
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod device;
 mod online;
@@ -31,5 +34,54 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native("RhubarbPi Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, path)))))
+    let result = eframe::run_native("RhubarbPi Studio", options, Box::new(move |cc| {
+        add_windows_symbol_fonts(&cc.egui_ctx);
+        Ok(Box::new(app::App::new(cc, path)))
+    }));
+    if let Err(e) = &result {
+        // A window can be opened only once per process, so a second try is a new process
+        if let Some(code) = retry_with_opengl() {
+            // The retry reports its own errors
+            std::process::exit(code);
+        }
+        // Without a console on Windows, an error would go unseen
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("RhubarbPi Studio")
+            .set_description(format!("RhubarbPi Studio could not start its graphics:\n\n{e}"))
+            .show();
+    }
+    result
+}
+
+/// The icons in menus, the toolbar and the project tree (📁 ⚙ ▶ ...) are not in
+/// egui's own fonts. Elsewhere the system font fallback finds them; on Windows the
+/// fonts that have them are loaded directly, which doesn't depend on DirectWrite's
+/// fallback (missing on some systems, Wine among them).
+fn add_windows_symbol_fonts(ctx: &egui::Context) {
+    if !cfg!(windows) {
+        return;
+    }
+    let fonts = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+    // Segoe UI Symbol first: its arrows and shapes match the text better than emoji do
+    for (name, file) in [("Segoe UI Symbol", "seguisym.ttf"), ("Segoe UI Emoji", "seguiemj.ttf")] {
+        let Ok(bytes) = std::fs::read(fonts.join(file)) else { continue };
+        let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
+            .into_iter()
+            .map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest })
+            .collect();
+        ctx.add_font(egui::epaint::text::FontInsert::new(name, egui::FontData::from_owned(bytes), families));
+    }
+}
+
+/// Windows normally draws with Direct3D 12, which some virtual machines, remote
+/// desktops and old graphics drivers can't provide. Starts the IDE again with
+/// OpenGL, and gives its exit code once it ends; None if it could not be started.
+fn retry_with_opengl() -> Option<i32> {
+    if !cfg!(windows) || std::env::var_os("WGPU_BACKEND").is_some() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let status = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("WGPU_BACKEND", "gl").status().ok()?;
+    Some(status.code().unwrap_or(1))
 }
