@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RhubarbPi Studio
+GenericName=PLC Programming
+Comment=Ladder and Structured Text PLC programming for Raspberry Pi and Pi Pico
+Exec=rhubarbpi-studio %f
+Icon=rhubarbpi-studio
+Terminal=false
+Categories=Development;IDE;Electronics;
+MimeType=application/x-rhubarbpi-project;application/x-rhubarbpi-library;
+Keywords=PLC;ladder;Structured Text;Raspberry Pi;Pico;
+StartupWMClass=rhubarbpi-studio

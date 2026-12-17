@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-rhubarbpi-project">
+    <sub-class-of type="application/json"/>
+    <comment>RhubarbPi Studio project</comment>
+    <icon name="rhubarbpi-studio"/>
+    <glob pattern="*.piproj"/>
+    <glob pattern="*.plcproj"/>
+  </mime-type>
+  <mime-type type="application/x-rhubarbpi-library">
+    <sub-class-of type="application/json"/>
+    <comment>RhubarbPi Studio library</comment>
+    <icon name="rhubarbpi-studio"/>
+    <glob pattern="*.pilib"/>
+  </mime-type>
+</mime-info>

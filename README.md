@@ -58,6 +58,18 @@ cargo test --workspace
 
 On Linux, eframe needs the usual X11/Wayland libraries (present on any desktop install).
 
+### Linux installer
+
+`packaging/build-installer.sh` builds the release IDE and packs it into `target/installer/`:
+
+| File | Installs |
+| --- | --- |
+| `rhubarbpi-studio-<version>-linux-x86_64.run` | `sh <file>` for you only, in `~/.local`, without root; `sudo sh <file> --system` for every user, in `/usr/local`. `--uninstall` removes it, `--help` lists the options. |
+| `rhubarbpi-studio_<version>_amd64.deb` | Debian, Ubuntu, Mint: `sudo apt install ./<file>`; `sudo apt remove rhubarbpi-studio` removes it. |
+| `rhubarbpi-studio-<version>-linux-x86_64.tar.gz` | The same files as the `.run`, to unpack and run `install.sh` yourself. |
+
+Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.piproj` and `.pilib` files with it on a double-click, and puts the Conveyor demo in `share/rhubarbpi-studio/examples`. To talk to a Pico over USB your user must be in the `dialout` group; the `.run` installer says so if you are not.
+
 ## Running programs on a device
 
 Which pin does what is set in **Device configuration** (project tree): pick the board, then a mode for each GPIO.
