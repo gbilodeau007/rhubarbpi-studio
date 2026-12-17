@@ -29,17 +29,17 @@ Raspberry Pi Pico targets. Written in Rust.
 ## Download
 
 Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
-For the current release, **v0.3.0**:
+For the current release, **v0.3.1**:
 
 | For | Download |
 | --- | --- |
-| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-studio-linux-x86_64-v0.3.0.tar.gz) |
-| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-runtime-pi-aarch64-v0.3.0.tar.gz) |
-| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.3.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-runtime-pi-armv7-v0.3.0.tar.gz) |
-| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico-rp2040-v0.3.0.uf2) |
-| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-picow-rp2040-v0.3.0.uf2) |
-| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico2-rp2350-v0.3.0.uf2) |
-| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.3.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.0/rhubarbpi-pico2w-rp2350-v0.3.0.uf2) |
+| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.3.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-studio-linux-x86_64-v0.3.1.tar.gz) |
+| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.3.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-runtime-pi-aarch64-v0.3.1.tar.gz) |
+| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.3.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-runtime-pi-armv7-v0.3.1.tar.gz) |
+| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.3.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-pico-rp2040-v0.3.1.uf2) |
+| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.3.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-picow-rp2040-v0.3.1.uf2) |
+| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.3.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-pico2-rp2350-v0.3.1.uf2) |
+| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.3.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.3.1/rhubarbpi-pico2w-rp2350-v0.3.1.uf2) |
 
 - **IDE:** unpack it and run `rhubarbpi-studio`. It needs glibc 2.39 or newer (Ubuntu 24.04, Linux Mint 22, Debian 13 or later); on older systems, build from source as shown below.
 - **Raspberry Pi:** `uname -m` on the Pi tells you which file: `aarch64` means 64-bit, `armv7l` means 32-bit. Unpack it on the Pi and run `sudo ./plc-runtime` (see [Raspberry Pi](#raspberry-pi) below).
@@ -152,7 +152,10 @@ Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM, 
 and stepper drivers. Encoders and steppers run on the Pico's second core, so the PLC scan never makes them miss a
 count or a step.
 Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The wireless chip of a Pico W
-or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a web server is downloaded.
+or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a web server is downloaded. The IDE's
+Device panel shows its Wi-Fi status after the runtime name (joining, why a join failed, or the address it got).
+If the firmware crashes or stops responding, it restarts in safe mode (PLC in STOP, Wi-Fi off) and the Device panel
+says why; starting the PLC runs the program again, and unplugging the Pico returns fully to normal.
 
 ## What the IDE does
 
