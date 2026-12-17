@@ -719,6 +719,45 @@ fn serial_point(p: &Project, c: &Compiled, gpio: u8, rx: u8) -> Result<plc_vm::i
     Ok(plc_vm::image::IoPoint { gpio, kind: plc_vm::image::IoKind::Serial { rx, line }, addr: base })
 }
 
+/// An integer setting of a TPO instance at bit address `base`, as the program starts.
+fn start_int(c: &Compiled, fb: StdFb, base: u32, name: &str) -> i64 {
+    let Some((_, ty, off, _)) = fb.field(name) else { return 0 };
+    let at = (base / 8 + off) as usize;
+    let bytes = |n: usize| c.program.init_image.get(at..at + n).map_or(0, |b| b.iter().rev().fold(0i64, |a, x| a << 8 | *x as i64));
+    match ty {
+        plc_vm::Ty::I16 => bytes(2) as i16 as i64,
+        _ => bytes(4) as i32 as i64,
+    }
+}
+
+/// The program's web server: its settings and the tags on its page, resolved.
+fn web_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::web::WebServer>, String> {
+    use plc_vm::web::{WebServer, WebTag};
+    let Some(b) = p.web_servers().into_iter().next() else { return Ok(None) };
+    let err = |m: String| format!("\"{}\": {m}", b.name);
+    let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+    let BlockKind::Db(db) = &b.kind else { return Ok(None) };
+    let empty = plc_core::project::WebPage::default();
+    let page = db.web().unwrap_or(&empty);
+    let mut tags = Vec::new();
+    for t in &page.tags {
+        let (addr, ty) = c.resolve(t.operand.trim(), None).map_err(|e| err(format!("tag {}: {e}", t.operand.trim())))?;
+        let vm_ty = ty.vm_ty().filter(|_| !matches!(ty, CType::AnyInt | CType::AnyReal));
+        let vm_ty = vm_ty.ok_or_else(|| err(format!("tag {} is a {}, not a single value", t.operand.trim(), ty.name(&c.layouts))))?;
+        tags.push(WebTag { name: t.shown_name(), type_name: ty.name(&c.layouts), ty: vm_ty, addr, writable: t.writable });
+    }
+    let port = start_int(c, StdFb::WebServer, base, "Port");
+    let pin = start_int(c, StdFb::WebServer, base, "PinCode");
+    Ok(Some(WebServer {
+        addr: base,
+        port: u16::try_from(port).ok().filter(|p| *p != 0).ok_or_else(|| err(format!("Port {port} must be 1 to 65535")))?,
+        pin: u32::try_from(pin).ok().filter(|p| *p <= 99_999_999).ok_or_else(|| err(format!("PinCode {pin} must be 0 to 99999999")))?,
+        ssid: if p.device.has_wifi_chip() { page.ssid.trim().to_string() } else { String::new() },
+        password: if p.device.has_wifi_chip() { page.password.clone() } else { String::new() },
+        tags,
+    }))
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
@@ -761,6 +800,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         io.push(IoPoint { gpio: ch.gpio, kind, addr });
     }
     Ok(plc_vm::image::Image {
+        web: web_server(p, c)?,
         name: p.name.clone(),
         family: match p.device.family() {
             Family::RaspberryPi => img::Family::RaspberryPi,

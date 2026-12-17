@@ -539,6 +539,11 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     log(&format!("listening on {}:{}; program stored in {}", args.bind, args.port, args.data.display()));
 
     {
+        let (server, bind) = (server.clone(), args.bind.clone());
+        std::thread::Builder::new().name("web".into()).spawn(move || web_server(server, bind))?;
+    }
+
+    {
         let server = server.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming() {
@@ -598,6 +603,102 @@ fn connection<G: Gpio>(mut stream: TcpStream, server: Arc<Mutex<Server<G, Files>
         }
     }
     log(&format!("{peer} disconnected"));
+}
+
+// ---- Web server (TPO_WebServer) -------------------------------------------------
+
+/// Most web connections handled at once.
+const MAX_WEB_CONNECTIONS: usize = 16;
+
+/// Serves the page of the program's TPO_WebServer, on the port its program sets,
+/// and tells the program whether the Pi is on the network.
+fn web_server<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: String) {
+    use std::sync::atomic::AtomicUsize;
+    let open = Arc::new(AtomicUsize::new(0));
+    let mut listener: Option<(u16, TcpListener)> = None;
+    let mut failed: Option<u16> = None;
+    let mut next_check = Instant::now();
+    loop {
+        if Instant::now() >= next_check {
+            next_check = Instant::now() + Duration::from_secs(2);
+            let want = server.lock().unwrap().web().map(|w| w.port);
+            if want != listener.as_ref().map(|l| l.0) {
+                if let Some((port, _)) = listener.take() {
+                    log(&format!("web server on port {port} stopped"));
+                }
+                if let Some(port) = want {
+                    match TcpListener::bind((bind.as_str(), port)).and_then(|l| l.set_nonblocking(true).map(|_| l)) {
+                        Ok(l) => {
+                            log(&format!("web server listening on {bind}:{port}"));
+                            listener = Some((port, l));
+                            failed = None;
+                        }
+                        Err(e) if failed != Some(port) => {
+                            let hint = if port < 1024 { " (ports below 1024 need root)" } else { "" };
+                            log(&format!("web server: cannot listen on port {port}: {e}{hint}"));
+                            failed = Some(port);
+                        }
+                        Err(_) => {}
+                    }
+                } else {
+                    failed = None;
+                }
+            }
+            let ip = local_ipv4();
+            server.lock().unwrap().set_network(listener.is_some() && ip.is_some(), ip.map_or(0, u32::from));
+        }
+        let Some((_, l)) = &listener else {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        match l.accept() {
+            Ok((stream, _)) if open.load(Ordering::Relaxed) < MAX_WEB_CONNECTIONS => {
+                let (server, open) = (server.clone(), open.clone());
+                open.fetch_add(1, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    web_connection(stream, &server);
+                    open.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+            Ok(_) => {} // Too many: dropped, the browser retries.
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                log(&format!("web server: accept: {e}"));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+}
+
+fn web_connection<G: Gpio>(mut stream: TcpStream, server: &Mutex<Server<G, Files>>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    let len = loop {
+        if let Some(n) = plc_vm::web::request_len(&buf) {
+            break n;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    };
+    // Answered between two cycles: the scan loop holds the lock while it runs one.
+    let answer = server.lock().unwrap().web_request(&buf[..len]);
+    let _ = stream.write_all(&answer);
+}
+
+/// The Pi's IPv4 address on the network (the one of the default route), if it has one.
+fn local_ipv4() -> Option<std::net::Ipv4Addr> {
+    // Connecting a UDP socket sends nothing; it only picks the route and the local address.
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(a) if !a.is_unspecified() => Some(a),
+        _ => None,
+    }
 }
 
 fn main() {

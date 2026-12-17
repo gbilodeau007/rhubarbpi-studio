@@ -160,6 +160,8 @@ pub enum StdFb {
     System,
     /// Technology object: serial (RS232) telegrams.
     Serial,
+    /// Technology object: web server showing and changing tags.
+    WebServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

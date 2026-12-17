@@ -1,0 +1,159 @@
+//! Wi-Fi and the web server of a TPO_WebServer, on a Pico W or Pico 2 W (built with
+//! the `wifi` feature).
+//!
+//! The CYW43439 Wi-Fi chip hangs off GPIO23 (power), 24 (data), 25 (chip select) and
+//! 29 (clock), driven by PIO1 and DMA channel 0. Nothing is switched on until a
+//! program with a web server is loaded: the firmware then starts the chip, joins the
+//! program's Wi-Fi network, gets an address by DHCP and serves the page. A new
+//! program with other Wi-Fi settings makes it join again. The onboard LED (on the
+//! Wi-Fi chip) is on while the Pico is connected.
+//!
+//! Requests are answered between PLC cycles: the scan and the server share the
+//! executor, so the server only runs while the scan waits for its next cycle.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use cyw43::JoinOptions;
+use cyw43_pio::{PioSpi, DEFAULT_CLOCK_DIVIDER};
+use embassy_futures::join::{join, join4};
+use embassy_futures::select::{select, Either};
+use embassy_net::tcp::TcpSocket;
+use embassy_net::{Stack, StackResources};
+use embassy_rp::gpio::{Level, Output};
+use embassy_rp::peripherals::{DMA_CH0, PIN_23, PIN_24, PIN_25, PIN_29, PIO1};
+use embassy_rp::pio::Pio;
+use embassy_rp::{bind_interrupts, dma, pio, Peri};
+use embassy_time::{Duration, Timer};
+use embedded_io_async::Write;
+use plc_link::server::{Server, Storage};
+use plc_vm::runtime::Gpio;
+
+bind_interrupts!(struct Irqs {
+    PIO1_IRQ_0 => pio::InterruptHandler<PIO1>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+});
+
+/// What the Wi-Fi chip is wired to.
+pub struct Pins {
+    pub pio: Peri<'static, PIO1>,
+    pub dma: Peri<'static, DMA_CH0>,
+    pub pwr: Peri<'static, PIN_23>,
+    pub dio: Peri<'static, PIN_24>,
+    pub cs: Peri<'static, PIN_25>,
+    pub clk: Peri<'static, PIN_29>,
+}
+
+/// Requests served at the same time.
+const SOCKETS: usize = 2;
+
+/// Runs Wi-Fi and the web server for as long as the firmware runs.
+pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins) {
+    // Nothing to do until a program wants a web server.
+    while server.borrow().web().is_none() {
+        Timer::after_millis(500).await;
+    }
+    let fw = cyw43::aligned_bytes!("../cyw43-firmware/43439A0.bin");
+    let clm = include_bytes!("../cyw43-firmware/43439A0_clm.bin");
+    let nvram = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/nvram.bin"));
+
+    let pwr = Output::new(pins.pwr, Level::Low);
+    let cs = Output::new(pins.cs, Level::High);
+    let mut pio = Pio::new(pins.pio, Irqs);
+    let spi = PioSpi::new(&mut pio.common, pio.sm0, DEFAULT_CLOCK_DIVIDER, pio.irq0, cs, pins.dio, pins.clk, dma::Channel::new(pins.dma, Irqs));
+    let mut state = cyw43::State::new();
+    let (device, mut control, chip) = cyw43::new(&mut state, pwr, spi, fw, nvram).await;
+    let mut resources = StackResources::<{ SOCKETS + 2 }>::new();
+    let (stack, mut net) = embassy_net::new(device, embassy_net::Config::dhcpv4(Default::default()), &mut resources, seed());
+
+    // Joins the program's network, and again whenever it changes or the link is lost.
+    let wifi = async {
+        control.init(clm).await;
+        control.set_power_management(cyw43::PowerManagementMode::PowerSave).await;
+        let mut joined: Option<(String, String)> = None;
+        let mut down_for = 0u32;
+        let mut led = false;
+        loop {
+            let want = server.borrow().web().map(|w| (w.ssid.clone(), w.password.clone())).filter(|w| !w.0.is_empty());
+            if want != joined || down_for >= 10 {
+                if joined.take().is_some() {
+                    control.leave().await;
+                }
+                down_for = 0;
+                if let Some((ssid, password)) = &want {
+                    let opts = if password.is_empty() { JoinOptions::new_open() } else { JoinOptions::new(password.as_bytes()) };
+                    match control.join(ssid, opts).await {
+                        Ok(()) => joined = want.clone(),
+                        // Wrong password, or the network is out of reach: try again soon.
+                        Err(_) => Timer::after_secs(5).await,
+                    }
+                }
+            }
+            let cfg = stack.config_v4();
+            let up = joined.is_some() && stack.is_link_up() && cfg.is_some();
+            let ip = cfg.map_or(0, |c| u32::from(c.address.address()));
+            server.borrow_mut().set_network(up, if up { ip } else { 0 });
+            down_for = if joined.is_some() && !stack.is_link_up() { down_for + 1 } else { 0 };
+            if led != up {
+                led = up;
+                control.gpio_set(0, up).await;
+            }
+            Timer::after_secs(1).await;
+        }
+    };
+
+    let http = || async {
+        let (mut rx, mut tx) = ([0u8; 1024], [0u8; 2048]);
+        let mut req = Vec::new();
+        loop {
+            serve_one(stack, server, &mut rx, &mut tx, &mut req).await;
+        }
+    };
+    join4(chip.run(), net.run(), wifi, join(http(), http())).await;
+}
+
+/// Waits for one connection on the program's port and answers its request.
+async fn serve_one<G: Gpio, S: Storage>(stack: Stack<'_>, server: &RefCell<Server<G, S>>, rx: &mut [u8], tx: &mut [u8], req: &mut Vec<u8>) {
+    let Some(port) = server.borrow().web().map(|w| w.port) else {
+        Timer::after_millis(500).await;
+        return;
+    };
+    let mut sock = TcpSocket::new(stack, rx, tx);
+    sock.set_timeout(Some(Duration::from_secs(5)));
+    // Gives up now and then, to follow a new program's port.
+    match select(sock.accept(port), Timer::after_secs(2)).await {
+        Either::First(Ok(())) => {}
+        Either::First(Err(_)) => {
+            Timer::after_millis(100).await;
+            return;
+        }
+        Either::Second(()) => return,
+    }
+    req.clear();
+    let mut buf = [0u8; 512];
+    let len = loop {
+        if let Some(n) = plc_vm::web::request_len(req) {
+            break Some(n);
+        }
+        match sock.read(&mut buf).await {
+            Ok(0) | Err(_) => break None,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    };
+    if let Some(n) = len {
+        let answer = server.borrow_mut().web_request(&req[..n]);
+        if sock.write_all(&answer).await.is_ok() {
+            let _ = sock.flush().await;
+        }
+    }
+    sock.close();
+    // Lets the FIN go out before the socket is dropped.
+    let _ = select(sock.flush(), Timer::after_millis(500)).await;
+    sock.abort();
+}
+
+/// A random seed for the network stack, from the ring oscillator's jitter.
+fn seed() -> u64 {
+    let rosc = embassy_rp::pac::ROSC;
+    (0..64).fold(0u64, |s, _| (s << 1) | rosc.randombit().read().randombit() as u64)
+}

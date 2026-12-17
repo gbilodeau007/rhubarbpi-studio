@@ -24,6 +24,8 @@ pub enum TpoType {
     NeoPixel,
     /// Serial (RS232) telegrams of words between DBs and another device.
     Serial,
+    /// Web server: a page showing tags, some of them writable.
+    WebServer,
 }
 
 /// One configuration value of a TPO.
@@ -234,16 +236,37 @@ const SERIAL_OUTPUTS: &[TpoPin] = &[
     pin("SentCount", "DInt", "Telegrams sent."),
 ];
 
+const WEB_PARAMS: &[TpoParam] = &[
+    param("Port", "Int", "80", "TCP", "TCP port of the page: 80 is the browser's default. On a Raspberry Pi, a port below 1024 needs the runtime to run as root (it does as a service)."),
+    param("PinCode", "DInt", "0", "", "PIN asked on the page before a value is changed, up to 8 digits. 0 = no PIN. After 5 wrong PINs, changes are refused for 30 s."),
+];
+const WEB_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the page works. FALSE: it says the server is off, and refuses changes.")];
+const WEB_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the device is on the network."),
+    pin("Written", "Bool", "TRUE for one call after a value was changed from the page."),
+    pin("Requests", "DInt", "Requests answered (page loads and refreshes)."),
+    pin("Writes", "DInt", "Values changed from the page."),
+    pin("Address", "DWord", "The device's IPv4 address, e.g. 16#C0A80105 = 192.168.1.5; 0 while not connected."),
+];
+
 impl TpoType {
-    pub const ALL: [TpoType; 7] =
-        [TpoType::Rfg, TpoType::RcServo, TpoType::Stepper, TpoType::EncDial, TpoType::EncPos, TpoType::NeoPixel, TpoType::Serial];
+    pub const ALL: [TpoType; 8] = [
+        TpoType::Rfg,
+        TpoType::RcServo,
+        TpoType::Stepper,
+        TpoType::EncDial,
+        TpoType::EncPos,
+        TpoType::NeoPixel,
+        TpoType::Serial,
+        TpoType::WebServer,
+    ];
 
     /// The I/O channel it works with, and which pin connects to which of the
     /// channel's addresses (by the role [`crate::io::IoChannel::addresses`] gives).
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg => None,
+            TpoType::Rfg | TpoType::WebServer => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -263,6 +286,7 @@ impl TpoType {
             TpoType::EncPos => "TPO_EncPos",
             TpoType::NeoPixel => "TPO_NeoPixel",
             TpoType::Serial => "TPO_Serial",
+            TpoType::WebServer => "TPO_WebServer",
         }
     }
 
@@ -279,6 +303,7 @@ impl TpoType {
             TpoType::EncPos => "Encoder, motor/machine position",
             TpoType::NeoPixel => "NeoPixel LED string",
             TpoType::Serial => "Serial communication (RS232)",
+            TpoType::WebServer => "Web server",
         }
     }
 
@@ -292,6 +317,7 @@ impl TpoType {
             TpoType::EncPos => "EncPos",
             TpoType::NeoPixel => "Strip",
             TpoType::Serial => "Serial",
+            TpoType::WebServer => "Web",
         }
     }
 
@@ -327,6 +353,12 @@ impl TpoType {
                  converter such as a MAX3232). Send sends the words of SendDB; good telegrams received are copied into \
                  RecvDB. Each telegram carries a checksum; bad ones are counted and dropped."
             }
+            TpoType::WebServer => {
+                "Serves a web page with the tags you list below, refreshed every second, so a phone or PC on the same \
+                 network can watch the machine. Tags marked writable can be changed from the page while the PLC is in \
+                 RUN, optionally behind a PIN. The same values are available as JSON at /api/tags. Plain HTTP: use it on \
+                 a network you trust."
+            }
         }
     }
 
@@ -339,6 +371,7 @@ impl TpoType {
             TpoType::EncPos => ENCPOS_PARAMS,
             TpoType::NeoPixel => NEO_PARAMS,
             TpoType::Serial => SERIAL_PARAMS,
+            TpoType::WebServer => WEB_PARAMS,
         }
     }
 
@@ -355,6 +388,7 @@ impl TpoType {
             TpoType::EncPos => ENCPOS_INPUTS,
             TpoType::NeoPixel => NEO_INPUTS,
             TpoType::Serial => SERIAL_INPUTS,
+            TpoType::WebServer => WEB_INPUTS,
         }
     }
 
@@ -367,6 +401,7 @@ impl TpoType {
             TpoType::EncPos => ENCPOS_OUTPUTS,
             TpoType::NeoPixel => NEO_OUTPUTS,
             TpoType::Serial => SERIAL_OUTPUTS,
+            TpoType::WebServer => WEB_OUTPUTS,
         }
     }
 
@@ -375,7 +410,7 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Run",
             TpoType::RcServo | TpoType::Stepper => "Move",
-            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial => "Enable",
+            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial | TpoType::WebServer => "Enable",
         }
     }
 
@@ -388,6 +423,7 @@ impl TpoType {
             TpoType::EncPos => "Homed",
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
+            TpoType::WebServer => "Active",
         }
     }
 
@@ -411,6 +447,7 @@ impl TpoType {
             TpoType::Serial => format!(
                 "// Send every second; the answer lands in RecvDB:\n\"{instance}\"(Enable := TRUE, Send := \"_Clock_1s\",\n    Valid => \"Link_OK\", BadCount => \"Link_Errors\");"
             ),
+            TpoType::WebServer => format!("\"{instance}\"(Enable := TRUE, Active => \"Web_OK\");"),
         }
     }
 }

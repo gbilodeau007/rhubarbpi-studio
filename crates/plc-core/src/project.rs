@@ -400,12 +400,59 @@ pub enum DataBlock {
         fb: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         start: Vec<StartValue>,
+        /// A TPO_WebServer's page: the tags it shows and the Wi-Fi it joins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web: Option<WebPage>,
     },
+}
+
+/// What a TPO_WebServer shows, and the Wi-Fi network a Pico W joins for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WebPage {
+    #[serde(default)]
+    pub tags: Vec<WebTag>,
+    /// Wi-Fi network name (Pico W). A Raspberry Pi uses its own network settings.
+    #[serde(default)]
+    pub ssid: String,
+    /// Wi-Fi password (Pico W); empty for an open network. Kept in the project file
+    /// and sent to the device with the program.
+    #[serde(default)]
+    pub password: String,
+}
+
+/// One value on a web server's page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WebTag {
+    /// A tag, address or DB member, as in watch tables: `"Motor"`, `"Data".level`.
+    pub operand: String,
+    /// What the page calls it; empty: the operand.
+    #[serde(default)]
+    pub label: String,
+    /// Whether it can be changed from the page.
+    #[serde(default)]
+    pub writable: bool,
+}
+
+impl WebTag {
+    /// The name shown on the page and used by /api/write.
+    pub fn shown_name(&self) -> String {
+        let l = self.label.trim();
+        if l.is_empty() { self.operand.trim().replace('"', "") } else { l.to_string() }
+    }
 }
 
 impl DataBlock {
     pub fn instance(fb: &str) -> Self {
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new() }
+        let web = (crate::tpo::TpoType::from_fb(fb) == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web }
+    }
+
+    /// The page of a TPO_WebServer.
+    pub fn web(&self) -> Option<&WebPage> {
+        match self {
+            DataBlock::Instance { web, .. } => web.as_ref(),
+            _ => None,
+        }
     }
 
     /// The technology object this DB is, if it is one.
@@ -631,7 +678,14 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb, .. }) if fb == old => *fb = new.to_string(),
+                BlockKind::Db(DataBlock::Instance { fb, web, .. }) => {
+                    if fb == old {
+                        *fb = new.to_string();
+                    }
+                    for t in web.iter_mut().flat_map(|w| w.tags.iter_mut()) {
+                        fix_text(&mut t.operand);
+                    }
+                }
                 BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
                 _ => {}
             }
@@ -734,6 +788,11 @@ impl Project {
             .find(|sv| sv.name.eq_ignore_ascii_case(name))
             .map(|sv| sv.value.trim().to_string())
             .or_else(|| db.tpo()?.params().iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.default.to_string()))
+    }
+
+    /// The TPO_WebServer instance DBs.
+    pub fn web_servers(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::WebServer))).collect()
     }
 
     /// The DB with this number.

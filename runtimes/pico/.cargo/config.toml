@@ -1,4 +1,7 @@
 # Pico (RP2040):   cargo build --release
 # Pico 2 (RP2350): cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350
+# Pico W:          cargo build --release --features wifi
+# Pico 2 W:        cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350,wifi
+# (wifi needs the CYW43439 files in cyw43-firmware/: see the README there)
 [build]
 target = "thumbv6m-none-eabi"

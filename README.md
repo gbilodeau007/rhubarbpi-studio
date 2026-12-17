@@ -134,7 +134,13 @@ cargo build --release                                          # Pico (RP2040)
 python3 uf2.py target/thumbv6m-none-eabi/release/plc-runtime-pico plc-pico.uf2
 cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350   # Pico 2
 python3 uf2.py target/thumbv8m.main-none-eabihf/release/plc-runtime-pico plc-pico2.uf2
+cargo build --release --features wifi                          # Pico W: Wi-Fi for TPO_WebServer
+python3 uf2.py target/thumbv6m-none-eabi/release/plc-runtime-pico plc-picow.uf2
+cargo build --release --target thumbv8m.main-none-eabihf --no-default-features --features rp2350,wifi   # Pico 2 W
+python3 uf2.py target/thumbv8m.main-none-eabihf/release/plc-runtime-pico plc-pico2w.uf2
 ```
+
+The Wi-Fi builds need the CYW43439 firmware files in `runtimes/pico/cyw43-firmware` (see the README there).
 
 Hold BOOTSEL while plugging in the Pico and copy the `.uf2` file onto the drive that appears.
 The Pico then shows up as a USB serial port (`/dev/ttyACM0`); your user must be in the `dialout` group.
@@ -143,7 +149,8 @@ On the Pico, the program is stored in the last 52 KiB of flash (132 KiB on the P
 Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM, servo outputs, quadrature encoders
 and stepper drivers. Encoders and steppers run on the Pico's second core, so the PLC scan never makes them miss a
 count or a step.
-Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The Pico W's wireless chip is not used.
+Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pico 2. The wireless chip of a Pico W
+or Pico 2 W is used only by the Wi-Fi firmware, and only once a program with a web server is downloaded.
 
 ## What the IDE does
 
@@ -250,9 +257,22 @@ Limits: 48 KiB program and 48 KiB PLC memory on the Pico; 128 KiB each on the Pi
     low byte first). A telegram with the wrong length, checksum or framing, or cut off for longer than 20
     character times (at least 50 ms), counts as bad and leaves RecvDB as it was. Needs firmware or a Pi runtime
     newer than v0.2.0.
+  - **Web server (`TPO_WebServer`):** serves a page listing the tags you choose (tags, DB members, addresses),
+    refreshed every second, for a phone or PC on the same network. Tags marked writable get a field (TRUE/FALSE
+    buttons for a Bool) to change them; changes land between two PLC cycles, only in RUN and while Enable is
+    TRUE. PinCode (up to 8 digits) asks for a PIN before a change; after 5 wrong PINs, changes are refused for
+    30 s. Port is 80 by default. Outputs: Active (on the network), Written (one call after a change), Requests,
+    Writes, and Address (the IPv4 address, 16#C0A80105 = 192.168.1.5). The same values are JSON at `/api/tags`;
+    `POST /api/write` with `tag=<name>&value=<v>&pin=<PIN>` changes one. One web server per program, on a
+    Raspberry Pi (on its own network connection), or on a Pico W or Pico 2 W, which joins the Wi-Fi network set
+    on the object's page (the password is saved in the project and sent with the program) and lights its LED
+    while connected. It is plain HTTP without login: use it on a network you trust. Needs a Pi runtime newer
+    than v0.2.0, or the Pico W firmware (`--features wifi`).
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
     move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
-    loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad.
+    loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad; the web
+    server's page is served on this computer (http://127.0.0.1, on port 8080 if the object's port can't be used),
+    with a link in the simulation panel.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 

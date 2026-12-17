@@ -36,7 +36,10 @@ pub struct Diagnostic {
 }
 
 /// Standard function blocks that may be declared as multi-instances.
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial"];
+/// Most tags on a web server's page (as the runtimes accept).
+pub const MAX_WEB_TAGS: usize = 64;
+
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -162,6 +165,55 @@ impl<'a> Checker<'a> {
                     addrs.push((a, &t.name));
                 }
                 Err(e) => self.err(Location::Tags, &detail, e.to_string()),
+            }
+        }
+    }
+
+    /// The settings and page of a TPO_WebServer.
+    fn web_object(&mut self, b: &Block, loc: &Location, page: Option<&crate::project::WebPage>) {
+        let dev = self.p.device;
+        if !dev.has_network() {
+            self.err(loc.clone(), "", format!("the {} has no network; a web server needs a Pico W, Pico 2 W or a Raspberry Pi", dev.label()));
+        }
+        if self.p.web_servers().len() > 1 {
+            self.err(loc.clone(), "", "a program can have only one web server");
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        match int("Port") {
+            Some(v) if !(1..=65535).contains(&v) => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            None => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            Some(v) if dev.family() == crate::io::Family::RaspberryPi && v as u16 == self.p.connection.port => {
+                self.err(loc.clone(), "Port", format!("port {v} is the one the IDE connects to"))
+            }
+            _ => {}
+        }
+        match int("PinCode") {
+            Some(v) if (0..=99_999_999).contains(&v) => {}
+            _ => self.err(loc.clone(), "PinCode", "must be 0 (no PIN) or a PIN of up to 8 digits"),
+        }
+        let empty = crate::project::WebPage::default();
+        let page = page.unwrap_or(&empty);
+        if page.tags.is_empty() {
+            self.warn(loc.clone(), "", "the page shows no tags yet; add them on the object's page");
+        }
+        if page.tags.len() > MAX_WEB_TAGS {
+            self.err(loc.clone(), "", format!("{} tags; a page shows at most {MAX_WEB_TAGS}", page.tags.len()));
+        }
+        let mut names = HashSet::new();
+        for (i, t) in page.tags.iter().enumerate() {
+            let detail = format!("tag {}", i + 1);
+            if t.operand.trim().is_empty() {
+                self.err(loc.clone(), &detail, "no operand");
+            } else if !names.insert(t.shown_name().to_ascii_lowercase()) {
+                self.err(loc.clone(), &detail, format!("the page already has a tag called {}", t.shown_name()));
+            }
+        }
+        if dev.has_wifi_chip() {
+            if page.ssid.trim().is_empty() {
+                self.err(loc.clone(), "Wi-Fi", "set the name (SSID) of the Wi-Fi network to join");
+            }
+            if !page.password.is_empty() && !(8..=63).contains(&page.password.len()) {
+                self.err(loc.clone(), "Wi-Fi", "a WPA2 password has 8 to 63 characters (leave it empty for an open network)");
             }
         }
     }
@@ -383,7 +435,7 @@ impl<'a> Checker<'a> {
         let ty = b.block_type();
         match &b.kind {
             BlockKind::Db(DataBlock::Global { vars }) => self.var_list(&loc, "", vars, false),
-            BlockKind::Db(DataBlock::Instance { fb, start }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -413,6 +465,11 @@ impl<'a> Checker<'a> {
                 }
                 if tpo == Some(crate::tpo::TpoType::Serial) {
                     self.serial_object(b, &loc);
+                }
+                if tpo == Some(crate::tpo::TpoType::WebServer) {
+                    self.web_object(b, &loc, web.as_ref());
+                } else if web.is_some() {
+                    self.err(loc.clone(), "", "only a web server has a page");
                 }
             }
             BlockKind::Ob { event, code } => {

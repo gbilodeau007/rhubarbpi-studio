@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod serial;
 pub mod stdfb;
 pub mod vm;
+pub mod web;
 
 pub use ops::*;
 pub use plc::{Mode, Plc, PlcFault};

@@ -15,6 +15,8 @@ bench = false
 default = ["rp2040"]
 rp2040 = ["embassy-rp/rp2040"]
 rp2350 = ["embassy-rp/rp235xa"]
+# Pico W / Pico 2 W: Wi-Fi and the web server of TPO_WebServer.
+wifi = ["dep:cyw43", "dep:cyw43-pio", "dep:embassy-net"]
 
 
 [dependencies]
@@ -30,6 +32,9 @@ cortex-m = { version = "0.7", features = ["inline-asm"] }
 cortex-m-rt = "0.7"
 panic-halt = "1"
 embedded-io-async = "0.7"
+cyw43 = { version = "0.7", optional = true }
+cyw43-pio = { version = "0.10", optional = true }
+embassy-net = { version = "0.9", features = ["tcp", "dhcpv4", "proto-ipv4", "medium-ethernet"], optional = true }
 
 [profile.release]
 opt-level = "s"

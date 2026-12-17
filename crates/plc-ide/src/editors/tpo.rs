@@ -50,6 +50,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         );
         ui.add_space(4.0);
         config_table(ui, &pal, p, id, t, &name, ctx);
+        if t == TpoType::WebServer {
+            ui.add_space(10.0);
+            web_page(ui, &pal, p, id, &name, ctx);
+        }
         let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
             linked_pin(ui, &pal, p, id, t, &name, ctx);
@@ -240,6 +244,24 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
             painter.arrow(Pos2::new(pic.right(), ay), Vec2::new(-pic.width() * 0.4, 0.0), stroke);
             painter.text(Pos2::new(pic.right(), ay + 9.0), Align2::RIGHT_CENTER, "RX: RecvDB", FontId::proportional(10.0), pal.muted);
         }
+        TpoType::WebServer => {
+            // A browser window with a small table of values.
+            let win = pic.shrink2(Vec2::new(pic.width() * 0.12, 0.0));
+            painter.rect_stroke(win, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            let bar = Rect::from_min_max(win.min, Pos2::new(win.right(), win.top() + 11.0));
+            painter.line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, pal.muted));
+            for i in 0..3 {
+                painter.circle_filled(Pos2::new(bar.left() + 7.0 + i as f32 * 7.0, bar.center().y), 2.0, pal.muted);
+            }
+            painter.text(Pos2::new(bar.left() + 30.0, bar.center().y), Align2::LEFT_CENTER, "http://", FontId::proportional(8.0), pal.muted);
+            let rows = [("Speed", "1450"), ("Running", "TRUE"), ("Level", "72.5")];
+            for (i, (n, v)) in rows.iter().enumerate() {
+                let y = bar.bottom() + 7.0 + i as f32 * 12.0;
+                painter.text(Pos2::new(win.left() + 8.0, y), Align2::LEFT_CENTER, *n, FontId::proportional(9.0), pal.text);
+                let c = if *v == "TRUE" { pal.live_on } else { pal.literal };
+                painter.text(Pos2::new(win.right() - 8.0, y), Align2::RIGHT_CENTER, *v, FontId::monospace(9.0), c);
+            }
+        }
         TpoType::NeoPixel => {
             // A strip of LEDs in rainbow colours, with the data line in.
             let n = 8;
@@ -260,6 +282,106 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
 pub fn hue_rgb(h: f32) -> [u8; 3] {
     let c = egui::ecolor::Hsva::new(h, 1.0, 1.0, 1.0).to_srgb();
     [c[0], c[1], c[2]]
+}
+
+/// The web server's page: the tags it shows, and the Wi-Fi a Pico W joins.
+fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    use plc_core::project::{WebPage, WebTag};
+    let device = p.device;
+    let choices = super::tools::trendable_operands(p);
+    let port = p.block(id).and_then(|b| Project::start_value(b, "Port")).unwrap_or_else(|| "80".into());
+    let host = p.connection.host.trim().to_string();
+    let Some(BlockKind::Db(DataBlock::Instance { web, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let page = web.get_or_insert_with(WebPage::default);
+    let url = |host: &str| if port.trim() == "80" { format!("http://{host}/") } else { format!("http://{host}:{}/", port.trim()) };
+
+    ui.heading("Network");
+    if device.has_wifi_chip() {
+        ui.label("The Pico W joins this Wi-Fi network (2.4 GHz, WPA2 or open) when the program is downloaded, and gets its address by DHCP.");
+        egui::Grid::new(("web_wifi", name)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            ui.label("Network (SSID)");
+            ui.add(TextEdit::singleline(&mut page.ssid).desired_width(220.0).hint_text("e.g. Workshop"));
+            ui.end_row();
+            ui.label("Password");
+            ui.add(TextEdit::singleline(&mut page.password).password(true).desired_width(220.0).hint_text("empty for an open network"));
+            ui.end_row();
+        });
+        ui.label(RichText::new("The password is saved in the project file and stored on the Pico with the program.").weak().small());
+    } else if device.has_network() {
+        ui.label(format!(
+            "The Raspberry Pi serves the page on its own network connection (Ethernet or Wi-Fi as set up in Raspberry Pi OS): {}",
+            url(if host.is_empty() { "<pi-address>" } else { &host })
+        ));
+    } else {
+        ui.label(RichText::new(format!("⚠ The {} has no network. Pick a Pico W, Pico 2 W or a Raspberry Pi in the device configuration.", device.label())).color(pal.warning));
+    }
+    if let Some(live) = ctx.live {
+        let addr = live.watch(&format!("\"{name}\".Address")).ok().and_then(|v| {
+            let v = v.trim().replace('_', "");
+            match v.strip_prefix("16#") {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => v.parse().ok(),
+            }
+        });
+        ui.horizontal(|ui| {
+            if live.source() == "simulation" {
+                ui.label(RichText::new("In the simulation, the page is served on this computer: see the link in the simulation panel.").weak());
+            } else if let Some(a) = addr.filter(|a| *a != 0) {
+                let ip = std::net::Ipv4Addr::from(a).to_string();
+                ui.label("The page is at");
+                ui.hyperlink_to(url(&ip), url(&ip));
+            } else {
+                ui.label(RichText::new("Not on the network yet (Address is 0), or the program doesn't call the object.").weak());
+            }
+        });
+    }
+
+    ui.add_space(8.0);
+    ui.heading("Tags on the page");
+    ui.label("Values are refreshed every second. Writable tags get a field (or TRUE/FALSE buttons) on the page; changes are taken between two cycles, only in RUN.");
+    let mut remove = None;
+    let mut picked = false;
+    egui::Grid::new(("web_tags", name)).num_columns(6).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+        for h in ["Operand", "Name on the page", "Writable", "Online", "", ""] {
+            ui.label(RichText::new(h).weak());
+        }
+        ui.end_row();
+        for (i, t) in page.tags.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut t.operand).font(FontId::monospace(13.0)).hint_text("\"Tag\", \"DB\".x").desired_width(200.0));
+                if super::tools::pick_operand(ui, ("web_operand", i), &mut t.operand, &choices) {
+                    picked = true;
+                }
+            });
+            let shown = WebTag { label: String::new(), ..t.clone() }.shown_name();
+            ui.add(TextEdit::singleline(&mut t.label).hint_text(shown).desired_width(140.0));
+            if ui.checkbox(&mut t.writable, "").on_hover_text("Can be changed from the page").changed() {
+                picked = true;
+            }
+            let v = if t.operand.trim().is_empty() { None } else { ctx.live.map(|o| o.watch(t.operand.trim())) };
+            live_text(ui, pal, v);
+            ui.label(if t.writable { RichText::new("✎").color(pal.warning) } else { RichText::new("") }).on_hover_text("Writable from the page");
+            if ui.small_button("✕").on_hover_text("Remove from the page").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        page.tags.remove(i);
+        ctx.discrete = true;
+    }
+    if picked {
+        ctx.discrete = true;
+    }
+    ui.horizontal(|ui| {
+        let full = page.tags.len() >= plc_core::validate::MAX_WEB_TAGS;
+        if ui.add_enabled(!full, egui::Button::new("➕ Add tag")).clicked() {
+            page.tags.push(WebTag::default());
+            ctx.discrete = true;
+        }
+        ui.label(RichText::new("The page is plain HTTP, without login: anyone on the network can see it. Set PinCode to protect changes.").weak().small());
+    });
 }
 
 /// Picks the channel this object works on (its Pin start value): a NeoPixel string,

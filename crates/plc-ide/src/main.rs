@@ -9,6 +9,7 @@ mod editors;
 mod history;
 mod library;
 mod sim;
+mod sim_web;
 mod style;
 mod tree;
 mod widgets;

@@ -11,11 +11,14 @@ extern crate alloc;
 
 mod leds;
 mod uarts;
+#[cfg(feature = "wifi")]
+mod wifi;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use embassy_executor::Spawner;
+#[cfg(not(feature = "wifi"))]
 use embassy_futures::join::join3;
 use embassy_rp::adc::{self, Adc, Channel as AdcChannel};
 use embassy_rp::bind_interrupts;
@@ -44,15 +47,25 @@ bind_interrupts!(struct Irqs {
 
 #[cfg(not(feature = "rp2350"))]
 mod chip {
+    #[cfg(not(feature = "wifi"))]
     pub const NAME: &str = "Raspberry Pi Pico (RP2040)";
+    #[cfg(feature = "wifi")]
+    pub const NAME: &str = "Raspberry Pi Pico W (RP2040)";
     pub const FLASH_SIZE: usize = 2 * 1024 * 1024;
+    // Wi-Fi's buffers and state take their share of the 256 KiB.
+    #[cfg(not(feature = "wifi"))]
     pub const HEAP: usize = 192 * 1024;
+    #[cfg(feature = "wifi")]
+    pub const HEAP: usize = 160 * 1024;
     pub const MAX_IMAGE: u32 = 48 * 1024;
     pub const MAX_MEM: u32 = 48 * 1024;
 }
 #[cfg(feature = "rp2350")]
 mod chip {
+    #[cfg(not(feature = "wifi"))]
     pub const NAME: &str = "Raspberry Pi Pico 2 (RP2350)";
+    #[cfg(feature = "wifi")]
+    pub const NAME: &str = "Raspberry Pi Pico 2 W (RP2350)";
     pub const FLASH_SIZE: usize = 4 * 1024 * 1024;
     pub const HEAP: usize = 400 * 1024;
     pub const MAX_IMAGE: u32 = 128 * 1024;
@@ -386,6 +399,8 @@ async fn main(_spawner: Spawner) {
     // SAFETY: the stack is only handed to core 1, once.
     spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, fast_loop);
 
+    #[cfg(feature = "wifi")]
+    let wifi_pins = wifi::Pins { pio: p.PIO1, dma: p.DMA_CH0, pwr: p.PIN_23, dio: p.PIN_24, cs: p.PIN_25, clk: p.PIN_29 };
     let Pio { common, sm0, sm1, sm2, sm3, .. } = Pio::new(p.PIO0, Irqs);
     let hw = PicoGpio {
         pins: core::array::from_fn(|_| PinUse::Free),
@@ -463,5 +478,8 @@ async fn main(_spawner: Spawner) {
         }
     };
 
+    #[cfg(not(feature = "wifi"))]
     join3(usb.run(), plc, link).await;
+    #[cfg(feature = "wifi")]
+    embassy_futures::join::join4(usb.run(), plc, link, wifi::run(&server, wifi_pins)).await;
 }

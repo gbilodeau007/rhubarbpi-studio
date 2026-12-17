@@ -229,8 +229,8 @@ fn fb_multi_instances_and_timers_in_st() {
     };
     let src = "#tmr(IN := #trig, PT := #t, Q => #q);\n#calls := #calls + 1;\n";
     p.add_block("Delay", 1, BlockKind::Fb { code: CodeBlock { interface: iface, body: Body::St(src.into()) } });
-    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new() }));
-    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new() }));
+    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None }));
+    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None }));
     let mut s = Sim::new(&p);
     assert_eq!(s.get("\"Dly1\".calls"), 7.0, "initial value of a static");
     s.set("\"A\"", 1.0);
@@ -261,7 +261,7 @@ fn ladder_contacts_coils_edges_and_boxes() {
     ] {
         tag(&mut p, n, t, a);
     }
-    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into(), start: Vec::new() }));
+    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into(), start: Vec::new(), web: None }));
     let mut add = FuncBox::new(BoxKind::Add);
     for (pin, op) in [("IN1", "\"Pulses\""), ("IN2", "1"), ("OUT", "\"Pulses\"")] {
         add.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
@@ -507,6 +507,7 @@ fn rfg_ramps_at_its_rates_and_limits() {
     let rfg = DataBlock::Instance {
         fb: "TPO_RFG".into(),
         start: vec![start("AccRate", "10.0"), start("DecRate", "20.0"), start("MaxValue", "50.0"), start("MinValue", "-50.0")],
+        web: None,
     };
     p.add_block("RFG_1", 1, BlockKind::Db(rfg));
     p.add_block("RFG_2", 2, BlockKind::Db(DataBlock::instance("TPO_RFG")));
@@ -644,11 +645,11 @@ fn tpo_parameters_match_the_vm_layout() {
 #[test]
 fn bad_start_values_are_reported() {
     let mut p = st_project(&[], "");
-    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("AccRate", "fast")] }));
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("AccRate", "fast")], web: None }));
     let e = errors(&p);
     assert!(e.iter().any(|e| e.detail.contains("AccRate")), "{e:?}");
     let mut p = st_project(&[], "");
-    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")] }));
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")], web: None }));
     let d = plc_core::validate::check(&p);
     assert!(d.iter().any(|d| d.message.contains("'Speed'")), "{d:?}");
 }
@@ -744,7 +745,7 @@ fn stepper_positions_exactly_jogs_and_homes() {
     }
     let cfg = ["StepsPerUnit=100.0", "MaxSpeed=10.0", "Acc=20.0", "Dec=20.0", "JogSpeed=1.0", "HomePos=2.0"];
     let start = cfg.iter().map(|kv| kv.split_once('=').map(|(k, v)| start(k, v)).unwrap()).collect();
-    p.add_block("Stepper_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_Stepper".into(), start }));
+    p.add_block("Stepper_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_Stepper".into(), start, web: None }));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
     let mut hw = FastHw::default();
@@ -824,7 +825,7 @@ fn encoder_dial_steps_a_value() {
         tag(&mut p, n, t, a);
     }
     let start = vec![start("Step", "0.5"), start("MinValue", "-1.0"), start("MaxValue", "2.0"), start("Initial", "1.0")];
-    p.add_block("Dial_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncDial".into(), start }));
+    p.add_block("Dial_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncDial".into(), start, web: None }));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
     let mut hw = FastHw::default();
@@ -883,7 +884,7 @@ fn encoder_position_and_speed() {
         tag(&mut p, n, t, a);
     }
     let start = vec![start("CountsPerUnit", "100.0"), start("HomePos", "10.0"), start("VelFilter", "0.0")];
-    p.add_block("EncPos_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncPos".into(), start }));
+    p.add_block("EncPos_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncPos".into(), start, web: None }));
     let mut s = Sim::new(&p);
     s.set("\"Cnt\"", -500.0);
     s.run(10);
@@ -922,7 +923,7 @@ fn neopixel_effects_reach_the_string() {
     p.io.push(IoChannel::new(4, IoMode::NeoPixel));
     p.reassign_io();
     let start = vec![start("Count", "4"), start("Brightness", "100.0"), start("Speed", "2.0"), start("Pin", "4")];
-    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start }));
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start, web: None }));
     assert!(plc_core::validate::check(&p).iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{:?}", plc_core::validate::check(&p));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
@@ -987,9 +988,9 @@ fn neopixel_pins_are_checked() {
     p.io.push(IoChannel::new(4, IoMode::NeoPixel));
     let errors = |p: &Project| validate(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
     assert!(errors(&p).iter().any(|m| m.contains("no TPO_NeoPixel has Pin = 4")));
-    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")] }));
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None }));
     assert!(errors(&p).is_empty(), "{:?}", errors(&p));
-    p.add_block("Strip_2", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")] }));
+    p.add_block("Strip_2", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None }));
     assert!(errors(&p).iter().any(|m| m.contains("2 TPO_NeoPixel objects")));
     // On a Pi, only SPI0 MOSI (GPIO10) can drive a string.
     let pi = plc_core::io::Device::RaspberryPi4;
@@ -1024,7 +1025,7 @@ fn serial_project(settings: &[(&str, &str)]) -> Project {
     }
     let mut sv = vec![start("Pin", "0"), start("Words", "3"), start("SendDB", "1"), start("RecvDB", "2")];
     sv.extend(settings.iter().map(|(n, v)| start(n, v)));
-    p.add_block("Link", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_Serial".into(), start: sv }));
+    p.add_block("Link", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_Serial".into(), start: sv, web: None }));
     let diags = plc_core::validate::check(&p);
     assert!(diags.iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{diags:?}");
     p
@@ -1329,4 +1330,112 @@ fn ladder_conv_box() {
     p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body =
         Body::Lad(vec![Network { elements: vec![LadElem::Box(b)], ..Default::default() }]);
     assert!(!errors(&p).is_empty());
+}
+
+fn web_project(device: plc_core::io::Device) -> Project {
+    let mut p = st_project(&[], "\"Web\"(Enable := \"En\", Active => \"Up\", Writes => \"Count\");\n\"Speed_x2\" := \"Data\".speed * 2;\n");
+    p.device = device;
+    for (n, t, a) in [("En", "Bool", "%M0.0"), ("Up", "Bool", "%M0.1"), ("Count", "DInt", "%MD4"), ("Speed_x2", "Int", "%MW8")] {
+        tag(&mut p, n, t, a);
+    }
+    p.add_block("Data", 1, BlockKind::Db(DataBlock::Global { vars: vec![VarDecl::new("speed", "Int"), VarDecl::new("level", "Real"), VarDecl::new("arr", "Array[1..3] of Int")] }));
+    let page = plc_core::project::WebPage {
+        tags: vec![
+            plc_core::project::WebTag { operand: "\"Data\".speed".into(), label: "Speed".into(), writable: true },
+            plc_core::project::WebTag { operand: "\"Speed_x2\"".into(), label: String::new(), writable: false },
+            plc_core::project::WebTag { operand: "\"Data\".level".into(), label: String::new(), writable: true },
+            plc_core::project::WebTag { operand: "\"En\"".into(), label: "Enabled".into(), writable: false },
+        ],
+        ssid: "Plant".into(),
+        password: "secret123".into(),
+    };
+    p.add_block("Web", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_WebServer".into(), start: vec![start("PinCode", "4321")], web: Some(page) }));
+    p
+}
+
+#[test]
+fn web_server_shows_and_writes_tags() {
+    use plc_core::validate::{check as validate, Severity};
+    use plc_vm::image::Image;
+    let p = web_project(plc_core::io::Device::PicoW);
+    let diags = validate(&p);
+    assert!(diags.iter().all(|d| d.severity != Severity::Error), "{diags:?}");
+    let s = Sim::new(&p);
+    let image = build_image(&p, &s.c).unwrap();
+    let bytes = image.encode();
+    let back = Image::decode(&bytes).unwrap();
+    assert_eq!(back, image);
+    let web = back.web.clone().unwrap();
+    assert_eq!((web.port, web.pin, web.ssid.as_str(), web.password.as_str()), (80, 4321, "Plant", "secret123"));
+    let names: Vec<_> = web.tags.iter().map(|t| (t.name.as_str(), t.type_name.as_str(), t.writable)).collect();
+    assert_eq!(names, [("Speed", "Int", true), ("Speed_x2", "Int", false), ("Data.level", "Real", true), ("Enabled", "Bool", false)]);
+
+    // On a device runtime.
+    let mut hw = plc_vm::runtime::NoGpio;
+    let mut rt = plc_vm::runtime::Runtime::load(back, 1, 1 << 20).unwrap();
+    rt.start(0, false, &mut hw).unwrap();
+    rt.set_network(true, 0xC0A8_0105);
+    let poke = |rt: &mut plc_vm::runtime::Runtime, op: &str, v: u64| {
+        let (a, ty) = s.c.resolve(op, None).unwrap();
+        rt.plc.vm.write(ty.vm_ty().unwrap(), a, v).unwrap();
+    };
+    let peek = |rt: &plc_vm::runtime::Runtime, op: &str| {
+        let (a, ty) = s.c.resolve(op, None).unwrap();
+        rt.plc.vm.read(ty.vm_ty().unwrap(), a).unwrap()
+    };
+    poke(&mut rt, "\"En\"", 1);
+    rt.poll(10, &mut hw);
+    assert_eq!(peek(&rt, "\"Up\""), 1);
+    assert_eq!(peek(&rt, "\"Web\".Address"), 0xC0A8_0105);
+    let post = |body: &str| format!("POST /api/write HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let ask = |rt: &mut plc_vm::runtime::Runtime, req: &str| String::from_utf8(rt.web_request(req.as_bytes(), 20)).unwrap();
+    assert!(ask(&mut rt, &post("tag=Speed&value=21&pin=1")).starts_with("HTTP/1.1 403"));
+    assert!(ask(&mut rt, &post("tag=Speed&value=21&pin=4321")).starts_with("HTTP/1.1 200"));
+    assert!(ask(&mut rt, &post("tag=Data.level&value=2.5&pin=4321")).starts_with("HTTP/1.1 200"));
+    assert!(ask(&mut rt, &post("tag=Speed_x2&value=1&pin=4321")).starts_with("HTTP/1.1 403"));
+    rt.poll(20, &mut hw);
+    assert_eq!(peek(&rt, "\"Speed_x2\""), 42);
+    assert_eq!(peek(&rt, "\"Count\""), 2);
+    let json = ask(&mut rt, "GET /api/tags HTTP/1.1\r\n\r\n");
+    assert!(json.ends_with(r#""tags":[{"name":"Speed","type":"Int","value":21,"writable":true},{"name":"Speed_x2","type":"Int","value":42,"writable":false},{"name":"Data.level","type":"Real","value":2.5,"writable":true},{"name":"Enabled","type":"Bool","value":true,"writable":false}]}"#), "{json}");
+}
+
+fn page(p: &mut Project) -> &mut plc_core::project::WebPage {
+    let BlockKind::Db(DataBlock::Instance { web: Some(w), .. }) = &mut p.blocks.iter_mut().find(|b| b.name == "Web").unwrap().kind else { panic!() };
+    w
+}
+
+#[test]
+fn web_server_settings_are_checked() {
+    use plc_core::validate::{check as validate, Severity};
+    let errors = |p: &Project| validate(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| format!("{} {}", d.detail, d.message)).collect::<Vec<_>>();
+    // A plain Pico has no network; a Raspberry Pi needs no Wi-Fi settings.
+    let e = errors(&web_project(plc_core::io::Device::Pico));
+    assert!(e.iter().any(|m| m.contains("has no network")), "{e:?}");
+    let mut p = web_project(plc_core::io::Device::RaspberryPi4);
+    page(&mut p).ssid.clear();
+    assert!(errors(&p).is_empty(), "{:?}", errors(&p));
+    let s = Sim::new(&p);
+    assert_eq!(build_image(&p, &s.c).unwrap().web.unwrap().ssid, "", "a Pi joins no Wi-Fi");
+    // Pico W: Wi-Fi name and password length.
+    let mut p = web_project(plc_core::io::Device::PicoW);
+    page(&mut p).ssid.clear();
+    page(&mut p).password = "short".into();
+    let e = errors(&p);
+    assert!(e.iter().any(|m| m.contains("SSID")) && e.iter().any(|m| m.contains("8 to 63")), "{e:?}");
+    // Duplicate names, operands that aren't single values or don't exist.
+    let mut p = web_project(plc_core::io::Device::PicoW);
+    page(&mut p).tags.push(plc_core::project::WebTag { operand: "%MW20".into(), label: "speed".into(), writable: false });
+    assert!(errors(&p).iter().any(|m| m.contains("already has a tag called speed")));
+    for (op, msg) in [("\"Data\".arr", "not a single value"), ("\"Nope\"", "unknown tag")] {
+        let mut p = web_project(plc_core::io::Device::PicoW);
+        page(&mut p).tags.push(plc_core::project::WebTag { operand: op.into(), label: String::new(), writable: false });
+        let s = Sim::new(&p);
+        let e = build_image(&p, &s.c).unwrap_err();
+        assert!(e.contains(msg), "{e}");
+    }
+    // Renaming a DB follows into the page.
+    let mut p = web_project(plc_core::io::Device::PicoW);
+    p.rename("Data", "Values");
+    assert_eq!(page(&mut p).tags[0].operand, "\"Values\".speed");
 }

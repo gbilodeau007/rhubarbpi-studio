@@ -126,6 +126,16 @@ impl Device {
         }
     }
 
+    /// Whether the device can be on a network (for the web server).
+    pub fn has_network(self) -> bool {
+        self.family() == Family::RaspberryPi || self.has_wifi_chip()
+    }
+
+    /// A Pico with the CYW43 Wi-Fi chip: the firmware joins a Wi-Fi network itself.
+    pub fn has_wifi_chip(self) -> bool {
+        matches!(self, Device::PicoW | Device::Pico2W)
+    }
+
     pub fn pin(self, gpio: u8) -> Option<PinInfo> {
         self.pins().into_iter().find(|p| p.gpio == gpio)
     }

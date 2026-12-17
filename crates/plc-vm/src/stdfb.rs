@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 16] = [
+    pub const ALL: [StdFb; 17] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -205,6 +205,7 @@ impl StdFb {
         StdFb::NeoPixel,
         StdFb::System,
         StdFb::Serial,
+        StdFb::WebServer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -226,6 +227,7 @@ impl StdFb {
             // Not an identifier, so no program can name it.
             StdFb::System => "SYS$TAGS",
             StdFb::Serial => "TPO_Serial",
+            StdFb::WebServer => "TPO_WebServer",
         }
     }
 
@@ -247,6 +249,7 @@ impl StdFb {
             StdFb::NeoPixel => (NEO_RAW + 3 * NEO_MAX as u32).next_multiple_of(8),
             StdFb::System => 8,
             StdFb::Serial => crate::serial::SIZE.next_multiple_of(8),
+            StdFb::WebServer => crate::web::SIZE,
         }
     }
 
@@ -266,6 +269,7 @@ impl StdFb {
             StdFb::NeoPixel => NEO,
             StdFb::System => &[],
             StdFb::Serial => crate::serial::FIELDS,
+            StdFb::WebServer => crate::web::FIELDS,
         }
     }
 
@@ -282,7 +286,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer => "Enable",
             StdFb::System => "",
         }
     }
@@ -297,6 +301,7 @@ impl StdFb {
             StdFb::EncPos => "Homed",
             StdFb::NeoPixel => "Active",
             StdFb::Serial => "Valid",
+            StdFb::WebServer => "Active",
             _ => "Q",
         }
     }
@@ -348,6 +353,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::NeoPixel => neopixel(m, at, now),
         StdFb::System => system(m, at, now),
         StdFb::Serial => crate::serial::execute(m, at, now),
+        StdFb::WebServer => crate::web::execute(m, at, now),
     }
 }
 

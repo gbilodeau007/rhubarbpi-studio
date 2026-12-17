@@ -37,6 +37,8 @@ pub struct Sim {
     pub leds: Vec<(u8, u32)>,
     /// Serial ports, with no device on the other end.
     pub serial: Vec<SimSerial>,
+    /// The web server's page, served on this computer.
+    pub web: Option<crate::sim_web::SimWeb>,
 }
 
 /// A serial port in the simulation. With loopback on, its telegrams come back to it,
@@ -119,6 +121,7 @@ impl Sim {
             steppers: Vec::new(),
             leds: Vec::new(),
             serial: Vec::new(),
+            web: None,
         };
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
             s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
@@ -128,6 +131,7 @@ impl Sim {
                 .filter(|p| matches!(p.kind, plc_vm::image::IoKind::Serial { .. }))
                 .map(|p| SimSerial { point: *p, loopback: true, incoming: Default::default() })
                 .collect();
+            s.web = image.web.map(crate::sim_web::SimWeb::start);
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
@@ -155,6 +159,8 @@ impl Sim {
         let period = self.period_ms;
         let inputs = self.plc.vm.mem[I_START as usize..(I_START + I_SIZE) as usize].to_vec();
         let loopback: Vec<(u8, bool)> = self.serial.iter().map(|p| (p.point.gpio, p.loopback)).collect();
+        // Frees the web server's port for the new program.
+        self.web = None;
         *self = Sim::with_inputs(compiled, project, Some(inputs));
         self.period_ms = period;
         for p in &mut self.serial {
@@ -256,13 +262,21 @@ impl Sim {
 
     /// Runs the cycles that are due. Call once per frame.
     pub fn tick(&mut self, ctx: &egui::Context) {
-        if !self.running() {
+        let now = self.now();
+        let running = self.running();
+        if let Some(w) = &mut self.web {
+            w.serve(ctx, &mut self.plc.vm.mem, &self.downloaded.name, running, now);
+        }
+        if !running {
             return;
         }
-        let now = self.now();
         let mut n = 0;
         while self.next_cycle <= now && n < 200 {
             self.fast_inputs();
+            if let Some(w) = &self.web {
+                // On this computer: up, at 127.0.0.1.
+                plc_vm::web::network(&mut self.plc.vm, &w.server, w.url.is_ok(), 0x7F00_0001);
+            }
             self.serial_inputs(self.next_cycle);
             let t = Instant::now();
             let r = self.plc.cycle(self.next_cycle);
@@ -393,6 +407,19 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
             ui.label(RichText::new("⚠ The project has changed since the last download.").color(pal.warning));
             if ui.button("⬇ Download").clicked() {
                 action = Some(SimAction::Download);
+            }
+        });
+    }
+    if let Some(w) = &sim.web {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("🌐 Web page:");
+            match &w.url {
+                Ok(url) => {
+                    ui.hyperlink_to(url, url).on_hover_text("Open the web server's page in your browser. It is served on this computer only.");
+                }
+                Err(e) => {
+                    ui.label(RichText::new(format!("not served: {e}")).color(pal.warning));
+                }
             }
         });
     }

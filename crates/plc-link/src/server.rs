@@ -54,11 +54,13 @@ pub struct Server<G: Gpio, S: Storage> {
     /// Something worth logging happened (boot, download, start, fault...).
     pub events: Vec<String>,
     sampler: Sampler,
+    /// Whether the device is on the network, and its IPv4 address, for the web server.
+    net: (bool, u32),
 }
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default() };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0) };
         s.boot();
         s
     }
@@ -110,6 +112,8 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         }
         self.hw.configure(&rt.io);
         outputs_off(&rt.io, &mut self.hw);
+        let mut rt = rt;
+        rt.set_network(self.net.0, self.net.1);
         self.rt = Some(rt);
         self.max_cycle_us = 0;
         // Addresses mean something else in the new program.
@@ -292,6 +296,26 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 let samples = s.samples.iter().skip((len - n) as usize).take(max).cloned().collect();
                 Response::Samples(Samples { first, samples })
             }
+        }
+    }
+
+    /// The web server of the loaded program, if it has one: its port and Wi-Fi.
+    pub fn web(&self) -> Option<&plc_vm::web::WebServer> {
+        self.rt.as_ref()?.web.as_ref()
+    }
+
+    /// Answers a request to the program's web server (empty if it has none).
+    pub fn web_request(&mut self, req: &[u8]) -> Vec<u8> {
+        let now = self.now_ms();
+        self.rt.as_mut().map(|rt| rt.web_request(req, now)).unwrap_or_default()
+    }
+
+    /// Tells the program whether the device is on the network, and its IPv4 address
+    /// (192.168.1.5 = 0xC0A80105; 0 when unknown).
+    pub fn set_network(&mut self, up: bool, ip: u32) {
+        self.net = (up, ip);
+        if let Some(rt) = &mut self.rt {
+            rt.set_network(up, ip);
         }
     }
 

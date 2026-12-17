@@ -2,7 +2,8 @@
 //! versioned binary form that the IDE sends to a device and the device stores.
 //!
 //! Layout (little endian): `"PLCI"`, format version (u16), then the sections, then a
-//! CRC-32 of everything before it.
+//! CRC-32 of everything before it. Optional sections added later follow the code,
+//! each starting with a tag byte; runtimes that don't know them ignore them.
 
 use crate::ops::*;
 use crate::vm::{Function, Program, Task, TaskKind};
@@ -12,6 +13,8 @@ use core::fmt;
 
 pub const MAGIC: &[u8; 4] = b"PLCI";
 pub const FORMAT_VERSION: u16 = 1;
+/// Tag of the optional web server section.
+const SECTION_WEB: u8 = 0x57;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +84,8 @@ pub struct Image {
     pub device: String,
     pub io: Vec<IoPoint>,
     pub program: Program,
+    /// The program's web server (TPO_WebServer), if it has one.
+    pub web: Option<crate::web::WebServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,6 +526,22 @@ impl Image {
         for op in &p.code {
             encode_op(&mut w, op);
         }
+        if let Some(web) = &self.web {
+            w.u8(SECTION_WEB);
+            w.u32(web.addr);
+            w.u16(web.port);
+            w.u32(web.pin);
+            w.str(&web.ssid);
+            w.str(&web.password);
+            w.u32(web.tags.len() as u32);
+            for t in &web.tags {
+                w.str(&t.name);
+                w.str(&t.type_name);
+                w.u8(ty_code(t.ty));
+                w.u32(t.addr);
+                w.u8(t.writable as u8);
+            }
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -646,8 +667,37 @@ impl Image {
         if init_image.len() as u32 != stack_base || stack_base > mem_size || functions.iter().any(|f| f.entry as usize >= code.len()) {
             return Err(ImageError::BadValue("memory layout"));
         }
+        let mut web = None;
+        while r.remaining() > 0 {
+            match r.u8()? {
+                SECTION_WEB => {
+                    let addr = r.u32()?;
+                    let port = r.u16()?;
+                    let pin = r.u32()?;
+                    let (ssid, password) = (r.str()?, r.str()?);
+                    let n = r.u32()? as usize;
+                    let mut tags = Vec::with_capacity(n.min(crate::web::MAX_TAGS));
+                    for _ in 0..n {
+                        let name = r.str()?;
+                        let type_name = r.str()?;
+                        let ty = ty_from_code(r.u8()?).ok_or(ImageError::BadValue("web tag type"))?;
+                        let (addr, writable) = (r.u32()?, r.u8()? != 0);
+                        if addr / 8 + ty.bytes() > stack_base {
+                            return Err(ImageError::BadValue("web tag address"));
+                        }
+                        tags.push(crate::web::WebTag { name, type_name, ty, addr, writable });
+                    }
+                    if addr / 8 + crate::web::SIZE > stack_base {
+                        return Err(ImageError::BadValue("web server address"));
+                    }
+                    web = Some(crate::web::WebServer { addr, port, pin, ssid, password, tags });
+                }
+                // A later section this runtime doesn't know: the rest is ignored.
+                _ => break,
+            }
+        }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program })
+        Ok(Image { name, family, device, io, program, web })
     }
 }
 

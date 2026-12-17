@@ -169,6 +169,11 @@ pub struct Runtime {
     /// Time between cycles, in ms.
     pub period_ms: i64,
     next_cycle: i64,
+    /// The program's web server, if it has one.
+    pub web: Option<crate::web::WebServer>,
+    /// Whether the device is on the network, and its IPv4 address (0 = unknown), as
+    /// the runtime last reported with [`Runtime::set_network`].
+    net: (bool, u32),
 }
 
 impl Runtime {
@@ -177,8 +182,8 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, .. } = image;
-        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0 })
+        let Image { name, io, program, web, .. } = image;
+        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0, web, net: (false, 0) })
     }
 
     pub fn program(&self) -> &Program {
@@ -187,6 +192,27 @@ impl Runtime {
 
     pub fn running(&self) -> bool {
         self.plc.mode == Mode::Run
+    }
+
+    /// Reports the network to the web server block: whether the device is reachable,
+    /// and its IPv4 address (192.168.1.5 = 0xC0A80105; 0 when unknown).
+    pub fn set_network(&mut self, up: bool, ip: u32) {
+        self.net = (up, ip);
+        self.show_network();
+    }
+
+    fn show_network(&mut self) {
+        if let Some(w) = &self.web {
+            crate::web::network(&mut self.plc.vm, w, self.net.0, self.net.1);
+        }
+    }
+
+    /// Answers a request to the web server (between cycles). `now` is in ms.
+    pub fn web_request(&mut self, req: &[u8], now: i64) -> alloc::vec::Vec<u8> {
+        let running = self.running();
+        let Some(w) = &self.web else { return alloc::vec::Vec::new() };
+        let plc = crate::web::Plc { mem: &mut self.plc.vm.mem, name: &self.name, running, now };
+        crate::web::handle(w, plc, req)
     }
 
     pub fn start(&mut self, now: i64, warm: bool, hw: &mut impl Gpio) -> Result<(), PlcFault> {
@@ -214,6 +240,7 @@ impl Runtime {
         }
         if now >= self.next_cycle {
             read_inputs(&mut self.plc, &self.io, hw, now);
+            self.show_network();
             match self.plc.cycle(now) {
                 Ok(()) => write_outputs(&mut self.plc, &self.io, hw),
                 Err(_) => outputs_off(&self.io, hw),
