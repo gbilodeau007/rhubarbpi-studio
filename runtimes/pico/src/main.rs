@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod crash;
 mod leds;
 mod uarts;
 #[cfg(feature = "wifi")]
@@ -31,7 +32,6 @@ use embassy_rp::usb::{Driver, InterruptHandler};
 use embassy_time::{Duration, Instant, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embedded_alloc::LlffHeap as Heap;
-use panic_halt as _;
 use plc_link::frame::{encode, Decoder};
 use plc_link::server::{Config, Server, Storage};
 use plc_vm::image::{Family, IoKind, IoPoint, Pull};
@@ -396,6 +396,13 @@ async fn main(_spawner: Spawner) {
         unsafe { HEAP_ALLOC.init(&raw mut MEM as usize, HEAP) }
     }
     let p = embassy_rp::init(Default::default());
+    // A hang restarts the chip; the start after a crash or hang is in safe mode.
+    let mut watchdog = embassy_rp::watchdog::Watchdog::new(p.WATCHDOG);
+    let crashed = crash::take(watchdog.reset_reason() == Some(embassy_rp::watchdog::ResetReason::TimedOut));
+    // At most 8.3 s on an RP2040.
+    const WATCHDOG: Duration = Duration::from_secs(8);
+    watchdog.start(WATCHDOG);
+    crash::armed();
     // SAFETY: the stack is only handed to core 1, once.
     spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, fast_loop);
 
@@ -411,7 +418,14 @@ async fn main(_spawner: Spawner) {
     let store = FlashStore { flash: Flash::new_blocking(p.FLASH) };
     let cfg = Config {
         family: Family::Pico,
-        runtime: alloc::format!("RhubarbPi Studio runtime {} for {NAME}", env!("CARGO_PKG_VERSION")),
+        runtime: match &crashed {
+            None => alloc::format!("RhubarbPi Studio runtime {} for {NAME}", env!("CARGO_PKG_VERSION")),
+            Some(why) => alloc::format!(
+                "RhubarbPi Studio runtime {} for {NAME}, in safe mode after a restart ({why}): PLC stopped{}",
+                env!("CARGO_PKG_VERSION"),
+                if cfg!(feature = "wifi") { ", Wi-Fi off" } else { "" }
+            ),
+        },
         max_image: MAX_IMAGE,
         max_mem: MAX_MEM,
         clock,
@@ -420,6 +434,10 @@ async fn main(_spawner: Spawner) {
         sample_capacity: if MAX_MEM > 64 * 1024 { 1000 } else { 250 },
     };
     let server = RefCell::new(Server::new(hw, store, cfg));
+    if crashed.is_some() {
+        server.borrow_mut().request(plc_link::Request::Stop);
+    }
+    crash::stage(crash::Stage::Running);
 
     // USB serial port.
     let driver = Driver::new(p.USB, Irqs);
@@ -448,6 +466,7 @@ async fn main(_spawner: Spawner) {
             };
             let now = Instant::now().as_millis() as i64;
             let wait = (next - now).clamp(0, 20) as u64;
+            watchdog.feed(WATCHDOG);
             Timer::after(Duration::from_millis(wait)).await;
         }
     };
@@ -481,5 +500,12 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(feature = "wifi"))]
     join3(usb.run(), plc, link).await;
     #[cfg(feature = "wifi")]
-    embassy_futures::join::join4(usb.run(), plc, link, wifi::run(&server, wifi_pins)).await;
+    {
+        let wifi = async {
+            if crashed.is_none() {
+                wifi::run(&server, wifi_pins).await
+            }
+        };
+        embassy_futures::join::join4(usb.run(), plc, link, wifi).await;
+    }
 }

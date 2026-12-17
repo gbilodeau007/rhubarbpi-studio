@@ -616,6 +616,12 @@ impl App {
                 match plc_compiler::build_image(&self.project, &c) {
                     Ok(img) => {
                         if let Some(d) = &self.device {
+                            if img.web.is_some()
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::web_server_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
                             d.download(img.encode(), start);
                             self.status = "Download sent to the device; see the Device panel.".into();
                         }

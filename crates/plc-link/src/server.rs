@@ -56,11 +56,14 @@ pub struct Server<G: Gpio, S: Storage> {
     sampler: Sampler,
     /// Whether the device is on the network, and its IPv4 address, for the web server.
     net: (bool, u32),
+    /// What the device's network is doing, e.g. "Wi-Fi: joining …", added to its
+    /// name in the Hello answer so the IDE shows it.
+    note: String,
 }
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0) };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new() };
         s.boot();
         s
     }
@@ -167,7 +170,7 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         match req {
             Request::Hello => Response::Info(DeviceInfo {
                 protocol: PROTOCOL_VERSION,
-                runtime: self.cfg.runtime.clone(),
+                runtime: if self.note.is_empty() { self.cfg.runtime.clone() } else { format!("{} · {}", self.cfg.runtime, self.note) },
                 family: match self.cfg.family {
                     Family::RaspberryPi => 0,
                     Family::Pico => 1,
@@ -312,6 +315,13 @@ impl<G: Gpio, S: Storage> Server<G, S> {
 
     /// Tells the program whether the device is on the network, and its IPv4 address
     /// (192.168.1.5 = 0xC0A80105; 0 when unknown).
+    /// Sets the network note shown after the runtime's name (empty: none).
+    pub fn set_note(&mut self, note: &str) {
+        if self.note != note {
+            self.note = note.into();
+        }
+    }
+
     pub fn set_network(&mut self, up: bool, ip: u32) {
         self.net = (up, ip);
         if let Some(rt) = &mut self.rt {

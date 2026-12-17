@@ -57,6 +57,8 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
     let clm = include_bytes!("../cyw43-firmware/43439A0_clm.bin");
     let nvram = cyw43::aligned_bytes!(concat!(env!("OUT_DIR"), "/nvram.bin"));
 
+    crate::crash::stage(crate::crash::Stage::WifiPowerUp);
+    server.borrow_mut().set_note("Wi-Fi: starting the chip");
     let pwr = Output::new(pins.pwr, Level::Low);
     let cs = Output::new(pins.cs, Level::High);
     let mut pio = Pio::new(pins.pio, Irqs);
@@ -68,11 +70,16 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
 
     // Joins the program's network, and again whenever it changes or the link is lost.
     let wifi = async {
+        crate::crash::stage(crate::crash::Stage::WifiInit);
+        server.borrow_mut().set_note("Wi-Fi: setting up the chip");
         control.init(clm).await;
         control.set_power_management(cyw43::PowerManagementMode::PowerSave).await;
+        crate::crash::stage(crate::crash::Stage::WifiRunning);
         let mut joined: Option<(String, String)> = None;
         let mut down_for = 0u32;
         let mut led = false;
+        // Some routers refuse the chip's default WPA2/WPA3 offer: every other try is WPA2 only.
+        let mut tries = 0u32;
         loop {
             let want = server.borrow().web().map(|w| (w.ssid.clone(), w.password.clone())).filter(|w| !w.0.is_empty());
             if want != joined || down_for >= 10 {
@@ -80,12 +87,35 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
                     control.leave().await;
                 }
                 down_for = 0;
-                if let Some((ssid, password)) = &want {
-                    let opts = if password.is_empty() { JoinOptions::new_open() } else { JoinOptions::new(password.as_bytes()) };
-                    match control.join(ssid, opts).await {
-                        Ok(()) => joined = want.clone(),
-                        // Wrong password, or the network is out of reach: try again soon.
-                        Err(_) => Timer::after_secs(5).await,
+                match &want {
+                    None => server.borrow_mut().set_note("Wi-Fi: no network name set on the web server's page"),
+                    Some((ssid, password)) => {
+                        let mut opts = if password.is_empty() { JoinOptions::new_open() } else { JoinOptions::new(password.as_bytes()) };
+                        let wpa2 = !password.is_empty() && tries % 2 == 1;
+                        if wpa2 {
+                            opts.auth = cyw43::JoinAuth::Wpa2;
+                        }
+                        tries += 1;
+                        server.borrow_mut().set_note(&alloc::format!("Wi-Fi: joining \"{ssid}\"{} (try {tries})", if wpa2 { " with WPA2" } else { "" }));
+                        crate::crash::stage(crate::crash::Stage::WifiJoin);
+                        let joined_now = control.join(ssid, opts).await;
+                        crate::crash::stage(crate::crash::Stage::WifiRunning);
+                        match joined_now {
+                            Ok(()) => {
+                                joined = want.clone();
+                                tries = 0;
+                            }
+                            // Wrong password, or the network is out of reach: try again soon.
+                            Err(e) => {
+                                let why = match e {
+                                    cyw43::JoinError::NetworkNotFound => alloc::string::String::from("network not found (it must be 2.4 GHz)"),
+                                    cyw43::JoinError::AuthenticationFailure => "wrong password, or a security mode the chip can't use".into(),
+                                    cyw43::JoinError::JoinFailure(code) => alloc::format!("refused (status {code})"),
+                                };
+                                server.borrow_mut().set_note(&alloc::format!("Wi-Fi: joining \"{ssid}\" failed after {tries} tries: {why}"));
+                                Timer::after_secs(5).await;
+                            }
+                        }
                     }
                 }
             }
@@ -93,6 +123,16 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             let up = joined.is_some() && stack.is_link_up() && cfg.is_some();
             let ip = cfg.map_or(0, |c| u32::from(c.address.address()));
             server.borrow_mut().set_network(up, if up { ip } else { 0 });
+            if let Some((ssid, _)) = &joined {
+                let note = if up {
+                    alloc::format!("Wi-Fi: on \"{ssid}\" as {}.{}.{}.{}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
+                } else if stack.is_link_up() {
+                    alloc::format!("Wi-Fi: on \"{ssid}\", waiting for an address (DHCP)")
+                } else {
+                    alloc::format!("Wi-Fi: lost \"{ssid}\"")
+                };
+                server.borrow_mut().set_note(&note);
+            }
             down_for = if joined.is_some() && !stack.is_link_up() { down_for + 1 } else { 0 };
             if led != up {
                 led = up;

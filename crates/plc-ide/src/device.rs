@@ -15,6 +15,19 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Why a device can't run a program's web server, if it can't: a Pico whose firmware
+/// was built without Wi-Fi (its runtime name says "Pico W" or "Pico 2 W" when it has it).
+pub fn web_server_problem(info: &DeviceInfo) -> Option<String> {
+    let wifi = info.runtime.contains("Pico W") || info.runtime.contains("Pico 2 W");
+    (info.family == 1 && !wifi).then(|| {
+        format!(
+            "This program has a web server, but the device runs firmware without Wi-Fi ({}). \
+             Flash the Pico W firmware (rhubarbpi-picow-rp2040 or rhubarbpi-pico2w-rp2350) onto a Pico W or Pico 2 W, then download again.",
+            info.runtime
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tcp { host: String, port: u16 },
@@ -111,6 +124,10 @@ impl DeviceLink {
     }
     pub fn connected(&self) -> bool {
         self.state.lock().unwrap().info.is_some()
+    }
+    /// What the connected device said about itself.
+    pub fn info(&self) -> Option<DeviceInfo> {
+        self.state.lock().unwrap().info.clone()
     }
     /// Image id of the program on the device, if it has one.
     pub fn program_id(&self) -> Option<u32> {
@@ -515,4 +532,22 @@ pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Op
         });
     }
     action
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+
+    fn info(runtime: &str, family: u8) -> DeviceInfo {
+        DeviceInfo { protocol: 2, runtime: runtime.into(), family, max_image: 0, max_mem: 0 }
+    }
+
+    #[test]
+    fn web_server_needs_wifi_firmware() {
+        assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico (RP2040)", 1)).is_some());
+        assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico 2 (RP2350)", 1)).is_some());
+        assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico W (RP2040)", 1)).is_none());
+        assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico 2 W (RP2350)", 1)).is_none());
+        assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi", 0)).is_none());
+    }
 }
