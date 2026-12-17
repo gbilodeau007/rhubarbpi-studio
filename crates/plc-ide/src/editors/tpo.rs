@@ -361,7 +361,7 @@ fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &st
             let v = if t.operand.trim().is_empty() { None } else { ctx.live.map(|o| o.watch(t.operand.trim())) };
             live_text(ui, pal, v);
             ui.label(if t.writable { RichText::new("✎").color(pal.warning) } else { RichText::new("") }).on_hover_text("Writable from the page");
-            if ui.small_button("✕").on_hover_text("Remove from the page").clicked() {
+            if ui.small_button("×").on_hover_text("Remove from the page").clicked() {
                 remove = Some(i);
             }
             ui.end_row();

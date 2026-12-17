@@ -366,7 +366,7 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
     ui.horizontal(|ui| {
         ui.heading("Simulation");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("✕").on_hover_text("Close the simulation").clicked() {
+            if ui.small_button("×").on_hover_text("Close the simulation").clicked() {
                 action = Some(SimAction::Close);
             }
         });

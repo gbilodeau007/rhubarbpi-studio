@@ -753,10 +753,10 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("🗋 New").on_hover_text("New project (Ctrl+N)").clicked() {
+            if ui.button("📄 New").on_hover_text("New project (Ctrl+N)").clicked() {
                 self.dialog = Some(Dialog::new_project());
             }
-            if ui.button("🗁 Open").on_hover_text("Open project (Ctrl+O)").clicked() {
+            if ui.button("📂 Open").on_hover_text("Open project (Ctrl+O)").clicked() {
                 self.open_dialog();
             }
             if ui.button("💾 Save").on_hover_text("Save project (Ctrl+S)").clicked() {
@@ -787,7 +787,7 @@ impl App {
                     .on_disabled_hover_text("Start the simulation, or connect to a device running this project's program");
             });
             ui.separator();
-            if ui.selectable_label(self.device.is_some(), "🖧 Device").on_hover_text("Connect to the PLC, download and run").clicked() {
+            if ui.selectable_label(self.device.is_some(), "🔗 Device").on_hover_text("Connect to the PLC, download and run").clicked() {
                 if self.device.is_some() { self.device_action(DeviceAction::Close) } else { self.open_device(ui.ctx()) }
             }
             ui.toggle_value(&mut self.show_libraries, "📚 Libraries").on_hover_text("Global libraries of blocks and data types");
@@ -830,7 +830,7 @@ impl App {
                         if ui.selectable_label(active, text).clicked() {
                             self.active = Some(tab);
                         }
-                        if ui.small_button("✕").on_hover_text("Close").clicked() {
+                        if ui.small_button("×").on_hover_text("Close").clicked() {
                             close = Some(tab);
                         }
                     });

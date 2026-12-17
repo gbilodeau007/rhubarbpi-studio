@@ -98,7 +98,7 @@ Addresses are assigned automatically, and each pin can be given a PLC tag.
 
 The IDE compiles the project into a program image and downloads it over the network
 (Raspberry Pi) or USB (Pico). The device stores it, and after a power cut it comes back
-in the state it was left in (RUN or STOP). Open **🖧 Device** in the toolbar, enter the Pi's address or pick
+in the state it was left in (RUN or STOP). Open **🔗 Device** in the toolbar, enter the Pi's address or pick
 the Pico's USB port, then **Connect**, **Download** and **Run**.
 The panel shows RUN/STOP, cycle times, faults, and whether the device runs the same program as the project.
 

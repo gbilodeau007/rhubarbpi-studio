@@ -402,7 +402,7 @@ pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Op
     ui.horizontal(|ui| {
         ui.heading("Device");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("✕").on_hover_text("Close the device panel").clicked() {
+            if ui.small_button("×").on_hover_text("Close the device panel").clicked() {
                 action = Some(DeviceAction::Close);
             }
         });

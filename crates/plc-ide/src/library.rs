@@ -96,7 +96,7 @@ pub fn panel(ui: &mut egui::Ui, app: &App) -> Option<LibAction> {
         if ui.button("➕ New…").on_hover_text("Create a library file").clicked() {
             act = Some(LibAction::New { then_add: None });
         }
-        if ui.button("🗁 Open…").on_hover_text("Open a library file").clicked() {
+        if ui.button("📂 Open…").on_hover_text("Open a library file").clicked() {
             act = Some(LibAction::Open);
         }
     });
