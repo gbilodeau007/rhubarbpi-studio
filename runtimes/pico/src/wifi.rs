@@ -25,7 +25,7 @@ use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, PIN_23, PIN_24, PIN_25, PIN_29, PIO1};
 use embassy_rp::pio::Pio;
 use embassy_rp::{bind_interrupts, dma, pio, Peri};
-use embassy_time::{Duration, Timer};
+use embassy_time::{with_timeout, Duration, Timer};
 use embedded_io_async::Write;
 use plc_link::server::{Server, Storage};
 use plc_vm::runtime::Gpio;
@@ -44,6 +44,9 @@ pub struct Pins {
     pub cs: Peri<'static, PIN_25>,
     pub clk: Peri<'static, PIN_29>,
 }
+
+/// Seconds a Wi-Fi join may take before it is tried again.
+const JOIN_TIMEOUT_S: u64 = 20;
 
 /// Requests served at the same time.
 const SOCKETS: usize = 2;
@@ -82,13 +85,15 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
         let mut led = false;
         // Some routers refuse the chip's default WPA2/WPA3 offer: every other try is WPA2 only.
         let mut tries = 0u32;
-        // The address setup in use: None = DHCP (as the stack starts).
-        let mut fixed: Option<plc_vm::web::FixedIp> = None;
+        // The address setup in use: Some(None) = DHCP (as the stack starts), Some(Some(_)) =
+        // a fixed address, None = none (while joining with a fixed address wanted).
+        let mut applied: Option<Option<plc_vm::web::FixedIp>> = Some(None);
         loop {
             let want_ip = server.borrow().web().and_then(|w| w.fixed_ip);
-            if want_ip != fixed {
-                fixed = want_ip;
-                stack.set_config_v4(match fixed {
+            // A fixed address goes in once joined, and comes out while joining again.
+            if joined.is_some() && applied != Some(want_ip) {
+                applied = Some(want_ip);
+                stack.set_config_v4(match want_ip {
                     None => ConfigV4::Dhcp(Default::default()),
                     Some(f) => {
                         let mut c = StaticConfigV4 {
@@ -101,10 +106,15 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
                     }
                 });
             }
+            let fixed = matches!(applied, Some(Some(_)));
             let want = server.borrow().web().map(|w| (w.ssid.clone(), w.password.clone())).filter(|w| !w.0.is_empty());
             if want != joined || down_for >= 10 {
                 if joined.take().is_some() {
                     control.leave().await;
+                }
+                if fixed {
+                    stack.set_config_v4(ConfigV4::None);
+                    applied = None;
                 }
                 down_for = 0;
                 match &want {
@@ -118,15 +128,21 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
                         tries += 1;
                         server.borrow_mut().set_note(&alloc::format!("Wi-Fi: joining \"{ssid}\"{} (try {tries})", if wpa2 { " with WPA2" } else { "" }));
                         crate::crash::stage(crate::crash::Stage::WifiJoin);
-                        let joined_now = control.join(ssid, opts).await;
+                        // The chip sometimes never reports how a join ended: give up and try again.
+                        let joined_now = with_timeout(Duration::from_secs(JOIN_TIMEOUT_S), control.join(ssid, opts)).await;
                         crate::crash::stage(crate::crash::Stage::WifiRunning);
                         match joined_now {
-                            Ok(()) => {
+                            Err(_timeout) => {
+                                server.borrow_mut().set_note(&alloc::format!("Wi-Fi: joining \"{ssid}\": no answer after {JOIN_TIMEOUT_S} s (try {tries}), trying again"));
+                                control.leave().await;
+                                Timer::after_secs(2).await;
+                            }
+                            Ok(Ok(())) => {
                                 joined = want.clone();
                                 tries = 0;
                             }
                             // Wrong password, or the network is out of reach: try again soon.
-                            Err(e) => {
+                            Ok(Err(e)) => {
                                 let why = match e {
                                     cyw43::JoinError::NetworkNotFound => alloc::string::String::from("network not found (it must be 2.4 GHz)"),
                                     cyw43::JoinError::AuthenticationFailure => "wrong password, or a security mode the chip can't use".into(),
@@ -146,10 +162,11 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             if let Some((ssid, _)) = &joined {
                 let note = if up {
                     let clock = if server.borrow().has_wall_clock() { ", clock set by NTP" } else { "" };
-                    let how = if fixed.is_some() { "fixed" } else { "DHCP" };
+                    let how = if fixed { "fixed" } else { "DHCP" };
                     alloc::format!("Wi-Fi: on \"{ssid}\" as {}.{}.{}.{} ({how}){clock}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
                 } else if stack.is_link_up() {
-                    alloc::format!("Wi-Fi: on \"{ssid}\", waiting for an address (DHCP)")
+                    let how = if server.borrow().web().is_some_and(|w| w.fixed_ip.is_some()) { "fixed" } else { "DHCP" };
+                    alloc::format!("Wi-Fi: on \"{ssid}\", waiting for an address ({how})")
                 } else {
                     alloc::format!("Wi-Fi: lost \"{ssid}\"")
                 };
