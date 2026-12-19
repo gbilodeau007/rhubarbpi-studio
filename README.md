@@ -91,7 +91,9 @@ The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks it the
 
 ### All installers at once
 
-The **Installers** workflow (`.github/workflows/installers.yml`, run it from the Actions tab) builds all of them on GitHub: Linux and Windows on Ubuntu, macOS on a Mac. It installs each one and starts the IDE as a test, the Windows one on a real Windows machine, where it also checks that files go to the open window. Its **installers** artifact holds every file with `SHA256SUMS`. Give it a release tag (for example `v0.3.1`) to also attach the files to that release, replacing ones of the same name.
+The **Installers** workflow (`.github/workflows/installers.yml`, run it from the Actions tab) builds all of them on GitHub: Linux and Windows on Ubuntu, macOS on a Mac. It installs each one and starts the IDE as a test, the Windows one on a real Windows machine, where it also checks that files go to the open window. Its **installers** artifact holds every file with `SHA256SUMS`.
+
+It runs by itself whenever a release tag such as `v0.4.0` is pushed (including the tag `gh release create` makes), and attaches the installers to that tag's release; if the tag has no release yet, it makes a draft one for you to write and publish. It stops before attaching anything if the version in `Cargo.toml` doesn't match the tag. Run by hand, give it a release tag (for example `v0.3.1`) to attach the files to that release, or none to only build. When it attaches files, it replaces ones of the same name and updates their checksum lines in the release notes.
 
 ### Opening files
 

@@ -1,11 +1,18 @@
 # Builds every IDE installer: Linux (.run, .deb, .tar.gz) and Windows (setup.exe,
 # .zip) on Ubuntu, macOS (.dmg) on a Mac (see macos.yml). Each is installed and
-# started as a smoke test, the Windows one on a real Windows machine. Run it from
-# the Actions tab ("Run workflow"). The "installers" artifact holds all of them
-# with SHA256SUMS; give a release tag to also attach them to that release.
+# started as a smoke test, the Windows one on a real Windows machine. The
+# "installers" artifact holds all of them with SHA256SUMS.
+#
+# It runs by itself when a release tag (v1.2.3) is pushed, and attaches the
+# installers to that tag's release; with no release for the tag yet, it makes a
+# draft one to edit and publish. It can also be run from the Actions tab ("Run
+# workflow"), with a release tag to attach the files to, or none to only build.
+# Either way, checksum lines already in the release notes are updated.
 name: Installers
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -15,6 +22,15 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # The release to attach to: the pushed tag, or the one given when run by hand
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+
+# One run per tag (or branch) at a time; a newer run waits for the older one
+concurrency:
+  group: installers-${{ github.event_name == 'push' && github.ref_name || inputs.release_tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   linux:
@@ -196,9 +212,58 @@ jobs:
           name: installers
           path: installers/
 
+      - name: Check the version matches the release
+        if: env.RELEASE_TAG != ''
+        run: |
+          # v1.2.3 needs installers of IDE version 1.2.3 (from the crates' Cargo.toml)
+          version="${RELEASE_TAG#v}"
+          for f in installers/*; do
+            case "$(basename "$f")" in
+              SHA256SUMS|*"-$version-"*|*"_${version}_"*) ;;
+              *) echo "::error::$(basename "$f") is not version $version: update the version in Cargo.toml before tagging $RELEASE_TAG"; exit 1 ;;
+            esac
+          done
+
       - name: Attach to the release
-        if: inputs.release_tag != ''
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$TAG" installers/*.run installers/*.deb installers/*.tar.gz installers/*-setup.exe installers/*.zip installers/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          files="installers/*.run installers/*.deb installers/*.tar.gz installers/*-setup.exe installers/*.zip installers/*.dmg"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" $files --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            # A draft is seen only by the repository's maintainers until it is published
+            gh release create "$RELEASE_TAG" $files --draft --verify-tag --repo "$GITHUB_REPOSITORY" \
+              --title "RhubarbPi Studio ${RELEASE_TAG#v}" \
+              --notes "Installers built from $RELEASE_TAG by the Installers workflow. Write the release notes, then publish."
+            echo "::notice::Made a draft release for $RELEASE_TAG: write its notes and publish it"
+          fi
+
+      - name: Update the checksums in the release notes
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          # Replaces only "<sha256>  <file>" lines naming these installers; adds none
+          # (run steps stop at the first failing command, hence the || on this line)
+          status=0
+          python3 -I - notes.md installers/SHA256SUMS <<'EOF' || status=$?
+          import re, sys
+          notes, sums = sys.argv[1], sys.argv[2]
+          new = dict(reversed(line.split()) for line in open(sums) if line.strip())
+          text = open(notes).read()
+          def swap(m):
+              return f"{new[m[2]]}  {m[2]}{m[3]}" if m[2] in new else m[0]
+          out = re.sub(r"(?m)^([0-9a-f]{64})  (\S+)(\r?)$", swap, text)
+          changed = out != text
+          open(notes, "w").write(out)
+          print("checksums updated" if changed else "no checksum lines to update")
+          sys.exit(0 if changed else 3)
+          EOF
+          case "$status" in
+            0) gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md ;;
+            3) ;;
+            *) exit "$status" ;;
+          esac
