@@ -15,7 +15,7 @@ mod library;
 mod macos;
 mod open_files;
 mod sim;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 mod single_instance;
 mod sim_web;
 mod style;
@@ -28,7 +28,7 @@ fn main() -> eframe::Result {
     // Old macOS versions pass a -psn_ process serial number to apps started from Finder
     let path = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("-psn_")).map(PathBuf::from);
     // A file opened while the IDE is running goes to its window
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(p) = &path
         && single_instance::send_to_running(p)
     {
@@ -50,12 +50,12 @@ fn main() -> eframe::Result {
     let creator: eframe::AppCreator<'_> = Box::new(move |cc| {
         add_windows_symbol_fonts(&cc.egui_ctx);
         let app = app::App::new(cc, path);
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         single_instance::listen();
         Ok(Box::new(app))
     });
     let result = run("RhubarbPi Studio", options, creator);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     single_instance::stop();
     if let Err(e) = &result {
         // A window can be opened only once per process, so a second try is a new process
