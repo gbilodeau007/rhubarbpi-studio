@@ -89,6 +89,10 @@ Without a Mac, the **macOS installer** workflow (`.github/workflows/macos.yml`, 
 
 The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks it the first time: open it, then go to **System Settings › Privacy & Security** and click **Open Anyway** (on macOS 14 and earlier, Control-click the app and choose **Open** instead).
 
+### All installers at once
+
+The **Installers** workflow (`.github/workflows/installers.yml`, run it from the Actions tab) builds all of them on GitHub: Linux and Windows on Ubuntu, macOS on a Mac. It installs each one and starts the IDE as a test, the Windows one on a real Windows machine, where it also checks that files go to the open window. Its **installers** artifact holds every file with `SHA256SUMS`. Give it a release tag (for example `v0.3.1`) to also attach the files to that release, replacing ones of the same name.
+
 ### Opening files
 
 With any of the installers, a double-click on a file opens it in RhubarbPi Studio, and so does giving it on the command line (on Linux `rhubarbpi-studio Conveyor_demo.piproj`, on macOS `open Conveyor_demo.piproj`). A `.piproj` project replaces the open project; if that one has unsaved changes, the IDE asks first. A `.pilib` library opens in the Libraries panel, beside the project.

@@ -1,10 +1,12 @@
 # Builds the macOS app and disk image on a GitHub Mac, then installs it from the
 # disk image and starts it, as a smoke test. Run it from the Actions tab
 # ("Run workflow"); the .dmg and the screenshots are kept as the run's artifacts.
+# The Installers workflow (installers.yml) runs it too, with the other installers.
 name: macOS installer
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

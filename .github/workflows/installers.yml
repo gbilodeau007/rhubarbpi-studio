@@ -1,0 +1,204 @@
+# Builds every IDE installer: Linux (.run, .deb, .tar.gz) and Windows (setup.exe,
+# .zip) on Ubuntu, macOS (.dmg) on a Mac (see macos.yml). Each is installed and
+# started as a smoke test, the Windows one on a real Windows machine. Run it from
+# the Actions tab ("Run workflow"). The "installers" artifact holds all of them
+# with SHA256SUMS; give a release tag to also attach them to that release.
+name: Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Also attach the installers to this release (for example v0.3.1); empty to only build"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # Ubuntu 24.04 has glibc 2.39, the version the .deb asks for
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Linux installers
+        run: sh packaging/build-installer.sh
+
+      - name: "Smoke test: .run installer, for this user"
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          HOME="$home" sh target/installer/*.run
+          test -x "$home/.local/bin/rhubarbpi-studio"
+          desktop-file-validate "$home/.local/share/applications/rhubarbpi-studio.desktop" || true
+          HOME="$home" sh target/installer/*.run --uninstall
+          test ! -e "$home/.local/bin/rhubarbpi-studio"
+
+      - name: "Smoke test: .deb package"
+        run: |
+          sudo apt-get install -y ./target/installer/*.deb
+          dpkg -s rhubarbpi-studio | grep -E '^(Status|Version):'
+          sudo dpkg -V rhubarbpi-studio
+          xdg-mime query filetype Conveyor_demo.piproj || true
+          sudo apt-get remove -y rhubarbpi-studio
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-installers
+          path: |
+            target/installer/*.run
+            target/installer/*.deb
+            target/installer/*.tar.gz
+
+  windows:
+    # Cross-compiled, as packaging/build-installer-windows.sh does on a Linux PC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the cross-compiler and NSIS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 nsis
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Build the Windows installers
+        run: sh packaging/build-installer-windows.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            target/installer/*-setup.exe
+            target/installer/*-windows-x86_64.zip
+
+  windows-test:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: installers
+
+      - name: Install silently
+        run: |
+          $setup = Get-ChildItem installers\*-setup.exe | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $dir = "$env:ProgramFiles\RhubarbPi Studio"
+          Get-ChildItem $dir
+          if (-not (Test-Path "$dir\rhubarbpi-studio.exe")) { throw "rhubarbpi-studio.exe was not installed" }
+          cmd /c assoc .piproj
+          cmd /c assoc .pilib
+
+      - name: "Smoke test: open a project, then a library, as double-clicks do"
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win {
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          }
+          '@
+          function Shot($name) {
+              New-Item -ItemType Directory -Force shots | Out-Null
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $bmp.Save("shots\$name.png")
+          }
+          function Ide {
+              Get-Process rhubarbpi-studio -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+          }
+          Copy-Item Conveyor_demo.piproj "$env:RUNNER_TEMP\CI_test.piproj"
+          Set-Content -Path "$env:RUNNER_TEMP\CI_library.pilib" -Value '{"format_version": 1, "name": "CI_library"}'
+          $other = (Get-Content Conveyor_demo.piproj -Raw) -replace '"Conveyor demo"', '"Second project"'
+          Set-Content -Path "$env:RUNNER_TEMP\CI_second.piproj" -Value $other
+
+          # Opened through the file association
+          Start-Process "$env:RUNNER_TEMP\CI_test.piproj"
+          Start-Sleep 25
+          Shot '1-opened-project'
+          $w = @(Ide)
+          if ($w.Count -ne 1) { throw "Expected one IDE window after opening the project, found $($w.Count)" }
+          "Window: $($w[0].MainWindowTitle)"
+          if ($w[0].MainWindowTitle -notlike '*CI_test.piproj*') { throw "The project did not open" }
+
+          # Sent to the running IDE: no second window
+          Start-Process "$env:RUNNER_TEMP\CI_library.pilib"
+          Start-Sleep 10
+          Start-Process "$env:RUNNER_TEMP\CI_second.piproj"
+          Start-Sleep 10
+          Shot '2-sent-to-running'
+          $w = @(Ide)
+          if ($w.Count -ne 1) { throw "Expected the files to go to the open window, found $($w.Count) IDE windows" }
+          $w[0].Refresh()
+          "Window: $($w[0].MainWindowTitle)"
+          if ($w[0].MainWindowTitle -notlike '*CI_second.piproj*') { throw "The second project did not reach the open window" }
+          $front = [Win]::GetForegroundWindow()
+          "IDE window in front: $($front -eq $w[0].MainWindowHandle)"
+          $libs = Get-ChildItem -Recurse -ErrorAction SilentlyContinue -Path "$env:APPDATA\rhubarbpi-studio", "$env:USERPROFILE\.config\rhubarbpi-studio" -Filter libraries.txt
+          $libs | ForEach-Object { "$($_.FullName): $(Get-Content $_.FullName)" }
+          if (-not ($libs | Where-Object { (Get-Content $_.FullName) -match 'CI_library' })) { throw "The library did not open" }
+
+          $w[0].CloseMainWindow() | Out-Null
+          Start-Sleep 5
+          Get-Process rhubarbpi-studio -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      - name: Uninstall silently
+        run: |
+          Start-Process -FilePath "$env:ProgramFiles\RhubarbPi Studio\uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 5
+          if (Test-Path "$env:ProgramFiles\RhubarbPi Studio\rhubarbpi-studio.exe") { throw "The uninstaller left the program" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-screenshots
+          path: shots/
+          if-no-files-found: warn
+
+  macos:
+    uses: ./.github/workflows/macos.yml
+
+  collect:
+    needs: [linux, windows, windows-test, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      # Only to attach the files when a release tag is given
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Gather the installers with checksums
+        run: |
+          mkdir installers
+          find downloaded \( -name '*.run' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*-setup.exe' -o -name '*-windows-x86_64.zip' -o -name '*.dmg' \) -exec cp {} installers/ \;
+          cd installers
+          sha256sum * | tee SHA256SUMS
+          test "$(ls | wc -l)" -eq 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: installers/
+
+      - name: Attach to the release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$TAG" installers/*.run installers/*.deb installers/*.tar.gz installers/*-setup.exe installers/*.zip installers/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
