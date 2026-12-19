@@ -187,6 +187,9 @@ fn connect(t: &Target) -> std::io::Result<(Client<Box<dyn Stream>>, DeviceInfo)>
     Ok((c, info))
 }
 
+/// How often a connected device is asked again for its description.
+const INFO_EVERY: Duration = Duration::from_secs(5);
+
 fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
     let mut client: Option<Client<Box<dyn Stream>>> = None;
     let set = |f: &mut dyn FnMut(&mut LinkState)| {
@@ -203,6 +206,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
     };
     let mut last_status = Instant::now();
     let mut last_snapshot = Instant::now();
+    let mut last_info = Instant::now();
     // Number of the next trend sample to fetch, while sampling.
     let mut sampling: Option<u32> = None;
     loop {
@@ -349,9 +353,22 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
             None => Ok(()),
         };
         // Status after every command and twice a second; memory five times a second
-        // while monitoring; trend samples as they come.
+        // while monitoring; trend samples as they come; the device's description
+        // (which carries the Pico W's Wi-Fi state) every five seconds.
         let result = result.and_then(|()| {
-            let Some(c) = &mut client else { return Ok(()) };
+            let Some(c) = &mut client else {
+                last_info = Instant::now();
+                return Ok(());
+            };
+            if last_info.elapsed() >= INFO_EVERY {
+                last_info = Instant::now();
+                let info = c.hello()?;
+                let changed = st.lock().unwrap().info.as_ref().is_some_and(|old| old.runtime != info.runtime);
+                if changed {
+                    log(format!("Device: {}", info.runtime));
+                    set(&mut |s| s.info = Some(info.clone()));
+                }
+            }
             if had_cmd || last_status.elapsed() >= Duration::from_millis(500) {
                 last_status = Instant::now();
                 let s = c.status()?;
