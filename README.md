@@ -89,6 +89,12 @@ Without a Mac, the **macOS installer** workflow (`.github/workflows/macos.yml`, 
 
 The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks it the first time: open it, then go to **System Settings › Privacy & Security** and click **Open Anyway** (on macOS 14 and earlier, Control-click the app and choose **Open** instead).
 
+### Opening files
+
+With any of the installers, a double-click on a file opens it in RhubarbPi Studio, and so does giving it on the command line (on Linux `rhubarbpi-studio Conveyor_demo.piproj`, on macOS `open Conveyor_demo.piproj`). A `.piproj` project replaces the open project; if that one has unsaved changes, the IDE asks first. A `.pilib` library opens in the Libraries panel, beside the project.
+
+If the IDE is already open, the file goes to that window, which comes to the front, instead of opening a second window. On Linux and Windows, starting the IDE from the applications menu or the Start menu, without a file, still opens a new window, so you can work on two projects side by side; files you open later go to the window that was opened first, or once that one is closed, to the next IDE you start. On Linux the running IDE takes files through a socket in `$XDG_RUNTIME_DIR`, on Windows through a named pipe, and on macOS Finder sends them itself.
+
 ## Running programs on a device
 
 Which pin does what is set in **Device configuration** (project tree): pick the board, then a mode for each GPIO.
