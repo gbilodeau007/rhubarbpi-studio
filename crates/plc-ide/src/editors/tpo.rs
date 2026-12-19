@@ -297,7 +297,7 @@ fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &st
 
     ui.heading("Network");
     if device.has_wifi_chip() {
-        ui.label("The Pico W joins this Wi-Fi network (2.4 GHz, WPA2 or open) when the program is downloaded, and gets its address by DHCP.");
+        ui.label("The Pico W joins this Wi-Fi network (2.4 GHz, WPA2 or open) when the program is downloaded. Once on the network it also gets the date and time (NTP) for the \"_TOD\" and \"_Date\" system tags.");
         egui::Grid::new(("web_wifi", name)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.label("Network (SSID)");
             ui.add(TextEdit::singleline(&mut page.ssid).desired_width(220.0).hint_text("e.g. Workshop"));
@@ -305,11 +305,38 @@ fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &st
             ui.label("Password");
             ui.add(TextEdit::singleline(&mut page.password).password(true).desired_width(220.0).hint_text("empty for an open network"));
             ui.end_row();
+            ui.label("IP address");
+            ui.horizontal(|ui| {
+                let mut fixed = page.fixed_ip.is_some();
+                let before = fixed;
+                ui.radio_value(&mut fixed, false, "Automatic (DHCP)");
+                ui.radio_value(&mut fixed, true, "Fixed");
+                if fixed != before {
+                    page.fixed_ip = fixed.then(|| plc_core::project::FixedIp { netmask: "255.255.255.0".into(), ..Default::default() });
+                    ctx.discrete = true;
+                }
+            });
+            ui.end_row();
+            if let Some(f) = &mut page.fixed_ip {
+                for (label, text, hint) in [
+                    ("Address", &mut f.address, "e.g. 192.168.1.50"),
+                    ("Subnet mask", &mut f.netmask, "255.255.255.0 or 24"),
+                    ("Gateway", &mut f.gateway, "e.g. 192.168.1.1"),
+                    ("DNS server", &mut f.dns, "empty: the gateway"),
+                ] {
+                    ui.label(label);
+                    ui.add(TextEdit::singleline(text).desired_width(220.0).hint_text(hint));
+                    ui.end_row();
+                }
+            }
         });
+        if let Some(Err(e)) = page.fixed_ip.as_ref().map(|f| f.parse()) {
+            ui.label(RichText::new(format!("⚠ {e}")).color(pal.warning));
+        }
         ui.label(RichText::new("The password is saved in the project file and stored on the Pico with the program.").weak().small());
     } else if device.has_network() {
         ui.label(format!(
-            "The Raspberry Pi serves the page on its own network connection (Ethernet or Wi-Fi as set up in Raspberry Pi OS): {}",
+            "The Raspberry Pi serves the page on its own network connection (Ethernet or Wi-Fi, with a fixed address or DHCP, as set up in Raspberry Pi OS: Preferences ▸ Control Centre ▸ Network, or nmtui): {}",
             url(if host.is_empty() { "<pi-address>" } else { &host })
         ));
     } else {

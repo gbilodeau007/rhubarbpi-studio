@@ -160,6 +160,12 @@ pub enum BoxKind {
     NormX,
     /// SCALE_X: OUT = VALUE * (MAX - MIN) + MIN.
     ScaleX,
+    /// SHL: OUT = IN shifted left by N bits (zeros come in).
+    Shl,
+    /// SHR: OUT = IN shifted right by N bits (signed types keep their sign).
+    Shr,
+    /// SWAP: OUT = IN with its bytes in reverse order (high byte first ↔ low byte first).
+    Swap,
     /// A call of an FC or FB of the project, by name.
     Call(String),
     /// A technology object (its instance is the object's DB).
@@ -172,6 +178,7 @@ impl BoxKind {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
         v.extend([BoxKind::Move, BoxKind::Conv, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::Limit, BoxKind::NormX, BoxKind::ScaleX]);
+        v.extend([BoxKind::Shl, BoxKind::Shr, BoxKind::Swap]);
         v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
@@ -193,8 +200,21 @@ impl BoxKind {
             BoxKind::Limit => "LIMIT".into(),
             BoxKind::NormX => "NORM_X".into(),
             BoxKind::ScaleX => "SCALE_X".into(),
+            BoxKind::Shl => "SHL".into(),
+            BoxKind::Shr => "SHR".into(),
+            BoxKind::Swap => "SWAP".into(),
             BoxKind::Call(name) => format!("\"{name}\""),
             BoxKind::Tpo(t) => t.fb_name().into(),
+        }
+    }
+
+    /// A one-line description for tooltips (empty for the self-explanatory ones).
+    pub fn help(&self) -> &'static str {
+        match self {
+            BoxKind::Shl => "Shift left: OUT = IN shifted N bits to the left; zeros come in from the right (Int, DInt, Word, DWord…)",
+            BoxKind::Shr => "Shift right: OUT = IN shifted N bits to the right; Int and DInt keep their sign, unsigned types get zeros",
+            BoxKind::Swap => "Swap bytes: OUT = IN with its bytes reversed, to turn high-byte-first data into low-byte-first and back (Word, DWord, Int, DInt…)",
+            _ => "",
         }
     }
 
@@ -220,6 +240,8 @@ impl BoxKind {
             }
             BoxKind::Limit => vec![pin("MN", In), pin("IN", In), pin("MX", In), pin("OUT", Out)],
             BoxKind::NormX | BoxKind::ScaleX => vec![pin("MIN", In), pin("VALUE", In), pin("MAX", In), pin("OUT", Out)],
+            BoxKind::Shl | BoxKind::Shr => vec![pin("IN", In), pin("N", In), pin("OUT", Out)],
+            BoxKind::Swap => vec![pin("IN", In), pin("OUT", Out)],
             BoxKind::Call(_) => vec![],
             // Every parameter but the power-flow input, which is the rung.
             BoxKind::Tpo(t) => t

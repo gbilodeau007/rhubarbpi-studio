@@ -1183,14 +1183,14 @@ dependencies = [
 
 [[package]]
 name = "plc-link"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "plc-vm",
 ]
 
 [[package]]
 name = "plc-runtime-pico"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "plc-vm"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "libm",
 ]

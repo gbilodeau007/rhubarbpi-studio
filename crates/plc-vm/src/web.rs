@@ -82,6 +82,17 @@ pub struct WebServer {
     pub ssid: String,
     pub password: String,
     pub tags: Vec<WebTag>,
+    /// A fixed IPv4 setup instead of DHCP (Pico W).
+    pub fixed_ip: Option<FixedIp>,
+}
+
+/// A fixed IPv4 setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedIp {
+    pub address: u32,
+    pub prefix: u8,
+    pub gateway: u32,
+    pub dns: u32,
 }
 
 /// The block, called by the program.
@@ -471,10 +482,14 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:16px}
 const $=id=>document.getElementById(id);let shape="",info=null,busy=false;
 const HEX={Byte:2,Word:4,DWord:8,LWord:16};
 function fmt(t){if(t.value===null)return"?";if(t.type==="Bool")return t.value?"TRUE":"FALSE";
- if(HEX[t.type])return"16#"+BigInt(t.value).toString(16).toUpperCase().padStart(HEX[t.type],"0");return String(t.value)}
+ if(HEX[t.type])return"16#"+BigInt(t.value).toString(16).toUpperCase().padStart(HEX[t.type],"0");
+ if(t.type==="Date")return"D#"+new Date(Date.UTC(1990,0,1)+t.value*864e5).toISOString().slice(0,10);
+ if(t.type==="Time_Of_Day")return"TOD#"+new Date(t.value).toISOString().slice(11,23);return String(t.value)}
+function raw(t,v){v=v.trim();let m;if(t.type==="Date"&&(m=/^(?:D|DATE)#(\d+)-(\d+)-(\d+)$/i.exec(v)))return String(Math.round((Date.UTC(+m[1],m[2]-1,+m[3])-Date.UTC(1990,0,1))/864e5));
+ if(t.type==="Time_Of_Day"&&(m=/^(?:TOD|TIME_OF_DAY)#(\d+):(\d+)(?::([\d.]+))?$/i.exec(v)))return String(Math.round(((+m[1])*3600+(+m[2])*60+(+(m[3]||0)))*1000));return v}
 function cell(t){const c=document.createElement("td");if(!t.writable)return c;const d=document.createElement("div");d.className="set";
  if(t.type==="Bool"){for(const v of["TRUE","FALSE"]){const b=document.createElement("button");b.textContent=v;b.className=v==="FALSE"?"alt":"";b.onclick=()=>send(t.name,v);d.append(b)}}
- else{const i=document.createElement("input");i.placeholder=t.type;i.onkeydown=e=>{if(e.key==="Enter")send(t.name,i.value)};const b=document.createElement("button");b.textContent="Set";b.onclick=()=>send(t.name,i.value);d.append(i,b)}
+ else{const i=document.createElement("input");i.placeholder=t.type;i.onkeydown=e=>{if(e.key==="Enter")send(t.name,raw(t,i.value))};const b=document.createElement("button");b.textContent="Set";b.onclick=()=>send(t.name,raw(t,i.value));d.append(i,b)}
  c.append(d);return c}
 function build(d){const tb=$("rows");tb.textContent="";for(const t of d.tags){const r=document.createElement("tr");
  const n=document.createElement("td");n.innerHTML='<div></div><div class="ty"></div>';n.firstChild.textContent=t.name;n.lastChild.textContent=t.type+(t.writable?"":" · read-only");
@@ -506,6 +521,7 @@ mod tests {
             pin: 0,
             ssid: String::new(),
             password: String::new(),
+            fixed_ip: None,
             tags: vec![
                 WebTag { name: "Motor".into(), type_name: "Bool".into(), ty: Ty::Bool, addr: 8 * 10 + 3, writable: true },
                 WebTag { name: "Speed".into(), type_name: "Int".into(), ty: Ty::I16, addr: 8 * 12, writable: true },

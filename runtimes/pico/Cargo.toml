@@ -1,6 +1,6 @@
 [package]
 name = "plc-runtime-pico"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio firmware for Raspberry Pi Pico (RP2040) and Pico 2 (RP2350)"
@@ -33,7 +33,7 @@ cortex-m-rt = "0.7"
 embedded-io-async = "0.7"
 cyw43 = { version = "0.7", optional = true }
 cyw43-pio = { version = "0.10", optional = true }
-embassy-net = { version = "0.9", features = ["tcp", "dhcpv4", "proto-ipv4", "medium-ethernet"], optional = true }
+embassy-net = { version = "0.9", features = ["tcp", "udp", "dns", "dhcpv4", "proto-ipv4", "medium-ethernet"], optional = true }
 
 [profile.release]
 opt-level = "s"

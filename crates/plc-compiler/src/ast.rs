@@ -27,6 +27,10 @@ pub enum ExprKind {
     Bool(bool),
     /// Duration in milliseconds.
     Time(i64),
+    /// A Date: days since 1990-01-01.
+    Date(i64),
+    /// A Time_Of_Day: milliseconds since midnight.
+    Tod(i64),
     Var(VarRef),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),

@@ -106,7 +106,7 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
         }
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Values: TRUE/FALSE, 123, -4.5, 16#FF, T#2s. A Bool tag can be modified while the program runs; the program may overwrite it in its next cycle.")
+            RichText::new("Values: TRUE/FALSE, 123, -4.5, 16#FF, T#2s, D#2025-06-30, TOD#08:30:00. A Bool tag can be modified while the program runs; the program may overwrite it in its next cycle.")
                 .weak()
                 .small(),
         );

@@ -41,6 +41,18 @@ pub enum Request {
     SampleConfig { points: Vec<(u32, Ty)> },
     /// Recorded samples numbered `from` and later.
     ReadSamples { from: u32 },
+    /// Tells the device the date and time (Unix time, UTC, ms), for the date and time
+    /// system tags of a device that can't get it from the network.
+    SetClock { unix_ms: u64 },
+    /// Restarts a Pico into its USB bootloader (the RPI-RP2 drive), to copy new
+    /// firmware onto it. The answer comes first.
+    Bootloader,
+    /// Starts sending a new runtime program of `size` bytes (Raspberry Pi).
+    FirmwareBegin { size: u32 },
+    FirmwareChunk { offset: u32, data: Vec<u8> },
+    /// Checks and installs the new runtime; after the answer the runtime restarts
+    /// into it. The stored PLC program stays.
+    FirmwareEnd,
 }
 
 /// Values recorded at the end of one PLC cycle.
@@ -177,6 +189,21 @@ impl Request {
                 w.u8(14);
                 w.u32(*from);
             }
+            Request::SetClock { unix_ms } => {
+                w.u8(15);
+                w.u64(*unix_ms);
+            }
+            Request::Bootloader => w.u8(16),
+            Request::FirmwareBegin { size } => {
+                w.u8(17);
+                w.u32(*size);
+            }
+            Request::FirmwareChunk { offset, data } => {
+                w.u8(18);
+                w.u32(*offset);
+                w.bytes(data);
+            }
+            Request::FirmwareEnd => w.u8(19),
         }
         w.buf
     }
@@ -210,6 +237,11 @@ impl Request {
                 Request::SampleConfig { points }
             }
             14 => Request::ReadSamples { from: r.u32()? },
+            15 => Request::SetClock { unix_ms: r.u64()? },
+            16 => Request::Bootloader,
+            17 => Request::FirmwareBegin { size: r.u32()? },
+            18 => Request::FirmwareChunk { offset: r.u32()?, data: r.bytes()?.to_vec() },
+            19 => Request::FirmwareEnd,
             _ => return Err(ImageError::BadValue("request")),
         };
         Ok((seq, req))

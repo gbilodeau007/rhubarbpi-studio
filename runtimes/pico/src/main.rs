@@ -432,6 +432,7 @@ async fn main(_spawner: Spawner) {
         // About half a second: long enough for any real program, short enough for USB.
         budget: 1_000_000,
         sample_capacity: if MAX_MEM > 64 * 1024 { 1000 } else { 250 },
+        firmware: plc_link::server::FirmwareUpdate::Bootloader,
     };
     let server = RefCell::new(Server::new(hw, store, cfg));
     if crashed.is_some() {
@@ -490,6 +491,15 @@ async fn main(_spawner: Spawner) {
                         // A full last packet needs a zero-length one to end the transfer.
                         if answer.len().is_multiple_of(64) && class.write_packet(&[]).await.is_err() {
                             break 'conn;
+                        }
+                        if server.borrow_mut().take_after_reply() == Some(plc_link::server::AfterReply::Bootloader) {
+                            // Let the answer reach the IDE, then become the RPI-RP2 drive.
+                            Timer::after_millis(250).await;
+                            crash::disarm();
+                            #[allow(unused_unsafe)]
+                            unsafe {
+                                embassy_rp::rom_data::reset_to_usb_boot(0, 0)
+                            };
                         }
                     }
                 }

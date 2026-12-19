@@ -19,7 +19,8 @@ use cyw43_pio::{PioSpi, DEFAULT_CLOCK_DIVIDER};
 use embassy_futures::join::{join, join4};
 use embassy_futures::select::{select, Either};
 use embassy_net::tcp::TcpSocket;
-use embassy_net::{Stack, StackResources};
+use embassy_net::udp::{PacketMetadata, UdpSocket};
+use embassy_net::{ConfigV4, IpAddress, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, PIN_23, PIN_24, PIN_25, PIN_29, PIO1};
 use embassy_rp::pio::Pio;
@@ -65,7 +66,8 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
     let spi = PioSpi::new(&mut pio.common, pio.sm0, DEFAULT_CLOCK_DIVIDER, pio.irq0, cs, pins.dio, pins.clk, dma::Channel::new(pins.dma, Irqs));
     let mut state = cyw43::State::new();
     let (device, mut control, chip) = cyw43::new(&mut state, pwr, spi, fw, nvram).await;
-    let mut resources = StackResources::<{ SOCKETS + 2 }>::new();
+    // The web server's sockets, DHCP, DNS and NTP.
+    let mut resources = StackResources::<{ SOCKETS + 4 }>::new();
     let (stack, mut net) = embassy_net::new(device, embassy_net::Config::dhcpv4(Default::default()), &mut resources, seed());
 
     // Joins the program's network, and again whenever it changes or the link is lost.
@@ -80,7 +82,25 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
         let mut led = false;
         // Some routers refuse the chip's default WPA2/WPA3 offer: every other try is WPA2 only.
         let mut tries = 0u32;
+        // The address setup in use: None = DHCP (as the stack starts).
+        let mut fixed: Option<plc_vm::web::FixedIp> = None;
         loop {
+            let want_ip = server.borrow().web().and_then(|w| w.fixed_ip);
+            if want_ip != fixed {
+                fixed = want_ip;
+                stack.set_config_v4(match fixed {
+                    None => ConfigV4::Dhcp(Default::default()),
+                    Some(f) => {
+                        let mut c = StaticConfigV4 {
+                            address: Ipv4Cidr::new(Ipv4Address::from(f.address), f.prefix),
+                            gateway: Some(Ipv4Address::from(f.gateway)),
+                            dns_servers: Default::default(),
+                        };
+                        let _ = c.dns_servers.push(Ipv4Address::from(f.dns));
+                        ConfigV4::Static(c)
+                    }
+                });
+            }
             let want = server.borrow().web().map(|w| (w.ssid.clone(), w.password.clone())).filter(|w| !w.0.is_empty());
             if want != joined || down_for >= 10 {
                 if joined.take().is_some() {
@@ -125,7 +145,9 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             server.borrow_mut().set_network(up, if up { ip } else { 0 });
             if let Some((ssid, _)) = &joined {
                 let note = if up {
-                    alloc::format!("Wi-Fi: on \"{ssid}\" as {}.{}.{}.{}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
+                    let clock = if server.borrow().has_wall_clock() { ", clock set by NTP" } else { "" };
+                    let how = if fixed.is_some() { "fixed" } else { "DHCP" };
+                    alloc::format!("Wi-Fi: on \"{ssid}\" as {}.{}.{}.{} ({how}){clock}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
                 } else if stack.is_link_up() {
                     alloc::format!("Wi-Fi: on \"{ssid}\", waiting for an address (DHCP)")
                 } else {
@@ -149,7 +171,54 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             serve_one(stack, server, &mut rx, &mut tx, &mut req).await;
         }
     };
-    join4(chip.run(), net.run(), wifi, join(http(), http())).await;
+    // The date and time, from a time server once on the network: again every hour.
+    let ntp = async {
+        loop {
+            let up = stack.is_link_up() && stack.config_v4().is_some();
+            let wait = if !up {
+                5
+            } else {
+                match ntp_time(stack).await {
+                    Some(unix_ms) => {
+                        server.borrow_mut().set_wall_clock(unix_ms);
+                        3600
+                    }
+                    None => 30,
+                }
+            };
+            Timer::after_secs(wait).await;
+        }
+    };
+    join4(chip.run(), net.run(), join(wifi, ntp), join(http(), http())).await;
+}
+
+/// Asks a time server (pool.ntp.org, else the gateway) for the time: Unix ms (UTC).
+async fn ntp_time(stack: Stack<'_>) -> Option<i64> {
+    let server = match stack.dns_query("pool.ntp.org", embassy_net::dns::DnsQueryType::A).await {
+        Ok(a) if !a.is_empty() => a[0],
+        _ => IpAddress::Ipv4(stack.config_v4()?.gateway?),
+    };
+    let (mut rx_meta, mut tx_meta) = ([PacketMetadata::EMPTY; 2], [PacketMetadata::EMPTY; 2]);
+    let (mut rx, mut tx) = ([0u8; 128], [0u8; 128]);
+    let mut sock = UdpSocket::new(stack, &mut rx_meta, &mut rx, &mut tx_meta, &mut tx);
+    sock.bind(50_123).ok()?;
+    // Version 4, client mode.
+    let mut msg = [0u8; 48];
+    msg[0] = 0x23;
+    sock.send_to(&msg, (server, 123)).await.ok()?;
+    let n = match select(sock.recv_from(&mut msg), Timer::after_secs(3)).await {
+        Either::First(Ok((n, _))) => n,
+        _ => return None,
+    };
+    // A server's answer (mode 4) with a usable clock (stratum 1 to 15).
+    if n < 48 || msg[0] & 7 != 4 || !(1..16).contains(&msg[1]) {
+        return None;
+    }
+    let secs = u32::from_be_bytes(msg[40..44].try_into().ok()?) as i64;
+    let frac = u32::from_be_bytes(msg[44..48].try_into().ok()?) as u64;
+    // Seconds since 1900; after 2036 the count starts again (era 1).
+    let secs = if secs < 1 << 31 { secs + (1 << 32) } else { secs };
+    Some((secs - 2_208_988_800) * 1000 + ((frac * 1000) >> 32) as i64)
 }
 
 /// Waits for one connection on the program's port and answers its request.

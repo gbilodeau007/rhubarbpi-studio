@@ -9,6 +9,7 @@ mod online;
 mod trend;
 mod dialogs;
 mod editors;
+mod firmware;
 mod history;
 mod library;
 #[cfg(target_os = "macos")]

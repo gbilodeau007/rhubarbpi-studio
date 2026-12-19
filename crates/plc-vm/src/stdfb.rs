@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 17] = [
+    pub const ALL: [StdFb; 18] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -206,6 +206,7 @@ impl StdFb {
         StdFb::System,
         StdFb::Serial,
         StdFb::WebServer,
+        StdFb::Clock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -228,6 +229,7 @@ impl StdFb {
             StdFb::System => "SYS$TAGS",
             StdFb::Serial => "TPO_Serial",
             StdFb::WebServer => "TPO_WebServer",
+            StdFb::Clock => "SYS$CLOCK",
         }
     }
 
@@ -250,6 +252,7 @@ impl StdFb {
             StdFb::System => 8,
             StdFb::Serial => crate::serial::SIZE.next_multiple_of(8),
             StdFb::WebServer => crate::web::SIZE,
+            StdFb::Clock => 16,
         }
     }
 
@@ -267,7 +270,7 @@ impl StdFb {
             StdFb::EncDial => ENC_DIAL,
             StdFb::EncPos => ENC_POS,
             StdFb::NeoPixel => NEO,
-            StdFb::System => &[],
+            StdFb::System | StdFb::Clock => &[],
             StdFb::Serial => crate::serial::FIELDS,
             StdFb::WebServer => crate::web::FIELDS,
         }
@@ -287,7 +290,7 @@ impl StdFb {
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
             StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer => "Enable",
-            StdFb::System => "",
+            StdFb::System | StdFb::Clock => "",
         }
     }
 
@@ -309,6 +312,10 @@ impl StdFb {
 
 /// Byte-level access to an instance, implemented by the VM.
 pub trait InstanceMem {
+    /// Unix time (UTC, ms) minus the PLC clock, when the device knows the date and time.
+    fn wall_offset(&self) -> Option<i64> {
+        None
+    }
     fn get_bool(&self, byte: u32) -> bool;
     fn set_bool(&mut self, byte: u32, v: bool);
     fn get_i32(&self, byte: u32) -> i32;
@@ -354,6 +361,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::System => system(m, at, now),
         StdFb::Serial => crate::serial::execute(m, at, now),
         StdFb::WebServer => crate::web::execute(m, at, now),
+        StdFb::Clock => clock(m, at, now),
     }
 }
 
@@ -575,6 +583,95 @@ fn system(m: &mut impl InstanceMem, at: u32, now: i64) {
     }
 }
 
+// The clock instance: what the date and time system tags read, and the time zone the
+// compiler stores for the device.
+pub const CLOCK_TOD: u32 = 0; // Time_Of_Day (u32, ms since midnight, local)
+pub const CLOCK_DATE: u32 = 4; // Date (u16, days since 1990-01-01, local)
+pub const CLOCK_WEEKDAY: u32 = 6; // Int: 1 = Sunday … 7 = Saturday
+pub const CLOCK_VALID: u32 = 8; // Bool: the device knows the date and time
+pub const CLOCK_DST: u32 = 10; // u8: summer time rule, see `DstRule`
+pub const CLOCK_OFFSET: u32 = 12; // i32: standard time minus UTC, minutes
+
+/// Summer (daylight saving) time rules, by value of the clock's DST byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DstRule {
+    None = 0,
+    /// Last Sunday of March to last Sunday of October, at 01:00 UTC.
+    Europe = 1,
+    /// Second Sunday of March to first Sunday of November, at 02:00 local time.
+    NorthAmerica = 2,
+}
+
+/// Unix days (since 1970-01-01) of the `n`th (1-based) Sunday of a month, or of the
+/// last one when `n` is 0.
+fn sunday(y: i64, m: i64, n: i64) -> i64 {
+    let days = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+    };
+    // 1970-01-01 was a Thursday; (days + 4) mod 7 = 0 on Sundays.
+    if n == 0 {
+        let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+        let last = days(ny, nm, 1) - 1;
+        last - (last + 4).rem_euclid(7)
+    } else {
+        let first = days(y, m, 1);
+        first + (7 - (first + 4).rem_euclid(7)) % 7 + 7 * (n - 1)
+    }
+}
+
+/// The year of a Unix day.
+fn year_of(days: i64) -> i64 {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    yoe + era * 400 + if mp >= 10 { 1 } else { 0 }
+}
+
+/// Local time (Unix ms) for a UTC time, a standard offset and a summer time rule.
+pub fn local_time(utc_ms: i64, offset_min: i32, dst: u8) -> i64 {
+    const H: i64 = 3_600_000;
+    const DAY: i64 = 86_400_000;
+    let std = utc_ms + offset_min as i64 * 60_000;
+    let y = year_of(std.div_euclid(DAY));
+    let summer = match dst {
+        1 => {
+            let (a, b) = (sunday(y, 3, 0) * DAY + H, sunday(y, 10, 0) * DAY + H);
+            (a..b).contains(&utc_ms)
+        }
+        2 => {
+            // 02:00 standard time in March, 02:00 summer time (01:00 standard) in November.
+            let (a, b) = (sunday(y, 3, 2) * DAY + 2 * H, sunday(y, 11, 1) * DAY + H);
+            (a..b).contains(&std)
+        }
+        _ => false,
+    };
+    if summer { std + H } else { std }
+}
+
+/// Earliest wall clock taken as set (2024-01-01): before that the device has
+/// most likely not been told the time yet.
+pub const CLOCK_SET_AFTER_MS: i64 = 1_704_067_200_000;
+
+fn clock(m: &mut impl InstanceMem, at: u32, now: i64) {
+    let Some(off) = m.wall_offset().filter(|o| now + o >= CLOCK_SET_AFTER_MS) else {
+        m.set_bool(at + CLOCK_VALID, false);
+        return;
+    };
+    let local = local_time(now + off, m.get_i32(at + CLOCK_OFFSET), m.get_u8(at + CLOCK_DST));
+    let days = local.div_euclid(86_400_000);
+    m.set_i32(at + CLOCK_TOD, local.rem_euclid(86_400_000) as i32);
+    m.set_i16(at + CLOCK_DATE, (days - 7305).clamp(0, 65_378) as u16 as i16);
+    m.set_i16(at + CLOCK_WEEKDAY, ((days + 4).rem_euclid(7) + 1) as i16);
+    m.set_bool(at + CLOCK_VALID, true);
+}
+
 /// NeoPixel modes, by value of the Mode input.
 pub const NEO_MODES: &[&str] = &["off", "solid", "blink", "bar graph", "chase", "rainbow", "manual"];
 
@@ -751,4 +848,53 @@ fn counter(fb: StdFb, m: &mut impl InstanceMem, at: u32) {
     m.set_bool(at + 7, cv <= 0);
     m.set_bool(at + C_PREV_CU, cu);
     m.set_bool(at + C_PREV_CD, cd);
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    fn utc(y: i64, mo: i64, d: i64, h: i64, mi: i64) -> i64 {
+        // Days from civil, the formula of `sunday`'s helper.
+        let yy = if mo <= 2 { y - 1 } else { y };
+        let era = yy.div_euclid(400);
+        let yoe = yy - era * 400;
+        let doy = (153 * ((mo + 9) % 12) + 2) / 5 + d - 1;
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+        days * 86_400_000 + h * 3_600_000 + mi * 60_000
+    }
+
+    #[test]
+    fn sundays() {
+        // 2025: last Sunday of March is the 30th, of October the 26th; second Sunday
+        // of March the 9th, first of November the 2nd.
+        assert_eq!(sunday(2025, 3, 0) * 86_400_000, utc(2025, 3, 30, 0, 0));
+        assert_eq!(sunday(2025, 10, 0) * 86_400_000, utc(2025, 10, 26, 0, 0));
+        assert_eq!(sunday(2025, 3, 2) * 86_400_000, utc(2025, 3, 9, 0, 0));
+        assert_eq!(sunday(2025, 11, 1) * 86_400_000, utc(2025, 11, 2, 0, 0));
+        assert_eq!(year_of(utc(2024, 12, 31, 23, 0) / 86_400_000), 2024);
+        assert_eq!(year_of(utc(2025, 1, 1, 0, 0) / 86_400_000), 2025);
+    }
+
+    #[test]
+    fn local_times() {
+        const H: i64 = 3_600_000;
+        // Eastern time (UTC-5, North American rule).
+        let et = |t| local_time(t, -300, DstRule::NorthAmerica as u8);
+        assert_eq!(et(utc(2025, 1, 15, 17, 0)), utc(2025, 1, 15, 12, 0));
+        assert_eq!(et(utc(2025, 7, 1, 16, 0)), utc(2025, 7, 1, 12, 0));
+        // 2025-03-09 01:59 EST → 03:00 EDT.
+        assert_eq!(et(utc(2025, 3, 9, 6, 59)), utc(2025, 3, 9, 1, 59));
+        assert_eq!(et(utc(2025, 3, 9, 7, 0)), utc(2025, 3, 9, 3, 0));
+        // 2025-11-02 01:59 EDT → 01:00 EST.
+        assert_eq!(et(utc(2025, 11, 2, 5, 59)), utc(2025, 11, 2, 1, 59));
+        assert_eq!(et(utc(2025, 11, 2, 6, 0)), utc(2025, 11, 2, 1, 0));
+        // Central Europe (UTC+1, EU rule): switch at 01:00 UTC.
+        let cet = |t| local_time(t, 60, DstRule::Europe as u8);
+        assert_eq!(cet(utc(2025, 3, 30, 0, 59)), utc(2025, 3, 30, 1, 59));
+        assert_eq!(cet(utc(2025, 3, 30, 1, 0)), utc(2025, 3, 30, 3, 0));
+        assert_eq!(cet(utc(2025, 10, 26, 0, 59)), utc(2025, 10, 26, 2, 59));
+        assert_eq!(cet(utc(2025, 10, 26, 1, 0)), utc(2025, 10, 26, 2, 0));
+        assert_eq!(local_time(5 * H, 330, 0), 5 * H + 330 * 60_000);
+    }
 }

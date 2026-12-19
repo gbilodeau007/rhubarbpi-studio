@@ -129,7 +129,7 @@ pub fn tags(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
             ui.end_row();
             for t in &plc_core::system::SYSTEM_TAGS {
                 ui.label(RichText::new(format!("\"{}\"", t.name)).monospace().color(pal.global));
-                ui.label("Bool");
+                ui.label(t.data_type);
                 match ctx.live.map(|o| o.watch(&format!("\"{}\"", t.name))) {
                     Some(Ok(v)) => ui.label(RichText::new(&v).monospace().color(if v == "TRUE" { pal.live_on } else { pal.text })),
                     Some(Err(e)) => ui.label(RichText::new("—").weak()).on_hover_text(e),

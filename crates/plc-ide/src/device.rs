@@ -54,6 +54,9 @@ enum Cmd {
     WriteValue(u32, Ty, u64, String),
     /// Record these values every cycle for a trend; empty stops recording.
     Sample(Vec<(u32, Ty)>),
+    /// New runtime firmware (checked already) for a device of this family, at this
+    /// target (to reconnect afterwards).
+    UpdateRuntime { bytes: Vec<u8>, family: Family, target: Option<Target> },
 }
 
 /// What the worker knows, shared with the UI.
@@ -122,6 +125,9 @@ impl DeviceLink {
     pub fn sample(&self, points: Vec<(u32, Ty)>) {
         self.send(Cmd::Sample(points));
     }
+    pub fn update_runtime(&self, bytes: Vec<u8>, family: Family, target: Option<Target>) {
+        self.send(Cmd::UpdateRuntime { bytes, family, target });
+    }
     pub fn connected(&self) -> bool {
         self.state.lock().unwrap().info.is_some()
     }
@@ -167,6 +173,20 @@ fn open(t: &Target) -> std::io::Result<Box<dyn Stream>> {
     }
 }
 
+/// Opens the connection and greets the device. A runtime that knows the time
+/// request gets this computer's clock, for the date and time tags of a device
+/// that can't get it from the network.
+fn connect(t: &Target) -> std::io::Result<(Client<Box<dyn Stream>>, DeviceInfo)> {
+    let mut c = Client::new(open(t)?);
+    let info = c.hello()?;
+    if crate::firmware::knows_v04_requests(&info.runtime)
+        && let Ok(unix) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        c.ok(&Request::SetClock { unix_ms: unix.as_millis() as u64 })?;
+    }
+    Ok((c, info))
+}
+
 fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
     let mut client: Option<Client<Box<dyn Stream>>> = None;
     let set = |f: &mut dyn FnMut(&mut LinkState)| {
@@ -203,11 +223,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                 set(&mut |s| {
                     *s = LinkState { log: std::mem::take(&mut s.log), monitor: s.monitor, target: Some(t.clone()), connecting: true, ..Default::default() };
                 });
-                match open(&t).and_then(|io| {
-                    let mut c = Client::new(io);
-                    let info = c.hello()?;
-                    Ok((c, info))
-                }) {
+                match connect(&t) {
                     Ok((c, info)) => {
                         log(format!("Connected to {} ({})", t.describe(), info.runtime));
                         set(&mut |s| {
@@ -292,6 +308,44 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                     r
                 }
             },
+            Some(Cmd::UpdateRuntime { bytes, family, target }) => {
+                let busy = |what: &str, p: f32| set(&mut |s| s.busy = Some((what.to_string(), p)));
+                let r = update_runtime(&mut client, &bytes, family, &busy, &log);
+                if client.is_none() {
+                    sampling = None;
+                    set(&mut |s| {
+                        s.info = None;
+                        s.status = None;
+                        s.snapshot = None;
+                    });
+                }
+                // Reconnect to the restarted device.
+                let r = r.and_then(|()| {
+                    let Some(t) = target else { return Ok(()) };
+                    busy("Waiting for the device to restart", 0.0);
+                    let started = Instant::now();
+                    loop {
+                        std::thread::sleep(Duration::from_millis(1000));
+                        match connect(&t) {
+                            Ok((c, info)) => {
+                                log(format!("Connected again: {}", info.runtime));
+                                set(&mut |s| {
+                                    s.info = Some(info.clone());
+                                    s.target = Some(t.clone());
+                                });
+                                client = Some(c);
+                                return Ok(());
+                            }
+                            Err(_) if started.elapsed() < Duration::from_secs(30) => {
+                                busy("Waiting for the device to restart", (started.elapsed().as_secs_f32() / 30.0).min(1.0));
+                            }
+                            Err(e) => return Err(std::io::Error::other(format!("the new runtime didn't answer: {e}; connect again by hand"))),
+                        }
+                    }
+                });
+                set(&mut |s| s.busy = None);
+                r.map_err(|e| std::io::Error::other(format!("Runtime update: {e}")))
+            }
             None => Ok(()),
         };
         // Status after every command and twice a second; memory five times a second
@@ -348,6 +402,73 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
     }
 }
 
+/// Puts new runtime firmware on the device. A Pico restarts into its bootloader (or the
+/// user does it, for firmware before 0.4), and the UF2 file goes onto its drive; a
+/// Raspberry Pi receives the program and restarts into it. Leaves `client` empty
+/// when the device restarts.
+fn update_runtime(
+    client: &mut Option<Client<Box<dyn Stream>>>,
+    bytes: &[u8],
+    family: Family,
+    busy: &dyn Fn(&str, f32),
+    log: &dyn Fn(String),
+) -> std::io::Result<()> {
+    let err = |m: &str| std::io::Error::other(m.to_string());
+    match family {
+        Family::RaspberryPi => {
+            let c = client.as_mut().ok_or_else(|| err("connect to the Raspberry Pi first"))?;
+            busy("Sending the runtime", 0.0);
+            c.firmware(bytes, |done, total| busy("Sending the runtime", done as f32 / total as f32))?;
+            log(format!("Runtime sent ({} KiB); the Raspberry Pi restarts it", bytes.len() / 1024));
+            *client = None;
+            Ok(())
+        }
+        Family::Pico => {
+            if crate::firmware::find_bootloader_drive().is_none() {
+                match client.as_mut() {
+                    Some(c) => {
+                        let knows = c.hello().map(|i| crate::firmware::knows_v04_requests(&i.runtime)).unwrap_or(false);
+                        if knows {
+                            c.ok(&Request::Bootloader)?;
+                            log("The Pico restarts into its USB bootloader".into());
+                        } else {
+                            log("This firmware can't restart into the bootloader by itself: unplug the Pico, hold its BOOTSEL button and plug it in again".into());
+                        }
+                    }
+                    None => log("Waiting for a Pico in bootloader mode: hold its BOOTSEL button while plugging it in".into()),
+                }
+                *client = None;
+            }
+            // Wait for its drive to be mounted.
+            let started = Instant::now();
+            let (dir, chip) = loop {
+                if let Some(d) = crate::firmware::find_bootloader_drive() {
+                    break d;
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    return Err(err(
+                        "no RPI-RP2 drive showed up in 60 s. Hold BOOTSEL while plugging the Pico in, and open the drive in the file manager if it isn't mounted by itself",
+                    ));
+                }
+                busy("Waiting for the Pico's RPI-RP2 drive", (started.elapsed().as_secs_f32() / 60.0).min(1.0));
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            log(format!("Found the bootloader drive at {} ({chip:?})", dir.display()));
+            // Copy in pieces, for the progress bar; the Pico restarts once it has all blocks.
+            let path = dir.join("rhubarbpi-runtime.uf2");
+            let mut f = std::fs::File::create(&path).map_err(|e| err(&format!("cannot write to {}: {e}", dir.display())))?;
+            for (i, chunk) in bytes.chunks(64 * 1024).enumerate() {
+                f.write_all(chunk)?;
+                busy("Copying the firmware", ((i * 64 * 1024 + chunk.len()) as f32 / bytes.len() as f32).min(1.0));
+            }
+            // The Pico may restart (and the drive vanish) before the last flush.
+            let _ = f.sync_all();
+            log(format!("Firmware copied ({} KiB); the Pico restarts", bytes.len() / 1024));
+            Ok(())
+        }
+    }
+}
+
 /// Serial ports that may be a Pico.
 #[cfg(windows)]
 pub fn serial_ports() -> Vec<String> {
@@ -380,6 +501,8 @@ pub enum DeviceAction {
     Download(bool),
     Close,
     Show(plc_link::FaultInfo),
+    /// Pick a firmware file and put it on the device.
+    UpdateRuntime,
 }
 
 pub fn target_of(p: &Project) -> Option<Target> {
@@ -458,6 +581,24 @@ pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Op
     }
     if let Some(info) = &st.info {
         ui.label(RichText::new(format!("{} · {} KiB for data", info.runtime, info.max_mem / 1024)).weak().small());
+    }
+    {
+        // A Pico can also be updated unconnected: new, or already in its bootloader.
+        let pico = p.device.family() == Family::Pico;
+        let can = st.busy.is_none() && !st.connecting && (connected || pico);
+        let tip = if pico {
+            "Put new runtime firmware (a .uf2 file from the release page) on the Pico. It restarts into its bootloader by itself (firmware 0.4 or later); otherwise hold BOOTSEL while plugging it in. The program stored on it stays."
+        } else {
+            "Send a new runtime program (plc-runtime for aarch64 or armv7, from the release page) to the Raspberry Pi; it restarts into it. The program stored on it stays."
+        };
+        if ui
+            .add_enabled(can, egui::Button::new("⬆ Update runtime…").small())
+            .on_hover_text(tip)
+            .on_disabled_hover_text("Connect to the Raspberry Pi first")
+            .clicked()
+        {
+            action = Some(DeviceAction::UpdateRuntime);
+        }
     }
     ui.separator();
 

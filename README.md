@@ -190,6 +190,13 @@ The Wi-Fi builds need the CYW43439 firmware files in `runtimes/pico/cyw43-firmwa
 Hold BOOTSEL while plugging in the Pico and copy the `.uf2` file onto the drive that appears.
 The Pico then shows up as a USB serial port (`/dev/ttyACM0`); your user must be in the `dialout` group.
 
+Later updates can go through the IDE: **Device ▸ Update runtime…** checks that the `.uf2` file fits the project's
+board (Pico, Pico W, Pico 2, Pico 2 W), restarts the Pico into its bootloader (firmware 0.4 or newer; with older
+firmware, hold BOOTSEL while plugging it in), copies the file onto the RPI-RP2 drive and connects again. The
+program stored on the Pico stays. On Linux the drive must be mounted (most desktops do it by themselves).
+The same button sends a new `plc-runtime` to a Raspberry Pi (0.4 or newer): it checks the CPU (aarch64 or armv7),
+replaces its own file and restarts, so the runtime's folder must be writable by the user it runs as.
+
 On the Pico, the program is stored in the last 52 KiB of flash (132 KiB on the Pico 2).
 Supported I/O: digital in/out, analog in (GPIO26–28, 0..27648), hardware PWM, servo outputs, quadrature encoders
 and stepper drivers. Encoders and steppers run on the Pico's second core, so the PLC scan never makes them miss a
@@ -205,9 +212,12 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 ![PLC tag table with names, types, addresses, comments and the GPIO each input or output is wired to; a Setpoint word at %MW0 is flagged in red, and the inspector warns that it overlaps the Blink bit at %M0.0](docs/screenshots/tags.png)
 
 - **Project tree:** device, program blocks, technology objects, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
+- **More room to work:** the arrows beside the project tree and the right-hand panels (simulation, device, libraries) fold them into a thin strip and back; folded panels keep running.
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
-- **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math) and FC/FB calls.
+- **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET, Modbus TCP, OPC UA and EtherNet/IP, are listed greyed out).
+  - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
   - Operands are edited in place, with suggestions.
   - Inserting a timer creates its instance DB, or a static multi-instance when the timer is inside an FB.
   - Call boxes follow changes to the called block's interface.
@@ -238,6 +248,15 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   `_Clock_30ms`, `_Clock_100ms`, `_Clock_1s` and `_Clock_2s`, which are TRUE for the first half of their period.
   The tag table lists them with their live values. Programs that use them need firmware or a Pi runtime
   v0.3.0 or newer; programs without them still run on v0.2.0.
+- **Date and time:** `Date` and `Time_Of_Day` (`TOD`) data types with literals `D#2025-06-30` and `TOD#08:30:00.5`,
+  compared and moved like other values and converted with `X_TO_Y` (`TOD_TO_DINT` gives ms since midnight).
+  The system tags `_TOD`, `_Date`, `_Weekday` (1 = Sunday … 7 = Saturday) and `_Time_Valid` give the local date and
+  time, in the time zone set in Project properties (UTC offset, and European or North American summer time).
+  A Pico W gets the time from the network (NTP, pool.ntp.org) once on Wi-Fi; a Pico without Wi-Fi gets it from the
+  IDE when it connects; a Raspberry Pi uses its system clock; the simulator uses the PC's clock. Programs that use
+  these tags need firmware or a Pi runtime v0.4.0 or newer.
+- **Pico W network address:** the web server's page sets whether the Pico W gets its address by DHCP or uses a fixed
+  address (subnet mask, gateway and DNS server). A Raspberry Pi uses the network settings of Raspberry Pi OS.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.
 - **Compiler (Ctrl+B):** compiles ladder and ST to bytecode for the PLC virtual machine. Type errors are reported with their line or network.
   - ST supports IF/CASE/FOR/WHILE/REPEAT, arrays, UDTs, FC calls with return values, FB and timer instances, `X_TO_Y` conversions, and math/limit/shift functions.

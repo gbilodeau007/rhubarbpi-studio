@@ -5,7 +5,7 @@
 //! it was left (RUN or STOP).
 
 use plc_link::frame::{encode, Decoder};
-use plc_link::server::{Config, Server, Storage};
+use plc_link::server::{AfterReply, Config, FirmwareUpdate, Server, Storage};
 use plc_vm::image::{Family, IoKind, IoPoint, Pull};
 use plc_vm::runtime::Gpio;
 use std::collections::HashMap;
@@ -533,7 +533,9 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         clock,
         budget: plc_vm::plc::DEFAULT_BUDGET,
         sample_capacity: 10_000,
+        firmware: FirmwareUpdate::Replace { install: install_runtime, max_size: 64 * 1024 * 1024 },
     };
+    let _ = EXE.set(std::env::current_exe()?);
     let server = Arc::new(Mutex::new(Server::new(hw, Files { dir: args.data.clone() }, cfg)));
     let listener = TcpListener::bind((args.bind.as_str(), args.port))?;
     log(&format!("listening on {}:{}; program stored in {}", args.bind, args.port, args.data.display()));
@@ -562,6 +564,14 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     loop {
         let next = {
             let mut s = server.lock().unwrap();
+            // The date and time tags follow the system clock (set by NTP in Raspberry Pi
+            // OS), once it shows a plausible date.
+            if let Ok(unix) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                let ms = unix.as_millis() as i64;
+                if ms >= plc_vm::stdfb::CLOCK_SET_AFTER_MS {
+                    s.set_wall_clock(ms);
+                }
+            }
             let next = s.poll();
             for e in s.events.drain(..) {
                 log(&e);
@@ -588,21 +598,93 @@ fn connection<G: Gpio>(mut stream: TcpStream, server: Arc<Mutex<Server<G, Files>
         };
         for &b in &buf[..n] {
             if let Some(payload) = dec.push(b) {
-                let answer = {
+                let (answer, after) = {
                     let mut s = server.lock().unwrap();
                     let a = s.handle(&payload);
                     for e in s.events.drain(..) {
                         log(&e);
                     }
-                    a
+                    (a, s.take_after_reply())
                 };
                 if stream.write_all(&encode(&answer)).is_err() {
                     return;
+                }
+                if after == Some(AfterReply::Restart) {
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    restart();
                 }
             }
         }
     }
     log(&format!("{peer} disconnected"));
+}
+
+// ---- Runtime update from the IDE ------------------------------------------------
+
+/// This program's path, as it was started (an update replaces the file).
+static EXE: OnceLock<PathBuf> = OnceLock::new();
+
+/// ELF machine numbers of the CPUs the runtime is built for.
+fn elf_machine_name(m: u16) -> &'static str {
+    match m {
+        40 => "32-bit ARM (armv7)",
+        183 => "64-bit ARM (aarch64)",
+        62 => "x86_64",
+        _ => "another CPU",
+    }
+}
+
+/// Checks a new runtime program sent by the IDE and puts it in place of this one.
+fn install_runtime(bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF") {
+        return Err("this is not a Raspberry Pi runtime (not a Linux program)".into());
+    }
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    let here = match std::env::consts::ARCH {
+        "aarch64" => 183,
+        "arm" => 40,
+        "x86_64" => 62,
+        _ => 0,
+    };
+    if machine != here {
+        return Err(format!(
+            "this runtime is built for {}, but this device runs {} programs: pick the {} file",
+            elf_machine_name(machine),
+            elf_machine_name(here),
+            if here == 183 { "aarch64" } else { "armv7" }
+        ));
+    }
+    if !bytes.windows(24).any(|w| w == b"RhubarbPi Studio runtime") {
+        return Err("this program is not a RhubarbPi Studio runtime".into());
+    }
+    let exe = EXE.get().ok_or("the runtime's own path is unknown")?;
+    let name = exe.file_name().ok_or("the runtime's own path is unknown")?.to_string_lossy();
+    let tmp = exe.with_file_name(format!(".{name}.new"));
+    let why = |e: std::io::Error| format!("could not write {}: {e} (run the runtime as root, or make its folder writable)", exe.display());
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(why)?;
+        f.write_all(bytes).map_err(why)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(why)?;
+        f.sync_all().map_err(why)?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, exe) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(why(e));
+    }
+    log(&format!("new runtime written to {} ({} bytes)", exe.display(), bytes.len()));
+    Ok(())
+}
+
+/// Starts the (new) runtime program in place of this process, with the same arguments.
+fn restart() -> ! {
+    use std::os::unix::process::CommandExt;
+    let exe = EXE.get().cloned().unwrap_or_else(|| PathBuf::from("/proc/self/exe"));
+    log(&format!("restarting {}", exe.display()));
+    let e = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+    log(&format!("restart failed: {e}"));
+    std::process::exit(1);
 }
 
 // ---- Web server (TPO_WebServer) -------------------------------------------------

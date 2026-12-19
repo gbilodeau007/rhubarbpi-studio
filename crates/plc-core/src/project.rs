@@ -39,6 +39,48 @@ pub struct Project {
     /// Named trends of up to four tags.
     #[serde(default)]
     pub trends: Vec<Trend>,
+    /// The time zone of the date and time system tags (_TOD, _Date…).
+    #[serde(default, skip_serializing_if = "ClockSettings::is_default")]
+    pub clock: ClockSettings,
+}
+
+/// The device's time zone: the date and time system tags show local time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClockSettings {
+    /// Standard (winter) time minus UTC, in minutes: -300 for New York, 60 for Paris.
+    #[serde(default)]
+    pub utc_offset_min: i32,
+    #[serde(default)]
+    pub dst: DstRule,
+}
+
+impl ClockSettings {
+    pub fn is_default(&self) -> bool {
+        *self == ClockSettings::default()
+    }
+}
+
+/// When summer (daylight saving) time applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DstRule {
+    #[default]
+    None,
+    /// Last Sunday of March to last Sunday of October (EU, UK).
+    Europe,
+    /// Second Sunday of March to first Sunday of November (USA, Canada).
+    NorthAmerica,
+}
+
+impl DstRule {
+    pub const ALL: [DstRule; 3] = [DstRule::None, DstRule::Europe, DstRule::NorthAmerica];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DstRule::None => "No summer time",
+            DstRule::Europe => "Europe (last Sun. Mar → last Sun. Oct)",
+            DstRule::NorthAmerica => "North America (2nd Sun. Mar → 1st Sun. Nov)",
+        }
+    }
 }
 
 /// A watch table: operands to monitor online, with values to write.
@@ -418,6 +460,55 @@ pub struct WebPage {
     /// and sent to the device with the program.
     #[serde(default)]
     pub password: String,
+    /// A fixed IPv4 address instead of one from DHCP (Pico W).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_ip: Option<FixedIp>,
+}
+
+/// A fixed IPv4 setup, as text the user types: `192.168.1.50`, prefix `24`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FixedIp {
+    pub address: String,
+    /// Subnet mask, as `255.255.255.0` or a prefix length `24`.
+    pub netmask: String,
+    pub gateway: String,
+    /// DNS server, for network time (NTP); empty: the gateway.
+    #[serde(default)]
+    pub dns: String,
+}
+
+impl FixedIp {
+    /// The settings as numbers: (address, prefix length, gateway, DNS server), or what
+    /// is wrong.
+    pub fn parse(&self) -> Result<(u32, u8, u32, u32), String> {
+        let ip = |what: &str, s: &str| -> Result<u32, String> {
+            s.trim().parse::<std::net::Ipv4Addr>().map(u32::from).map_err(|_| format!("{what} '{}' is not an IPv4 address like 192.168.1.50", s.trim()))
+        };
+        let address = ip("address", &self.address)?;
+        let m = self.netmask.trim();
+        let prefix = match m.strip_prefix('/').unwrap_or(m).parse::<u8>() {
+            Ok(n) if (1..=30).contains(&n) => n,
+            Ok(_) => return Err(format!("subnet prefix /{m} must be 1 to 30")),
+            Err(_) => {
+                let mask = ip("subnet mask", m)?;
+                if mask.leading_ones() + mask.trailing_zeros() != 32 || !(1..=30).contains(&mask.leading_ones()) {
+                    return Err(format!("subnet mask {m} is not valid (e.g. 255.255.255.0)"));
+                }
+                mask.leading_ones() as u8
+            }
+        };
+        let gateway = ip("gateway", &self.gateway)?;
+        let dns = if self.dns.trim().is_empty() { gateway } else { ip("DNS server", &self.dns)? };
+        let net = |a: u32| a >> (32 - prefix as u32);
+        if net(address) != net(gateway) {
+            return Err(format!("the gateway {} is not on the address's subnet (/{prefix})", self.gateway.trim()));
+        }
+        let host = address & (u32::MAX >> prefix);
+        if host == 0 || host == u32::MAX >> prefix {
+            return Err(format!("{} is the subnet's own or broadcast address", self.address.trim()));
+        }
+        Ok((address, prefix, gateway, dns))
+    }
 }
 
 /// One value on a web server's page.
@@ -500,8 +591,10 @@ impl Project {
             connection: _,
             watch_tables: _,
             trends: _,
+            clock,
         } = self;
         *format_version == other.format_version
+            && *clock == other.clock
             && *name == other.name
             && *device == other.device
             && *io == other.io
@@ -523,6 +616,7 @@ impl Project {
             udts: Vec::new(),
             next_id: 1,
             connection: Connection::default(),
+            clock: ClockSettings::default(),
             watch_tables: Vec::new(),
             trends: Vec::new(),
         };

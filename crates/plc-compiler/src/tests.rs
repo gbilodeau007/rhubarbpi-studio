@@ -1348,6 +1348,7 @@ fn web_project(device: plc_core::io::Device) -> Project {
         ],
         ssid: "Plant".into(),
         password: "secret123".into(),
+        fixed_ip: None,
     };
     p.add_block("Web", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_WebServer".into(), start: vec![start("PinCode", "4321")], web: Some(page) }));
     p
@@ -1438,4 +1439,192 @@ fn web_server_settings_are_checked() {
     let mut p = web_project(plc_core::io::Device::PicoW);
     p.rename("Data", "Values");
     assert_eq!(page(&mut p).tags[0].operand, "\"Values\".speed");
+}
+
+#[test]
+fn shift_and_swap() {
+    use plc_core::ladder::*;
+    // ST: SHL/SHR on Int and DInt (SHR keeps the sign), SWAP on 16- and 32-bit values.
+    let mut p = st_project(
+        &[],
+        r#"
+        "A" := SHL(IN := "I", N := 2);
+        "B" := SHR(IN := "I", N := 2);
+        "C" := SHR(IN := "D", N := 4);
+        "E" := SHL(IN := "D", N := 8);
+        "F" := SWAP("W");
+        "G" := SWAP("DW");
+        "H" := SWAP("I");
+        "J" := SWAP("D");
+        "K" := SHR(IN := "W", N := 4);
+        "#,
+    );
+    for (n, t, a) in [
+        ("I", "Int", "%MW0"),
+        ("D", "DInt", "%MD2"),
+        ("W", "Word", "%MW6"),
+        ("DW", "DWord", "%MD8"),
+        ("A", "Int", "%MW12"),
+        ("B", "Int", "%MW14"),
+        ("C", "DInt", "%MD16"),
+        ("E", "DInt", "%MD20"),
+        ("F", "Word", "%MW24"),
+        ("G", "DWord", "%MD26"),
+        ("H", "Int", "%MW30"),
+        ("J", "DInt", "%MD32"),
+        ("K", "Word", "%MW36"),
+        ("BoxL", "Int", "%MW40"),
+        ("BoxR", "DInt", "%MD42"),
+        ("BoxS", "Word", "%MW46"),
+        ("En", "Bool", "%M50.0"),
+    ] {
+        tag(&mut p, n, t, a);
+    }
+    let mut s = Sim::new(&p);
+    s.set("\"I\"", -100.0);
+    s.set("\"D\"", -4096.0);
+    s.set("\"W\"", 0x1234 as f64);
+    s.set("\"DW\"", 0x1234_5678u32 as i64 as f64);
+    s.run(10);
+    assert_eq!(s.get("\"A\""), -400.0);
+    assert_eq!(s.get("\"B\""), -25.0, "SHR keeps the sign of an Int");
+    assert_eq!(s.get("\"C\""), -256.0);
+    assert_eq!(s.get("\"E\""), -1_048_576.0);
+    assert_eq!(s.get("\"F\"") as u16, 0x3412);
+    assert_eq!(s.get("\"G\"") as u32, 0x7856_3412);
+    assert_eq!(s.get("\"H\"") as i16, i16::from_be_bytes((-100i16).to_le_bytes()));
+    assert_eq!(s.get("\"J\"") as i32, i32::from_be_bytes((-4096i32).to_le_bytes()));
+    assert_eq!(s.get("\"K\"") as u16, 0x0123);
+    s.set("\"DW\"", 0xFF00_0080u32 as f64);
+    s.set("\"D\"", 0x0102_03F0 as f64);
+    s.run(10);
+    assert_eq!(s.get("\"G\"") as u32, 0x8000_00FF);
+    assert_eq!(s.get("\"J\"") as i32 as u32, 0xF003_0201);
+
+    // Ladder boxes, enabled by En.
+    let mk = |kind: BoxKind, pins: &[(&str, &str)]| {
+        let mut b = FuncBox::new(kind);
+        for (pin, op) in pins {
+            b.pins.iter_mut().find(|p| p.name == *pin).unwrap().operand = (*op).into();
+        }
+        LadElem::Box(b)
+    };
+    let net = |e| Network { elements: vec![LadElem::contact(ContactKind::No, "\"En\""), e], ..Default::default() };
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![
+        net(mk(BoxKind::Shl, &[("IN", "\"I\""), ("N", "3"), ("OUT", "\"BoxL\"")])),
+        net(mk(BoxKind::Shr, &[("IN", "\"D\""), ("N", "1"), ("OUT", "\"BoxR\"")])),
+        net(mk(BoxKind::Swap, &[("IN", "\"W\""), ("OUT", "\"BoxS\"")])),
+    ]);
+    let mut s = Sim::new(&p);
+    s.set("\"I\"", 5.0);
+    s.set("\"D\"", -7.0);
+    s.set("\"W\"", 0xABCD as f64);
+    s.run(10);
+    assert_eq!(s.get("\"BoxL\""), 0.0, "not enabled");
+    s.set("\"En\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"BoxL\""), 40.0);
+    assert_eq!(s.get("\"BoxR\""), -4.0);
+    assert_eq!(s.get("\"BoxS\"") as u16, 0xCDAB);
+
+    // SWAP needs a 16- or 32-bit integer.
+    let p = st_project(&[("b", "Byte"), ("r", "Real")], "#b := SWAP(#b); #r := SWAP(#r);");
+    assert_eq!(errors(&p).iter().filter(|e| e.message.contains("SWAP needs")).count(), 2);
+}
+
+#[test]
+fn date_and_time_of_day() {
+    // Literals, comparisons, conversions and the clock tags.
+    let mut p = st_project(
+        &[],
+        r#"
+        "Open" := "_Time_Valid" AND "_TOD" >= TOD#08:00:00 AND "_TOD" < TOD#17:30;
+        "Today" := "_Date";
+        "Now" := "_TOD";
+        "Day" := "_Weekday";
+        "After" := "_Date" > D#2025-06-30;
+        "Ms" := TOD_TO_DINT("_TOD");
+        "Tod2" := DINT_TO_TOD(3600000 * 25);
+        "Days" := DATE_TO_UINT(D#1990-01-11);
+        "#,
+    );
+    for (n, t, a) in [
+        ("Open", "Bool", "%M0.0"),
+        ("After", "Bool", "%M0.1"),
+        ("Today", "Date", "%MW2"),
+        ("Now", "Time_Of_Day", "%MD4"),
+        ("Day", "Int", "%MW8"),
+        ("Ms", "DInt", "%MD10"),
+        ("Tod2", "TOD", "%MD14"),
+        ("Days", "UInt", "%MW18"),
+        ("Start", "Time_Of_Day", "%MD20"),
+    ] {
+        tag(&mut p, n, t, a);
+    }
+    p.clock = ClockSettings { utc_offset_min: -300, dst: DstRule::NorthAmerica };
+    let mut s = Sim::new(&p);
+    s.run(10);
+    assert!(!s.on("\"_Time_Valid\""), "no wall clock yet");
+    assert!(!s.on("\"Open\""));
+    // 2025-07-04 13:15:30 UTC = 09:15:30 EDT, a Friday.
+    let utc = 1_751_634_930_000i64;
+    s.plc.vm.wall_offset = Some(utc - (s.now + 10));
+    s.run(10);
+    assert!(s.on("\"_Time_Valid\""));
+    assert_eq!(s.get("\"Now\""), (9 * 3600 + 15 * 60 + 30) as f64 * 1000.0);
+    assert_eq!(s.get("\"Today\""), plc_core::datetime::parse_date("2025-07-04").unwrap() as f64);
+    assert_eq!(s.get("\"Day\""), 6.0);
+    assert!(s.on("\"Open\""));
+    assert!(s.on("\"After\""));
+    assert_eq!(s.get("\"Ms\""), s.get("\"Now\""));
+    assert_eq!(s.get("\"Tod2\""), 3_600_000.0);
+    assert_eq!(s.get("\"Days\""), 10.0);
+    // An evening: closed.
+    s.plc.vm.wall_offset = Some(utc + 10 * 3_600_000 - (s.now + 10));
+    s.run(10);
+    assert!(!s.on("\"Open\""));
+
+    // Start values and type errors.
+    let c = compile(&p).unwrap();
+    assert!(c.program.code.iter().any(|o| matches!(o, plc_vm::Op::StdFb(plc_vm::StdFb::Clock))));
+    let p2 = st_project(&[("t", "Time_Of_Day"), ("d", "Date"), ("i", "Int")], "#t := #d; #i := #t + 1; #t := T#5s;");
+    let errs = errors(&p2);
+    assert_eq!(errs.len(), 3, "{errs:#?}");
+    let p3 = st_project(&[("d", "Date")], "#d := D#2025-02-30;");
+    assert!(errors(&p3)[0].message.contains("invalid date"));
+    // No clock tags: no clock block, so older firmware still runs the program.
+    let p4 = st_project(&[("t", "Time_Of_Day")], "#t := TOD#12:00; \"My_TODay\" := 1;");
+    let mut p4 = p4;
+    tag(&mut p4, "My_TODay", "Int", "%MW0");
+    assert!(!compile(&p4).unwrap().program.code.iter().any(|o| matches!(o, plc_vm::Op::StdFb(plc_vm::StdFb::Clock))));
+}
+
+#[test]
+fn web_server_fixed_ip() {
+    use plc_core::project::FixedIp;
+    use plc_core::validate::{check as validate, Severity};
+    let fixed = |a: &str, m: &str, g: &str, d: &str| FixedIp { address: a.into(), netmask: m.into(), gateway: g.into(), dns: d.into() };
+    assert_eq!(fixed("192.168.1.50", "255.255.255.0", "192.168.1.1", "").parse(), Ok((0xC0A8_0132, 24, 0xC0A8_0101, 0xC0A8_0101)));
+    assert_eq!(fixed("10.0.0.37", "/8", "10.0.0.1", "8.8.8.8").parse().unwrap().3, 0x0808_0808);
+    for (f, msg) in [
+        (fixed("192.168.1.300", "24", "192.168.1.1", ""), "not an IPv4"),
+        (fixed("192.168.1.50", "255.0.255.0", "192.168.1.1", ""), "not valid"),
+        (fixed("192.168.1.50", "24", "192.168.2.1", ""), "not on the address's subnet"),
+        (fixed("192.168.1.255", "24", "192.168.1.1", ""), "broadcast"),
+    ] {
+        assert!(f.parse().unwrap_err().contains(msg), "{f:?}");
+    }
+    let mut p = web_project(plc_core::io::Device::PicoW);
+    page(&mut p).fixed_ip = Some(fixed("192.168.1.50", "24", "192.168.9.1", ""));
+    assert!(validate(&p).iter().any(|d| d.severity == Severity::Error && d.detail == "Fixed IP"));
+    page(&mut p).fixed_ip = Some(fixed("192.168.1.50", "24", "192.168.1.1", ""));
+    let s = Sim::new(&p);
+    let image = build_image(&p, &s.c).unwrap();
+    let decoded = plc_vm::image::Image::decode(&image.encode()).unwrap();
+    let f = decoded.web.unwrap().fixed_ip.unwrap();
+    assert_eq!((f.address, f.prefix, f.gateway), (0xC0A8_0132, 24, 0xC0A8_0101));
+    // DHCP: no fixed IP section.
+    page(&mut p).fixed_ip = None;
+    let s = Sim::new(&p);
+    assert!(build_image(&p, &s.c).unwrap().web.unwrap().fixed_ip.is_none());
 }

@@ -25,6 +25,8 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("WHILE", "WHILE  DO\n    \nEND_WHILE;\n"),
     ("REGION", "REGION Name\n    \nEND_REGION\n"),
     ("TON call", "#tmr(IN := , PT := T#1s);\n"),
+    ("SHL/SHR", " := SHL(IN := , N := 1);\n"),
+    ("SWAP", " := SWAP();\n"),
 ];
 
 pub fn show(

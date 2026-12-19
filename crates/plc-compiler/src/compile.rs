@@ -92,6 +92,8 @@ pub struct Cx<'p> {
     pub blocks: HashMap<String, BlockInfo>,
     /// Byte address of the system tags, when the program uses them.
     pub system: Option<u32>,
+    /// Byte address of the date and time tags, when the program uses them.
+    pub clock: Option<u32>,
 }
 
 impl Cx<'_> {
@@ -172,7 +174,7 @@ pub struct Compiled {
 
 pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     let mut errors = Vec::new();
-    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new(), system: None };
+    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new(), system: None, clock: None };
 
     // ---- 1. Layout ids for UDTs and FBs, so types can refer to each other. --------
     for u in &p.udts {
@@ -263,13 +265,36 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     if plc_core::system::used_in(p) {
         let at = align_up(next, 8);
         next = at + StdFb::System.size();
-        for (i, t) in plc_core::system::SYSTEM_TAGS.iter().enumerate() {
+        for (i, t) in plc_core::system::SYSTEM_TAGS.iter().enumerate().filter(|(_, t)| t.clock.is_none()) {
             cx.globals.insert(t.name.to_ascii_lowercase(), Global { addr: bits(at + i as u32), ty: CType::BOOL });
         }
         cx.system = Some(at);
     }
+    // The date and time tags, refreshed from the wall clock at the start of every OB.
+    if plc_core::system::clock_used_in(p) {
+        let at = align_up(next, 8);
+        next = at + StdFb::Clock.size();
+        for t in plc_core::system::SYSTEM_TAGS.iter() {
+            let Some(off) = t.clock else { continue };
+            let ty = CType::Elem(plc_core::types::Elementary::parse(t.data_type).unwrap());
+            cx.globals.insert(t.name.to_ascii_lowercase(), Global { addr: bits(at + off), ty });
+        }
+        cx.clock = Some(at);
+    }
     let stack_base = align_up(next, 8);
     image.resize(stack_base as usize, 0);
+    if let Some(at) = cx.clock {
+        // The time zone, read by the clock block.
+        use plc_core::DstRule;
+        use plc_vm::stdfb::{CLOCK_DST, CLOCK_OFFSET};
+        let (at, c) = (at as usize, &p.clock);
+        image[at + CLOCK_OFFSET as usize..][..4].copy_from_slice(&c.utc_offset_min.to_le_bytes());
+        image[at + CLOCK_DST as usize] = match c.dst {
+            DstRule::None => plc_vm::stdfb::DstRule::None,
+            DstRule::Europe => plc_vm::stdfb::DstRule::Europe,
+            DstRule::NorthAmerica => plc_vm::stdfb::DstRule::NorthAmerica,
+        } as u8;
+    }
     for (b, at, ty) in &dbs {
         write_init(&cx, &mut image, *at, ty, "", &mut errors);
         write_start_values(&cx, &mut image, b, *at, ty, &mut errors);
@@ -625,7 +650,7 @@ impl Compiled {
             && plc_core::system::system_tag(n).is_some()
             && global(n).is_none()
         {
-            return Err(format!("{n} is a system tag; the program doesn't use any, so they aren't updated"));
+            return Err(format!("{n} is a system tag; the program doesn't use it, so it isn't updated"));
         }
         let (mut addr, mut ty) = match &v.root {
             Root::Local(n) => local_var(n).ok_or_else(|| format!("#{n} is not declared"))??,
@@ -755,6 +780,13 @@ fn web_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::web::WebServer
         ssid: if p.device.has_wifi_chip() { page.ssid.trim().to_string() } else { String::new() },
         password: if p.device.has_wifi_chip() { page.password.clone() } else { String::new() },
         tags,
+        fixed_ip: match page.fixed_ip.as_ref().filter(|_| p.device.has_wifi_chip()) {
+            Some(f) => {
+                let (address, prefix, gateway, dns) = f.parse().map_err(|e| err(format!("fixed IP: {e}")))?;
+                Some(plc_vm::web::FixedIp { address, prefix, gateway, dns })
+            }
+            None => None,
+        },
     }))
 }
 

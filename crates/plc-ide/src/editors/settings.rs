@@ -28,7 +28,41 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
             ctx.discrete = true;
         }
         ui.end_row();
+        ui.label("Time zone:");
+        ui.horizontal(|ui| {
+            ui.label("UTC");
+            let mut hours = p.clock.utc_offset_min as f64 / 60.0;
+            let sign = if hours >= 0.0 { "+" } else { "" };
+            let r = ui.add(egui::DragValue::new(&mut hours).range(-12.0..=14.0).speed(0.25).fixed_decimals(2).prefix(sign).suffix(" h"));
+            if r.changed() {
+                // Whole quarter hours, as all time zones are.
+                p.clock.utc_offset_min = ((hours * 4.0).round() * 15.0) as i32;
+            }
+            r.on_hover_text("Standard (winter) time minus UTC: −5 for New York, +1 for Paris, +5.5 for India");
+            let before = p.clock.dst;
+            egui::ComboBox::from_id_salt("set_dst").selected_text(p.clock.dst.label()).show_ui(ui, |ui| {
+                for d in plc_core::DstRule::ALL {
+                    ui.selectable_value(&mut p.clock.dst, d, d.label());
+                }
+            });
+            if before != p.clock.dst {
+                ctx.discrete = true;
+            }
+        });
+        ui.end_row();
     });
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "The time zone is for the date and time system tags (\"_TOD\", \"_Date\", \"_Weekday\", \"_Time_Valid\"). \
+                 A Pico W gets the time from the network (NTP) once on Wi-Fi; a Pico without Wi-Fi gets it from this computer when the IDE connects (until it is switched off); \
+                 a Raspberry Pi uses its system clock; the simulation uses this computer's clock.",
+            )
+            .weak()
+            .small(),
+        )
+        .wrap(),
+    );
     ui.add_space(12.0);
     ui.strong("Contents");
     let count = |t: BlockType| p.blocks.iter().filter(|b| b.block_type() == t).count();

@@ -107,4 +107,20 @@ impl<T: Read + Write> Client<T> {
         self.timeout = t;
         r.map_err(|e| other(e.to_string()))
     }
+
+    /// Sends a new runtime program (Raspberry Pi). The device checks and installs it,
+    /// then restarts into it once it has answered.
+    pub fn firmware(&mut self, program: &[u8], mut progress: impl FnMut(usize, usize)) -> io::Result<()> {
+        self.ok(&Request::FirmwareBegin { size: program.len() as u32 })?;
+        for (i, chunk) in program.chunks(CHUNK).enumerate() {
+            self.ok(&Request::FirmwareChunk { offset: (i * CHUNK) as u32, data: chunk.to_vec() })?;
+            progress((i * CHUNK + chunk.len()).min(program.len()), program.len());
+        }
+        let t = self.timeout;
+        // Writing a few MB to an SD card can take a while.
+        self.timeout = t.max(Duration::from_secs(30));
+        let r = self.ok(&Request::FirmwareEnd);
+        self.timeout = t;
+        r.map_err(|e| other(e.to_string()))
+    }
 }

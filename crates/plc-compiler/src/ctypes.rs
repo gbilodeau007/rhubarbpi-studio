@@ -51,9 +51,9 @@ impl CType {
                 E::Bool => Ty::Bool,
                 E::Byte | E::USInt | E::Char => Ty::U8,
                 E::SInt => Ty::I8,
-                E::Word | E::UInt => Ty::U16,
+                E::Word | E::UInt | E::Date => Ty::U16,
                 E::Int => Ty::I16,
-                E::DWord | E::UDInt => Ty::U32,
+                E::DWord | E::UDInt | E::Tod => Ty::U32,
                 E::DInt | E::Time => Ty::I32,
                 E::LWord | E::ULInt => Ty::U64,
                 E::LInt => Ty::I64,
@@ -79,11 +79,16 @@ impl CType {
         *self == CType::TIME
     }
 
-    /// Integer types, bit strings included (Byte, Word...), Time excluded.
+    /// Date or Time_Of_Day: compared and moved, converted with X_TO_Y, no arithmetic.
+    pub fn is_date_or_tod(&self) -> bool {
+        matches!(self, CType::Elem(E::Date | E::Tod))
+    }
+
+    /// Integer types, bit strings included (Byte, Word...), Time, Date and TOD excluded.
     pub fn is_int(&self) -> bool {
         match self {
             CType::AnyInt => true,
-            CType::Elem(e) => !matches!(e, E::Bool | E::Real | E::LReal | E::Time | E::String),
+            CType::Elem(e) => !matches!(e, E::Bool | E::Real | E::LReal | E::Time | E::Date | E::Tod | E::String),
             _ => false,
         }
     }

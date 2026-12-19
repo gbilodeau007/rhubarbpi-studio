@@ -433,7 +433,7 @@ fn suggestions(p: &Project, iface: &Interface) -> Vec<(String, String)> {
             }
     }
     v.extend(p.tags.iter().map(|t| (format!("\"{}\"", t.name), format!("{} · {}", t.data_type, t.address))));
-    v.extend(plc_core::system::SYSTEM_TAGS.iter().map(|t| (format!("\"{}\"", t.name), "Bool · system".to_string())));
+    v.extend(plc_core::system::SYSTEM_TAGS.iter().map(|t| (format!("\"{}\"", t.name), format!("{} · system", t.data_type))));
     for b in &p.blocks {
         if let BlockKind::Db(db) = &b.kind {
             match db {
@@ -596,6 +596,7 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
         b(ui, "(S)", "Set coil", Action::Insert(Template::Coil(CoilKind::Set)));
         b(ui, "(R)", "Reset coil", Action::Insert(Template::Coil(CoilKind::Reset)));
         ui.separator();
+        b(ui, "MOVE", "MOVE box: copies IN to OUT1 (also in the Box menu)", Action::Insert(Template::Box(BoxKind::Move)));
         ui.menu_button("▭ Box ⏷", |ui| {
             ui.label(RichText::new("Timers & counters").weak());
             for k in [BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd] {
@@ -620,22 +621,42 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
                 }
             }
             ui.separator();
-            ui.label(RichText::new("Technology objects").weak());
+            ui.label(RichText::new("Shift & swap").weak());
+            for k in [BoxKind::Shl, BoxKind::Shr, BoxKind::Swap] {
+                if ui.button(k.title()).on_hover_text(k.help()).clicked() {
+                    boxed = Some(Action::Insert(Template::Box(k)));
+                }
+            }
+        });
+        ui.menu_button("📞 Call block ⏷", |ui| {
+            if callables.is_empty() {
+                ui.label(RichText::new("No FC or FB to call yet: add one in Program blocks.").weak());
+            }
+            for (name, ty) in callables {
+                if ui.button(format!("{} \"{name}\"", ty.prefix())).clicked() {
+                    boxed = Some(Action::Insert(Template::Box(BoxKind::Call(name.clone()))));
+                }
+            }
+        })
+        .response
+        .on_hover_text("Call an FC or FB of this project");
+        ui.menu_button("⚙ Technology ⏷", |ui| {
+            ui.label(RichText::new("Technology objects (TPO)").weak());
             for t in plc_core::tpo::TpoType::ALL {
                 if ui.button(t.fb_name()).on_hover_text(t.label()).clicked() {
                     boxed = Some(Action::Insert(Template::Box(BoxKind::Tpo(t))));
                 }
             }
-            if !callables.is_empty() {
+            if !plc_core::tpo::PLANNED.is_empty() {
                 ui.separator();
-                ui.label(RichText::new("Call block").weak());
-                for (name, ty) in callables {
-                    if ui.button(format!("{} \"{name}\"", ty.prefix())).clicked() {
-                        boxed = Some(Action::Insert(Template::Box(BoxKind::Call(name.clone()))));
-                    }
+                ui.label(RichText::new("Coming later").weak());
+                for (name, label) in plc_core::tpo::PLANNED {
+                    ui.add_enabled(false, egui::Button::new(*name)).on_disabled_hover_text(format!("{label}: planned for a later version, no code yet"));
                 }
             }
-        });
+        })
+        .response
+        .on_hover_text("Technology objects: ramps, servos, steppers, encoders, NeoPixels, serial, web server");
         b(ui, "↧ Branch", "Open a parallel branch around the selection (Shift+F8)", Action::Branch);
         ui.separator();
         let delete = ui.add_enabled(has_sel, egui::Button::new("🗑 Delete")).on_hover_text("Delete the selection (Del)").clicked();

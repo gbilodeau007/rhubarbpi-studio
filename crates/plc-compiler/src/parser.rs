@@ -496,8 +496,17 @@ impl<'a> Parser<'a> {
             }
             K::TimeLiteral => {
                 self.pos += 1;
-                let ms = parse_time(text).ok_or_else(|| self.err_at(t, format!("invalid time literal {text}")))?;
-                Ok(Expr { kind: ExprKind::Time(ms), span })
+                use plc_core::datetime::{self as dt, LiteralKind};
+                let kind = match dt::split_literal(text) {
+                    Some((LiteralKind::Date, body)) => ExprKind::Date(
+                        dt::parse_date(body).ok_or_else(|| self.err_at(t, format!("invalid date {text} (D#yyyy-mm-dd, 1990-01-01 to 2168-12-31)")))?,
+                    ),
+                    Some((LiteralKind::Tod, body)) => ExprKind::Tod(
+                        dt::parse_tod(body).ok_or_else(|| self.err_at(t, format!("invalid time of day {text} (TOD#hh:mm:ss.mmm)")))?,
+                    ),
+                    _ => ExprKind::Time(parse_time(text).ok_or_else(|| self.err_at(t, format!("invalid time literal {text}")))?),
+                };
+                Ok(Expr { kind, span })
             }
             K::Keyword if text.eq_ignore_ascii_case("TRUE") || text.eq_ignore_ascii_case("FALSE") => {
                 self.pos += 1;

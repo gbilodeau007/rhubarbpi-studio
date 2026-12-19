@@ -65,6 +65,11 @@ pub fn armed() {
     wd().scratch0().write_value(ARMED);
 }
 
+/// Notes that the next restart is on purpose (into the USB bootloader): not a hang.
+pub fn disarm() {
+    wd().scratch0().write_value(0);
+}
+
 /// Plain memory, only touched through raw pointers, on core 0.
 fn record() -> *mut Record {
     addr_of_mut!(RECORD).cast()

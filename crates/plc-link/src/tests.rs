@@ -48,7 +48,7 @@ fn clock() -> u64 {
 }
 
 fn server(storage: Shared) -> Server<NoGpio, Shared> {
-    let cfg = Config { family: Family::Pico, runtime: "test".into(), max_image: 64 * 1024, max_mem: 64 * 1024, clock, budget: plc_vm::plc::DEFAULT_BUDGET, sample_capacity: 100 };
+    let cfg = Config { family: Family::Pico, runtime: "test".into(), max_image: 64 * 1024, max_mem: 64 * 1024, clock, budget: plc_vm::plc::DEFAULT_BUDGET, sample_capacity: 100, firmware: crate::server::FirmwareUpdate::None };
     Server::new(NoGpio, storage, cfg)
 }
 
@@ -184,4 +184,49 @@ fn writes_values_and_records_samples() {
     let Response::Samples(s2) = c.call(&Request::ReadSamples { from: next }).unwrap() else { panic!() };
     assert_eq!((s2.first, s2.samples.len()), (next, 0));
     assert!(c.ok(&Request::SampleConfig { points: vec![(u32::MAX - 8, Ty::I16)] }).is_err());
+}
+
+std::thread_local! {
+    static INSTALLED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn install(bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"\x7fELF") {
+        return Err("not a runtime program".into());
+    }
+    INSTALLED.with(|i| *i.borrow_mut() = bytes.to_vec());
+    Ok(())
+}
+
+#[test]
+fn clock_bootloader_and_firmware() {
+    use crate::server::{AfterReply, FirmwareUpdate};
+    let mk = |fw| {
+        let mut s = server(Shared::default());
+        s.set_firmware(fw);
+        Client::new(Loop { server: s, dec: Decoder::new(), out: vec![] })
+    };
+    // A Pico: bootloader, no firmware transfer.
+    let mut c = mk(FirmwareUpdate::Bootloader);
+    assert!(!c.io_mut().server.has_wall_clock());
+    c.ok(&Request::SetClock { unix_ms: 1_751_634_930_000 }).unwrap();
+    assert!(c.io_mut().server.has_wall_clock());
+    assert!(c.firmware(b"\x7fELF", |_, _| {}).is_err());
+    assert_eq!(c.io_mut().server.take_after_reply(), None);
+    c.ok(&Request::Bootloader).unwrap();
+    assert_eq!(c.io_mut().server.take_after_reply(), Some(AfterReply::Bootloader));
+    assert_eq!(c.io_mut().server.take_after_reply(), None);
+
+    // A Pi: firmware replaced, then a restart.
+    let mut c = mk(FirmwareUpdate::Replace { install, max_size: 100_000 });
+    assert!(c.ok(&Request::Bootloader).is_err());
+    let program: Vec<u8> = b"\x7fELF".iter().copied().chain((0..10_000u32).map(|i| i as u8)).collect();
+    assert!(c.firmware(&vec![0u8; 200_000], |_, _| {}).is_err(), "too big");
+    assert!(c.firmware(&program[4..], |_, _| {}).is_err(), "refused by the installer");
+    assert_eq!(c.io_mut().server.take_after_reply(), None);
+    let mut seen = 0;
+    c.firmware(&program, |n, _| seen = n).unwrap();
+    assert_eq!(seen, program.len());
+    INSTALLED.with(|i| assert_eq!(*i.borrow(), program));
+    assert_eq!(c.io_mut().server.take_after_reply(), Some(AfterReply::Restart));
 }

@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn serves_the_page_on_localhost() {
         let tag = plc_vm::web::WebTag { name: "Speed".into(), type_name: "Int".into(), ty: plc_vm::Ty::I16, addr: 8 * 16, writable: true };
-        let server = plc_vm::web::WebServer { addr: 0, port: 80, pin: 0, ssid: String::new(), password: String::new(), tags: vec![tag] };
+        let server = plc_vm::web::WebServer { addr: 0, port: 80, pin: 0, ssid: String::new(), password: String::new(), tags: vec![tag], fixed_ip: None };
         let mut web = SimWeb::start(server);
         let url = web.url.clone().unwrap();
         let port: u16 = url.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(80);

@@ -21,7 +21,7 @@ pub enum ConstVal {
 }
 
 fn elem_by_name(s: &str) -> Option<E> {
-    E::ALL.into_iter().find(|e| e.name().eq_ignore_ascii_case(s))
+    E::parse(s)
 }
 
 /// Evaluates an initial or constant value (`5`, `-1.5`, `TRUE`, `T#2s`) for a type.
@@ -43,6 +43,8 @@ pub fn const_value(text: &str, ty: &CType) -> Result<ConstVal, String> {
         ExprKind::Int(v, _) if ty.is_real() => Ok(ConstVal::Real(v as f64)),
         ExprKind::Real(v, _) if ty.is_real() => Ok(ConstVal::Real(if *e == E::Real { v as f32 as f64 } else { v })),
         ExprKind::Time(ms) if ty.is_time() => in_range(ms as i128, E::DInt),
+        ExprKind::Date(d) if *e == E::Date => Ok(ConstVal::Int(d)),
+        ExprKind::Tod(ms) if *e == E::Tod => Ok(ConstVal::Int(ms)),
         _ => Err(bad()),
     }
 }
@@ -195,6 +197,10 @@ impl<'a, 'p> Gen<'a, 'p> {
         if let (BlockType::Ob, Some(at)) = (self.info.ty, self.cx.system) {
             self.emit(Op::Addr(Base::Abs, bits(at)));
             self.emit(Op::StdFb(StdFb::System));
+        }
+        if let (BlockType::Ob, Some(at)) = (self.info.ty, self.cx.clock) {
+            self.emit(Op::Addr(Base::Abs, bits(at)));
+            self.emit(Op::StdFb(StdFb::Clock));
         }
         if self.info.ty != BlockType::Fc {
             return;
@@ -517,6 +523,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         if a.is_time() || b.is_time() {
             return (matches!(a, CType::AnyInt) || matches!(b, CType::AnyInt)).then_some(CType::TIME);
         }
+        if a.is_date_or_tod() || b.is_date_or_tod() {
+            return None;
+        }
         if a.is_real() || b.is_real() {
             return Some(if *a == CType::Elem(E::LReal) || *b == CType::Elem(E::LReal) {
                 CType::Elem(E::LReal)
@@ -604,8 +613,15 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// Explicit `X_TO_Y` conversion of the value on top of the stack.
     fn explicit(&mut self, from: E, to: E, span: Span) -> R<()> {
         let (f, t) = (CType::Elem(from), CType::Elem(to));
-        let intlike = |c: &CType| c.is_int() || c.is_time() || c.is_bool();
+        let intlike = |c: &CType| c.is_int() || c.is_time() || c.is_bool() || c.is_date_or_tod();
         if from == to {
+        } else if t.is_date_or_tod() && (f.is_int() || f.is_time() || f.is_date_or_tod()) {
+            // DINT_TO_TOD and friends take the stored number: days, or ms since midnight.
+            if to == E::Tod {
+                self.emit(Op::PushI(plc_core::datetime::MS_PER_DAY));
+                self.emit(Op::ModI);
+            }
+            self.emit(Op::Wrap(t.vm_ty().unwrap()));
         } else if t.is_bool() {
             if f.is_real() {
                 self.emit(Op::PushF(0.0));
@@ -614,7 +630,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.emit(Op::PushI(0));
                 self.emit(Op::CmpI(Cmp::Ne));
             }
-        } else if intlike(&f) && (t.is_int() || t.is_time()) {
+        } else if intlike(&f) && (t.is_int() || t.is_time()) && !(from == E::Date && to == E::Time) {
             self.emit(Op::Wrap(t.vm_ty().unwrap()));
         } else if intlike(&f) && t.is_real() {
             self.int_to_float(&f, &t);
@@ -705,6 +721,14 @@ impl<'a, 'p> Gen<'a, 'p> {
                 }
                 self.emit(Op::PushI(*ms));
                 Ok(CType::TIME)
+            }
+            ExprKind::Date(d) => {
+                self.emit(Op::PushI(*d));
+                Ok(CType::Elem(E::Date))
+            }
+            ExprKind::Tod(ms) => {
+                self.emit(Op::PushI(*ms));
+                Ok(CType::Elem(E::Tod))
             }
             ExprKind::Var(v) => {
                 let lv = self.var(v)?;
@@ -909,7 +933,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             u.as_str(),
             "ABS" | "SQRT" | "LN" | "LOG" | "EXP" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "MIN" | "MAX" | "LIMIT"
                 | "SEL" | "SHL" | "SHR" | "ROL" | "ROR" | "TRUNC" | "ROUND" | "EXPT" | "MUX" | "LEN" | "CONCAT" | "LEFT"
-                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X"
+                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP"
         )
     }
 
@@ -1028,6 +1052,34 @@ impl<'a, 'p> Gen<'a, 'p> {
                     "ROL" => Op::Rol(ty),
                     _ => Op::Ror(ty),
                 });
+                Ok(t)
+            }
+            "SWAP" => {
+                let args = self.in_args(c, &["IN"])?;
+                let t = self.expr(args[0])?;
+                let ty = match t.vm_ty() {
+                    Some(ty) if t.is_int() && t != CType::AnyInt && matches!(ty.bytes(), 2 | 4) => ty,
+                    _ => return self.err(args[0].span, format!("SWAP needs a 16- or 32-bit value (Word, Int, DWord, DInt…), found {}", self.tname(&t))),
+                };
+                // 16 bits: rotate by 8. 32 bits (ABCD → DCBA): (ROL 8 AND 16#00FF00FF) OR (ROR 8 AND 16#FF00FF00).
+                // Needs no new VM instruction, so older runtimes run it too.
+                self.emit(Op::PushI(8));
+                if ty.bytes() == 2 {
+                    self.emit(Op::Rol(ty));
+                } else {
+                    self.emit(Op::Over);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Rol(ty));
+                    self.emit(Op::PushI(0x00FF_00FF));
+                    self.emit(Op::BitAnd);
+                    self.emit(Op::Swap);
+                    self.emit(Op::PushI(8));
+                    self.emit(Op::Ror(ty));
+                    self.emit(Op::PushI(0xFF00_FF00));
+                    self.emit(Op::BitAnd);
+                    self.emit(Op::BitOr);
+                    self.emit(Op::Wrap(ty));
+                }
                 Ok(t)
             }
             "TRUNC" | "ROUND" => {
@@ -1761,17 +1813,20 @@ impl<'a, 'p> Gen<'a, 'p> {
                 self.patch_here(skip);
                 r
             }
-            BoxKind::Limit | BoxKind::NormX | BoxKind::ScaleX => {
-                let (fname, pins) = match b.kind {
-                    BoxKind::Limit => ("LIMIT", ["MN", "IN", "MX"]),
-                    BoxKind::NormX => ("NORM_X", ["MIN", "VALUE", "MAX"]),
-                    _ => ("SCALE_X", ["MIN", "VALUE", "MAX"]),
+            BoxKind::Limit | BoxKind::NormX | BoxKind::ScaleX | BoxKind::Shl | BoxKind::Shr | BoxKind::Swap => {
+                let (fname, pins): (&str, &[&str]) = match b.kind {
+                    BoxKind::Limit => ("LIMIT", &["MN", "IN", "MX"]),
+                    BoxKind::NormX => ("NORM_X", &["MIN", "VALUE", "MAX"]),
+                    BoxKind::ScaleX => ("SCALE_X", &["MIN", "VALUE", "MAX"]),
+                    BoxKind::Shl => ("SHL", &["IN", "N"]),
+                    BoxKind::Shr => ("SHR", &["IN", "N"]),
+                    _ => ("SWAP", &["IN"]),
                 };
                 self.emit(Op::Dup);
                 let skip = self.emit(Op::Jz(0));
                 let r = (|| {
                     let mut args = Vec::new();
-                    for name in pins {
+                    for &name in pins {
                         let e = self.operand_expr(Self::pin(b, name))?;
                         args.push(Arg { name: Some(name.into()), span: e.span, value: ArgValue::In(e) });
                     }

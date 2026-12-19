@@ -32,6 +32,29 @@ pub struct Config {
     pub budget: u64,
     /// Trend samples kept until the IDE fetches them.
     pub sample_capacity: usize,
+    /// How this device takes new runtime firmware from the IDE.
+    pub firmware: FirmwareUpdate,
+}
+
+/// How a device takes new runtime firmware.
+#[derive(Clone, Copy)]
+pub enum FirmwareUpdate {
+    /// Not from the IDE.
+    None,
+    /// It restarts into its USB bootloader, and the IDE copies a UF2 file to it (Pico).
+    Bootloader,
+    /// It receives the new program, which this function checks and installs, then
+    /// restarts into it (Raspberry Pi).
+    Replace { install: fn(&[u8]) -> Result<(), String>, max_size: u32 },
+}
+
+/// What the runtime must do once the answer to the last request has gone out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterReply {
+    /// Restart into the USB bootloader (Pico).
+    Bootloader,
+    /// Restart the runtime program, which was just replaced (Raspberry Pi).
+    Restart,
 }
 
 /// Records values after every cycle for the IDE's trends.
@@ -59,11 +82,16 @@ pub struct Server<G: Gpio, S: Storage> {
     /// What the device's network is doing, e.g. "Wi-Fi: joining …", added to its
     /// name in the Hello answer so the IDE shows it.
     note: String,
+    /// Unix time (UTC, ms) minus `now_ms`, once the device knows the date and time.
+    wall_offset: Option<i64>,
+    /// New runtime firmware being received.
+    firmware: Option<(u32, Vec<u8>)>,
+    after_reply: Option<AfterReply>,
 }
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new() };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, firmware: None, after_reply: None };
         s.boot();
         s
     }
@@ -161,7 +189,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn handle(&mut self, payload: &[u8]) -> Vec<u8> {
         match Request::decode(payload) {
             Ok((seq, req)) => self.request(req).encode(seq),
-            Err(e) => Response::Error(format!("bad request: {e}")).encode(0),
+            // Answered with the request's number, so that a newer IDE asking for something
+            // this runtime doesn't know gets an error instead of waiting for a timeout.
+            Err(e) => {
+                let seq = payload.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                Response::Error(format!("bad request: {e}")).encode(seq)
+            }
         }
     }
 
@@ -285,6 +318,57 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 self.sampler = Sampler { points, ..Sampler::default() };
                 Response::Ok
             }
+            Request::SetClock { unix_ms } => {
+                self.set_wall_clock(unix_ms as i64);
+                Response::Ok
+            }
+            Request::Bootloader => match self.cfg.firmware {
+                FirmwareUpdate::Bootloader => {
+                    if let Some(rt) = &mut self.rt {
+                        rt.stop(&mut self.hw);
+                    }
+                    self.events.push("restarting into the USB bootloader".into());
+                    self.after_reply = Some(AfterReply::Bootloader);
+                    Response::Ok
+                }
+                _ => err("this device has no USB bootloader"),
+            },
+            Request::FirmwareBegin { size } => match self.cfg.firmware {
+                FirmwareUpdate::Replace { max_size, .. } if size <= max_size => {
+                    self.firmware = Some((size, Vec::with_capacity(size as usize)));
+                    Response::Ok
+                }
+                FirmwareUpdate::Replace { max_size, .. } => Response::Error(format!("the runtime is {size} bytes; at most {max_size} can be sent")),
+                FirmwareUpdate::Bootloader => err("this device takes new firmware through its USB bootloader"),
+                FirmwareUpdate::None => err("this device can't take new firmware from the IDE"),
+            },
+            Request::FirmwareChunk { offset, data } => {
+                let Some((size, buf)) = &mut self.firmware else { return err("no firmware transfer in progress") };
+                if offset as usize != buf.len() || buf.len() + data.len() > *size as usize {
+                    self.firmware = None;
+                    return err("firmware chunks out of order; start again");
+                }
+                buf.extend_from_slice(&data);
+                Response::Ok
+            }
+            Request::FirmwareEnd => {
+                let Some((size, buf)) = self.firmware.take() else { return err("no firmware transfer in progress") };
+                let FirmwareUpdate::Replace { install, .. } = self.cfg.firmware else { return err("no firmware transfer in progress") };
+                if buf.len() != size as usize {
+                    return err("firmware transfer incomplete");
+                }
+                match install(&buf) {
+                    Ok(()) => {
+                        if let Some(rt) = &mut self.rt {
+                            rt.stop(&mut self.hw);
+                        }
+                        self.events.push("new runtime installed; restarting".into());
+                        self.after_reply = Some(AfterReply::Restart);
+                        Response::Ok
+                    }
+                    Err(e) => Response::Error(e),
+                }
+            }
             Request::ReadSamples { from } => {
                 let s = &self.sampler;
                 let len = s.samples.len() as u32;
@@ -322,6 +406,26 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         }
     }
 
+    /// Sets the date and time (Unix time, UTC, ms) for the date and time system tags.
+    pub fn set_wall_clock(&mut self, unix_ms: i64) {
+        self.wall_offset = Some(unix_ms - self.now_ms());
+    }
+
+    /// Whether the device knows the date and time.
+    pub fn has_wall_clock(&self) -> bool {
+        self.wall_offset.is_some()
+    }
+
+    /// Changes how the device takes new firmware.
+    pub fn set_firmware(&mut self, f: FirmwareUpdate) {
+        self.cfg.firmware = f;
+    }
+
+    /// What to do now that the last answer has been sent, if anything.
+    pub fn take_after_reply(&mut self) -> Option<AfterReply> {
+        self.after_reply.take()
+    }
+
     pub fn set_network(&mut self, up: bool, ip: u32) {
         self.net = (up, ip);
         if let Some(rt) = &mut self.rt {
@@ -334,6 +438,7 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         let t0 = (self.cfg.clock)();
         let now = (t0 / 1000) as i64;
         let Some(rt) = &mut self.rt else { return now + 100 };
+        rt.plc.vm.wall_offset = self.wall_offset;
         let before = rt.plc.cycle_count;
         let had_fault = rt.plc.fault.is_some();
         let next = rt.poll(now, &mut self.hw);

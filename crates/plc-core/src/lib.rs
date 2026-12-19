@@ -4,6 +4,7 @@
 //! This crate has no GUI code, so the simulator, compiler and runtime can share it.
 
 pub mod address;
+pub mod datetime;
 pub mod example;
 pub mod io;
 pub mod ladder;

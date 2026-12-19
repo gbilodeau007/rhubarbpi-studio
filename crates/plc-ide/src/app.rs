@@ -83,6 +83,10 @@ pub struct App {
     /// Open global libraries, and whether their panel is shown.
     pub libraries: Vec<crate::library::OpenLibrary>,
     pub show_libraries: bool,
+    /// The project tree, and the panels on the right (simulation, device, libraries),
+    /// folded away to give the editor more room. They keep running while folded.
+    left_collapsed: bool,
+    right_collapsed: bool,
 }
 
 impl App {
@@ -140,6 +144,8 @@ impl App {
             write_error: None,
             libraries: Vec::new(),
             show_libraries: false,
+            left_collapsed: false,
+            right_collapsed: false,
         }
     }
 
@@ -640,6 +646,7 @@ impl App {
                     Err(e) => self.status = format!("Cannot build the program image: {e}"),
                 }
             }
+            DeviceAction::UpdateRuntime => self.update_runtime(),
             DeviceAction::Show(f) => {
                 if let Some(c) = self.compile()
                     && let Some((id, loc)) = c.debug.locate(f.pc) {
@@ -647,6 +654,59 @@ impl App {
                     }
             }
         }
+    }
+
+    /// Asks for a runtime firmware file, checks it against the project's device, and
+    /// after confirmation sends it to the device.
+    fn update_runtime(&mut self) {
+        use plc_core::io::Family;
+        let Some(d) = &self.device else { return };
+        let device = self.project.device;
+        let family = device.family();
+        let mut dialog = rfd::FileDialog::new().set_title(format!("Runtime firmware for the {}", device.label()));
+        dialog = match family {
+            Family::Pico => dialog.add_filter("Pico firmware", &["uf2"]),
+            Family::RaspberryPi => dialog.add_filter("Raspberry Pi runtime", &["*"]),
+        };
+        let Some(path) = dialog.pick_file() else { return };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = format!("Cannot read {}: {e}", path.display());
+                return;
+            }
+        };
+        let what = match family {
+            Family::Pico => crate::firmware::check_uf2(&bytes, device),
+            Family::RaspberryPi => crate::firmware::check_pi_runtime(&bytes).map(|cpu| format!("Raspberry Pi runtime for {cpu}, {} KiB", bytes.len() / 1024)),
+        };
+        let what = match what {
+            Ok(w) => w,
+            Err(e) => {
+                self.status = format!("Not updated: {e}.");
+                return;
+            }
+        };
+        let file = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+        let how = match family {
+            Family::Pico => "The Pico stops its program, restarts into its USB bootloader and takes the new firmware, then starts again.",
+            Family::RaspberryPi => "The runtime stops the PLC, replaces its own program file and restarts.",
+        };
+        let ok = rfd::MessageDialog::new()
+            .set_title("Update the runtime?")
+            .set_description(format!("{file}\n{what}\n\n{how} The program stored on the device stays, and runs again if it was in RUN."))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom("Update".into(), "Cancel".into()))
+            .show();
+        let update = match &ok {
+            rfd::MessageDialogResult::Ok => true,
+            rfd::MessageDialogResult::Custom(c) => c == "Update",
+            _ => false,
+        };
+        if !update {
+            return;
+        }
+        d.update_runtime(bytes, family, crate::device::target_of(&self.project));
+        self.status = "Updating the runtime; see the Device panel.".into();
     }
 
     fn sim_action(&mut self, a: SimAction) {
@@ -921,6 +981,40 @@ fn live_view<'a>(
     sim.as_ref().map(|s| s.view())
 }
 
+/// A thin strip with a fold arrow, between the editor and a side panel (`left`: the
+/// project tree; else the right-hand panels). `open` tells whether the panel is shown.
+/// Returns whether it should be shown from the next frame on.
+fn fold_strip(ui: &mut egui::Ui, id: &str, left: bool, open: bool, names: &[&str]) -> bool {
+    let mut open_next = open;
+    let panel = if left { egui::Panel::left(id.to_owned()) } else { egui::Panel::right(id.to_owned()) };
+    panel.resizable(false).exact_size(22.0).show_separator_line(false).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            // ⏴ points the way the panel goes.
+            let (arrow, verb) = match (left, open) {
+                (true, true) | (false, false) => ("⏴", if open { "Fold away" } else { "Show" }),
+                _ => ("⏵", if open { "Fold away" } else { "Show" }),
+            };
+            let tip = format!("{verb}: {}", names.join(", "));
+            if ui.add(egui::Button::new(arrow).frame(false)).on_hover_text(&tip).clicked() {
+                open_next = !open;
+            }
+            if !open {
+                // The folded panels' names, one letter per line, as a vertical label.
+                for (i, n) in names.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(8.0);
+                    }
+                    let text: String = n.chars().flat_map(|c| [c, '\n']).collect();
+                    if ui.add(egui::Label::new(RichText::new(text.trim_end()).small().weak()).sense(egui::Sense::click())).on_hover_text(&tip).clicked() {
+                        open_next = true;
+                    }
+                }
+            }
+        });
+    });
+    open_next
+}
+
 pub fn location_tab(l: &Location) -> Tab {
     match l {
         Location::Project => Tab::Settings,
@@ -971,7 +1065,19 @@ impl eframe::App for App {
                 self.inspector(ui);
             });
         }
-        if self.device.is_some() {
+        // A thin strip beside the editor folds the right-hand panels away and back.
+        let right_names: Vec<&str> = [(self.sim.is_some(), "Simulation"), (self.device.is_some(), "Device"), (self.show_libraries, "Libraries")]
+            .into_iter()
+            .filter_map(|(on, n)| on.then_some(n))
+            .collect();
+        if let Some(s) = &mut self.sim {
+            s.tick(&ctx);
+        }
+        let right_open = !self.right_collapsed;
+        if !right_open && !right_names.is_empty() {
+            self.right_collapsed = !fold_strip(ui, "right_strip", false, false, &right_names);
+        }
+        if right_open && self.device.is_some() {
             let local_id = self.local_image_id();
             let mut act = None;
             egui::Panel::right("device").resizable(true).default_size(360.0).min_size(260.0).show(ui, |ui| {
@@ -982,8 +1088,7 @@ impl eframe::App for App {
                 self.device_action(a);
             }
         }
-        if let Some(s) = &mut self.sim {
-            s.tick(&ctx);
+        if let Some(s) = self.sim.as_mut().filter(|_| right_open) {
             let mut act = None;
             egui::Panel::right("sim").resizable(true).default_size(380.0).min_size(260.0).show(ui, |ui| {
                 act = sim::panel(ui, s, &self.project);
@@ -992,7 +1097,7 @@ impl eframe::App for App {
                 self.sim_action(a);
             }
         }
-        if self.show_libraries {
+        if right_open && self.show_libraries {
             let mut act = None;
             egui::Panel::right("libraries").resizable(true).default_size(330.0).min_size(240.0).show(ui, |ui| {
                 act = crate::library::panel(ui, self);
@@ -1001,9 +1106,15 @@ impl eframe::App for App {
                 self.library_action(a);
             }
         }
-        egui::Panel::left("tree").resizable(true).default_size(260.0).min_size(160.0).show(ui, |ui| {
-            tree::show(ui, self);
-        });
+        if right_open && !right_names.is_empty() {
+            self.right_collapsed = !fold_strip(ui, "right_strip", false, true, &right_names);
+        }
+        if !self.left_collapsed {
+            egui::Panel::left("tree").resizable(true).default_size(260.0).min_size(160.0).show(ui, |ui| {
+                tree::show(ui, self);
+            });
+        }
+        self.left_collapsed = !fold_strip(ui, "left_strip", true, !self.left_collapsed, &["Project tree"]);
         egui::CentralPanel::default().show(ui, |ui| {
             self.tab_bar(ui);
             ui.separator();

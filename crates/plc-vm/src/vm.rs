@@ -117,9 +117,14 @@ pub struct Vm {
     /// Instance base (bit address) of the most recent call of each function,
     /// so monitoring can show an FB's last-called instance.
     pub last_instance: Vec<u32>,
+    /// Unix time (UTC, ms) minus `now_ms`, once the owner knows the date and time.
+    pub wall_offset: Option<i64>,
 }
 
 impl InstanceMem for Vm {
+    fn wall_offset(&self) -> Option<i64> {
+        self.wall_offset
+    }
     fn get_bool(&self, byte: u32) -> bool {
         self.mem.get(byte as usize).is_some_and(|b| b & 1 != 0)
     }
@@ -166,6 +171,7 @@ impl Vm {
             now_ms: 0,
             traces: vec![0; p.trace_slots as usize],
             last_instance: vec![0; p.functions.len()],
+            wall_offset: None,
         };
         vm.reset_memory(p, false);
         vm
@@ -466,6 +472,8 @@ impl Vm {
                 let w = ty.bytes() * 8;
                 let r = match op {
                     Op::Shl(_) => if n >= 64 { 0 } else { v << n },
+                    // Signed types keep their sign (as TIA Portal's SHR on Int and DInt).
+                    Op::Shr(ty) if ty.is_signed() => (ty.wrap(v as i64) >> n.min(63)) as u64,
                     Op::Shr(_) => if n >= 64 { 0 } else { v >> n },
                     Op::Rol(_) => {
                         let n = n % w;

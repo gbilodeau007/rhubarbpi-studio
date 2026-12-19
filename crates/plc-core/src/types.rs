@@ -25,12 +25,16 @@ pub enum Elementary {
     Real,
     LReal,
     Time,
+    /// Days since 1990-01-01, as TIA Portal's Date (16 bits).
+    Date,
+    /// Milliseconds since midnight, as TIA Portal's Time_Of_Day (TOD, 32 bits).
+    Tod,
     Char,
     String,
 }
 
 impl Elementary {
-    pub const ALL: [Elementary; 18] = [
+    pub const ALL: [Elementary; 20] = [
         Elementary::Bool,
         Elementary::Byte,
         Elementary::Word,
@@ -47,6 +51,8 @@ impl Elementary {
         Elementary::Real,
         Elementary::LReal,
         Elementary::Time,
+        Elementary::Date,
+        Elementary::Tod,
         Elementary::Char,
         Elementary::String,
     ];
@@ -69,6 +75,8 @@ impl Elementary {
             Elementary::Real => "Real",
             Elementary::LReal => "LReal",
             Elementary::Time => "Time",
+            Elementary::Date => "Date",
+            Elementary::Tod => "Time_Of_Day",
             Elementary::Char => "Char",
             Elementary::String => "String",
         }
@@ -79,8 +87,8 @@ impl Elementary {
         match self {
             Elementary::Bool => 1,
             Elementary::Byte | Elementary::SInt | Elementary::USInt | Elementary::Char => 8,
-            Elementary::Word | Elementary::Int | Elementary::UInt => 16,
-            Elementary::DWord | Elementary::DInt | Elementary::UDInt | Elementary::Real | Elementary::Time => 32,
+            Elementary::Word | Elementary::Int | Elementary::UInt | Elementary::Date => 16,
+            Elementary::DWord | Elementary::DInt | Elementary::UDInt | Elementary::Real | Elementary::Time | Elementary::Tod => 32,
             Elementary::LWord | Elementary::LInt | Elementary::ULInt | Elementary::LReal => 64,
             Elementary::String => 256 * 8,
         }
@@ -91,13 +99,19 @@ impl Elementary {
             Elementary::Bool => "FALSE",
             Elementary::Real | Elementary::LReal => "0.0",
             Elementary::Time => "T#0ms",
+            Elementary::Date => "D#1990-01-01",
+            Elementary::Tod => "TOD#00:00:00",
             Elementary::Char => "' '",
             Elementary::String => "''",
             _ => "0",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    /// The type called `s` (any case); `TOD` is short for Time_Of_Day.
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("TOD") {
+            return Some(Elementary::Tod);
+        }
         Elementary::ALL.into_iter().find(|e| e.name().eq_ignore_ascii_case(s))
     }
 }
@@ -224,6 +238,13 @@ mod tests {
     fn named_types_with_or_without_quotes() {
         assert_eq!("Motor_UDT".parse::<DataType>().unwrap(), DataType::Named("Motor_UDT".into()));
         assert_eq!("\"Motor_UDT\"".parse::<DataType>().unwrap(), DataType::Named("Motor_UDT".into()));
+    }
+
+    #[test]
+    fn date_and_time_of_day() {
+        assert_eq!("Date".parse::<DataType>().unwrap(), DataType::Elementary(Elementary::Date));
+        assert_eq!("TOD".parse::<DataType>().unwrap().to_string(), "Time_Of_Day");
+        assert_eq!("time_of_day".parse::<DataType>().unwrap(), DataType::Elementary(Elementary::Tod));
     }
 
     #[test]

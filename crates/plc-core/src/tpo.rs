@@ -452,8 +452,14 @@ impl TpoType {
     }
 }
 
-/// TPOs planned in the spec but not built yet, shown greyed out in the IDE.
-pub const PLANNED: &[&str] = &[];
+/// TPOs planned in the spec but not built yet, shown greyed out in the IDE:
+/// (block name, label). The fieldbus ones are for the Raspberry Pi.
+pub const PLANNED: &[(&str, &str)] = &[
+    ("TPO_Profinet", "PROFINET device (Raspberry Pi)"),
+    ("TPO_ModbusTCP", "Modbus TCP server/client (Raspberry Pi)"),
+    ("TPO_OPCUA", "OPC UA server (Raspberry Pi)"),
+    ("TPO_EtherNetIP", "EtherNet/IP adapter (Raspberry Pi)"),
+];
 
 #[cfg(test)]
 mod tests {

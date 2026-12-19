@@ -215,6 +215,9 @@ impl<'a> Checker<'a> {
             if !page.password.is_empty() && !(8..=63).contains(&page.password.len()) {
                 self.err(loc.clone(), "Wi-Fi", "a WPA2 password has 8 to 63 characters (leave it empty for an open network)");
             }
+            if let Some(Err(e)) = page.fixed_ip.as_ref().map(|f| f.parse()) {
+                self.err(loc.clone(), "Fixed IP", e);
+            }
         }
     }
 

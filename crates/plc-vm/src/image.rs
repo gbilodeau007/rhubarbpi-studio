@@ -15,6 +15,9 @@ pub const MAGIC: &[u8; 4] = b"PLCI";
 pub const FORMAT_VERSION: u16 = 1;
 /// Tag of the optional web server section.
 const SECTION_WEB: u8 = 0x57;
+/// A fixed IP address for the web server's network (after the web section; runtimes
+/// before 0.4 stop reading at it, and use DHCP).
+const SECTION_FIXED_IP: u8 = 0x49;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -541,6 +544,13 @@ impl Image {
                 w.u32(t.addr);
                 w.u8(t.writable as u8);
             }
+            if let Some(f) = &web.fixed_ip {
+                w.u8(SECTION_FIXED_IP);
+                w.u32(f.address);
+                w.u8(f.prefix);
+                w.u32(f.gateway);
+                w.u32(f.dns);
+            }
         }
         let crc = crc32(&w.buf);
         w.u32(crc);
@@ -690,7 +700,16 @@ impl Image {
                     if addr / 8 + crate::web::SIZE > stack_base {
                         return Err(ImageError::BadValue("web server address"));
                     }
-                    web = Some(crate::web::WebServer { addr, port, pin, ssid, password, tags });
+                    web = Some(crate::web::WebServer { addr, port, pin, ssid, password, tags, fixed_ip: None });
+                }
+                SECTION_FIXED_IP => {
+                    let f = crate::web::FixedIp { address: r.u32()?, prefix: r.u8()?, gateway: r.u32()?, dns: r.u32()? };
+                    if !(1..=30).contains(&f.prefix) {
+                        return Err(ImageError::BadValue("fixed IP prefix"));
+                    }
+                    if let Some(w) = &mut web {
+                        w.fixed_ip = Some(f);
+                    }
                 }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,

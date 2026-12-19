@@ -162,6 +162,9 @@ pub enum StdFb {
     Serial,
     /// Technology object: web server showing and changing tags.
     WebServer,
+    /// Refreshes the date and time system tags (_TOD, _Date…) from the device's
+    /// wall clock; called at the start of every OB like `System`. Not callable.
+    Clock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
