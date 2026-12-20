@@ -1,0 +1,251 @@
+{
+  "format_version": 1,
+  "name": "Modbus_OPCUA_demo",
+  "comment": "",
+  "device": "RaspberryPi4",
+  "io": [],
+  "tags": [
+    {
+      "name": "Speed_SP",
+      "data_type": "Int",
+      "address": "%MW0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Speed_Actual",
+      "data_type": "Int",
+      "address": "%MW2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Counter",
+      "data_type": "DInt",
+      "address": "%MD4",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Level",
+      "data_type": "Real",
+      "address": "%MD8",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Level_x2",
+      "data_type": "Real",
+      "address": "%MD12",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_Writes",
+      "data_type": "DInt",
+      "address": "%MD16",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "OPC_Writes",
+      "data_type": "DInt",
+      "address": "%MD20",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Mode",
+      "data_type": "Word",
+      "address": "%MW24",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_Requests",
+      "data_type": "DInt",
+      "address": "%MD26",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_OK",
+      "data_type": "Bool",
+      "address": "%M30.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "OPC_OK",
+      "data_type": "Bool",
+      "address": "%M30.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Motor_Start",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Motor_Running",
+      "data_type": "Bool",
+      "address": "%Q0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Alarm",
+      "data_type": "Bool",
+      "address": "%Q0.2",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "St": "\"MBS\"(Enable := TRUE, Active => \"MB_OK\", Requests => \"MB_Requests\", Writes => \"MB_Writes\");\n\"OPCUA\"(Enable := TRUE, Active => \"OPC_OK\", Writes => \"OPC_Writes\");\n\"Counter\" := \"Counter\" + 1;\n\"Motor_Running\" := \"Motor_Start\";\nIF \"Motor_Start\" THEN \"Speed_Actual\" := \"Speed_SP\"; ELSE \"Speed_Actual\" := 0; END_IF;\n\"Level_x2\" := \"Level\" * 2.0;\n\"Alarm\" := \"Level\" > 90.0;\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "MBS",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_ModbusServer",
+            "start": [
+              {
+                "name": "Port",
+                "value": "502"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "OPCUA",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_OPCUA",
+            "opcua": {
+              "tags": [
+                {
+                  "operand": "\"Motor_Start\"",
+                  "label": "",
+                  "writable": true
+                },
+                {
+                  "operand": "\"Motor_Running\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Alarm\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Speed_SP\"",
+                  "label": "",
+                  "writable": true
+                },
+                {
+                  "operand": "\"Speed_Actual\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Counter\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Level\"",
+                  "label": "",
+                  "writable": true
+                },
+                {
+                  "operand": "\"Level_x2\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Mode\"",
+                  "label": "",
+                  "writable": true
+                },
+                {
+                  "operand": "\"OPC_OK\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"OPC_Writes\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"MB_OK\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"MB_Requests\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"MB_Writes\"",
+                  "label": "",
+                  "writable": false
+                }
+              ],
+              "user": "operator",
+              "password": "plc123"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 4,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": ""
+  },
+  "watch_tables": [],
+  "trends": []
+}
