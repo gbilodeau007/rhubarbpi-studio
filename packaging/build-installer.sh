@@ -102,7 +102,7 @@ Architecture: amd64
 Maintainer: gbilodeau007 <4765325+gbilodeau007@users.noreply.github.com>
 Installed-Size: $size_kb
 Depends: libc6 (>= 2.39), libgcc-s1
-Recommends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
+Recommends: libcap2-bin, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
 Section: devel
 Priority: optional
 Homepage: https://github.com/gbilodeau007/rhubarbpi-studio
@@ -111,9 +111,26 @@ Description: PLC programming IDE for Raspberry Pi and Pi Pico
  with a simulator, a compiler and online monitoring for Raspberry Pi and
  Raspberry Pi Pico PLC runtimes.
  .
- It also installs RhubarbPi CommTest (rhubarbpi-commtest), a Modbus TCP and
- OPC UA client for testing and debugging PLCs and other devices.
+ It also installs RhubarbPi CommTest (rhubarbpi-commtest), a Modbus TCP,
+ OPC UA and Profinet client for testing and debugging PLCs and other devices.
+ The package grants /usr/bin/rhubarbpi-commtest the CAP_NET_RAW capability,
+ so its Profinet tab can use raw Ethernet without running as root.
 EOF
+cat > "$deb/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    # Raw Ethernet (AF_PACKET) for CommTest's Profinet tab, without root
+    if command -v setcap >/dev/null 2>&1; then
+        setcap cap_net_raw+ep /usr/bin/rhubarbpi-commtest || \
+            echo "rhubarbpi-commtest: could not set CAP_NET_RAW; for Profinet run: sudo setcap cap_net_raw+ep /usr/bin/rhubarbpi-commtest" >&2
+    else
+        echo "rhubarbpi-commtest: setcap is missing (package libcap2-bin); for Profinet run: sudo setcap cap_net_raw+ep /usr/bin/rhubarbpi-commtest" >&2
+    fi
+fi
+exit 0
+EOF
+chmod 755 "$deb/DEBIAN/postinst"
 # Debian's triggers refresh the menu, icon and MIME caches on install
 dpkg-deb --root-owner-group --build "$deb" "$OUT/${APP}_${version}_amd64.deb" >/dev/null
 rm -rf "$deb"

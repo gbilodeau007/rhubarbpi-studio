@@ -24,6 +24,7 @@ pub enum Location {
     Udt(Id),
     Tags,
     Io,
+    Profinet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,7 @@ pub fn check(p: &Project) -> Vec<Diagnostic> {
     c.project();
     c.tags();
     c.io();
+    c.profinet();
     for u in &p.udts {
         c.udt(u);
     }
@@ -414,6 +416,21 @@ impl<'a> Checker<'a> {
         }
         if send == 0 && recv == 0 {
             self.warn(loc.clone(), "", "neither SendDB nor RecvDB is set: no data goes anywhere");
+        }
+    }
+
+    fn profinet(&mut self) {
+        let p = self.p;
+        let Some(pn) = &p.profinet else { return };
+        if pn.devices.is_empty() {
+            return;
+        }
+        if p.device.family() != crate::io::Family::RaspberryPi {
+            self.err(Location::Profinet, "Profinet", format!("Profinet IO needs a Raspberry Pi; this project is for a {}", p.device.label()));
+            return;
+        }
+        for (detail, message) in pn.check(&p.io) {
+            self.err(Location::Profinet, detail, message);
         }
     }
 

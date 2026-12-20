@@ -1001,6 +1001,71 @@ fn modbus_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::modbus::Modbu
     Ok(out)
 }
 
+/// The Profinet IO devices of the image, from the project's configuration.
+fn profinet(p: &Project) -> Result<Option<plc_vm::profinet::Profinet>, String> {
+    use plc_vm::profinet as pn;
+    let Some(cfg) = &p.profinet else { return Ok(None) };
+    if cfg.devices.is_empty() {
+        return Ok(None);
+    }
+    if p.device.family() != plc_core::io::Family::RaspberryPi {
+        return Err(format!("Profinet IO needs a Raspberry Pi; this project is for a {}", p.device.label()));
+    }
+    if let Some((at, what)) = cfg.check(&p.io).into_iter().next() {
+        return Err(format!("{at}: {what}"));
+    }
+    // Only when the items add up to the data length: otherwise the bytes go as they are.
+    let swaps = |items: &[plc_core::profinet::PnItem], len: u16| {
+        let total: u32 = items.iter().map(|i| i.length as u32).sum();
+        if total == len as u32 { plc_core::profinet::PnItem::swap_spans(items) } else { Vec::new() }
+    };
+    let addr = |len: u16, a: Option<u32>| if len == 0 { pn::NO_ADDR } else { a.map_or(pn::NO_ADDR, |a| a as u16) };
+    let devices = cfg
+        .devices
+        .iter()
+        .map(|d| pn::Device {
+            station_name: d.station_name.clone(),
+            ip: u32::from(d.ip),
+            netmask: u32::from(d.netmask),
+            gateway: u32::from(d.gateway),
+            vendor_id: d.vendor_id,
+            device_id: d.device_id,
+            type_name: d.type_name.clone(),
+            send_clock_factor: d.send_clock_factor,
+            reduction_ratio: d.reduction_ratio,
+            watchdog_factor: d.watchdog_factor,
+            rt_class: d.rt_class,
+            slots: d
+                .slots
+                .iter()
+                .map(|s| pn::Slot {
+                    slot: s.slot,
+                    module_ident: s.module_ident,
+                    name: s.name.clone(),
+                    subslots: s
+                        .subslots
+                        .iter()
+                        .map(|ss| pn::Subslot {
+                            subslot: ss.subslot,
+                            api: ss.api,
+                            ident: ss.ident,
+                            name: ss.name.clone(),
+                            input_len: ss.input_len,
+                            output_len: ss.output_len,
+                            i_addr: addr(ss.input_len, ss.i_addr),
+                            q_addr: addr(ss.output_len, ss.q_addr),
+                            records: ss.records.iter().map(|r| (r.index, r.data.clone())).collect(),
+                            in_swap: swaps(&ss.inputs, ss.input_len),
+                            out_swap: swaps(&ss.outputs, ss.output_len),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Some(pn::Profinet { interface: cfg.interface.clone(), station_name: cfg.station_name.clone(), devices }))
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
@@ -1047,6 +1112,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         opcua: opcua_server(p, c)?,
         modbus_server: modbus_server(p, c)?,
         modbus_clients: modbus_clients(p, c)?,
+        profinet: profinet(p)?,
         name: p.name.clone(),
         family: match p.device.family() {
             Family::RaspberryPi => img::Family::RaspberryPi,

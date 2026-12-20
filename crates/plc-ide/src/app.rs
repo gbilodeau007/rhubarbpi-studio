@@ -22,6 +22,7 @@ pub enum Tab {
     Udt(Id),
     Tags,
     Io,
+    Profinet,
     Settings,
     Watch(Id),
     Trend(Id),
@@ -262,6 +263,7 @@ impl App {
             Tab::Udt(id) => self.project.udt(id).map_or("?".into(), |u| format!("{} [UDT]", u.name)),
             Tab::Tags => "PLC tags".into(),
             Tab::Io => "Device configuration".into(),
+            Tab::Profinet => "Profinet IO".into(),
             Tab::Settings => "Project properties".into(),
             Tab::Watch(id) => self.project.watch_tables.iter().find(|t| t.id == id).map_or("?".into(), |t| t.name.clone()),
             Tab::Trend(id) => self.project.trends.iter().find(|t| t.id == id).map_or("?".into(), |t| t.name.clone()),
@@ -1034,6 +1036,7 @@ pub fn location_tab(l: &Location) -> Tab {
         Location::Udt(id) => Tab::Udt(*id),
         Location::Tags => Tab::Tags,
         Location::Io => Tab::Io,
+        Location::Profinet => Tab::Profinet,
     }
 }
 

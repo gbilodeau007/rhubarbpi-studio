@@ -19,6 +19,7 @@ pub mod vm;
 pub mod web;
 pub mod opcua;
 pub mod modbus;
+pub mod profinet;
 
 pub use ops::*;
 pub use plc::{Mode, Plc, PlcFault};

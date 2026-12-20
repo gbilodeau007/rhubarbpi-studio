@@ -8,6 +8,7 @@ pub mod datetime;
 pub mod example;
 pub mod io;
 pub mod ladder;
+pub mod profinet;
 pub mod project;
 pub mod library;
 pub mod st_lexer;

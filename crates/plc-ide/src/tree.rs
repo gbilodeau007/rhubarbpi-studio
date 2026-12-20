@@ -20,6 +20,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut App) {
                     .default_open(true)
                     .show(ui, |ui| {
                         item(ui, app, "🔌 Device configuration", Tab::Io);
+                        if app.project.device.family() == plc_core::io::Family::RaspberryPi {
+                            let n = app.project.profinet.as_ref().map_or(0, |p| p.devices.len());
+                            item(ui, app, &format!("🌐 Profinet IO ({n})"), Tab::Profinet);
+                        }
                         program_blocks(ui, app);
                         technology_objects(ui, app);
                         CollapsingHeader::new("🏷 PLC tags").id_salt("tree_tags").default_open(true).show(ui, |ui| {

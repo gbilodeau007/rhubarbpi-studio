@@ -42,6 +42,9 @@ pub struct Project {
     /// The time zone of the date and time system tags (_TOD, _Date…).
     #[serde(default, skip_serializing_if = "ClockSettings::is_default")]
     pub clock: ClockSettings,
+    /// Profinet IO devices the Pi connects as an IO controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profinet: Option<crate::profinet::ProfinetConfig>,
 }
 
 /// The device's time zone: the date and time system tags show local time.
@@ -726,9 +729,11 @@ impl Project {
             watch_tables: _,
             trends: _,
             clock,
+            profinet,
         } = self;
         *format_version == other.format_version
             && *clock == other.clock
+            && *profinet == other.profinet
             && *name == other.name
             && *device == other.device
             && *io == other.io
@@ -753,6 +758,7 @@ impl Project {
             clock: ClockSettings::default(),
             watch_tables: Vec::new(),
             trends: Vec::new(),
+            profinet: None,
         };
         p.add_block(
             "Main",

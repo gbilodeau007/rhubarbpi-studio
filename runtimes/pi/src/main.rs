@@ -4,6 +4,8 @@
 //! for the IDE. The program is stored on disk and restarts after a reboot in the state
 //! it was left (RUN or STOP).
 
+mod profinet;
+
 use plc_link::frame::{encode, Decoder};
 use plc_link::server::{AfterReply, Config, FirmwareUpdate, Server, Storage};
 use plc_vm::image::{Family, IoKind, IoPoint, Pull};
@@ -561,6 +563,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         let (server, bind) = (server.clone(), args.bind.clone());
         std::thread::Builder::new().name("modbus".into()).spawn(move || modbus(server, bind))?;
     }
+    {
+        let server = server.clone();
+        std::thread::Builder::new().name("profinet".into()).spawn(move || profinet_controller(server))?;
+    }
 
     {
         let server = server.clone();
@@ -866,6 +872,51 @@ fn opcua_server<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, 
 }
 
 // ---- Modbus TCP (TPO_ModbusServer, TPO_ModbusClient) -----------------------------
+
+/// Runs the Profinet IO controller of the loaded program, restarted for each new
+/// program, and exchanges the devices' data with the process images between cycles.
+fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
+    let mut bridge: Option<profinet::Bridge> = None;
+    // The program the controller could not start for, and when it last tried.
+    let mut failed: Option<(u32, Instant)> = None;
+    loop {
+        let id = server.lock().unwrap().profinet().map(|(id, _)| id);
+        if bridge.as_ref().is_some_and(|b| Some(b.id) != id) {
+            bridge.take().unwrap().stop();
+            log("Profinet controller stopped");
+        }
+        if bridge.is_none()
+            && let Some(id) = id
+            && failed.is_none_or(|(f, at)| f != id || at.elapsed() >= Duration::from_secs(10))
+        {
+            let cfg = server.lock().unwrap().profinet().map(|(_, c)| c.clone());
+            if let Some(cfg) = cfg {
+                match profinet::open_network(&cfg).and_then(|net| profinet::Bridge::start(id, &cfg, net)) {
+                    Ok(b) => {
+                        log(&format!("Profinet controller on {} ({} devices)", cfg.interface, cfg.devices.len()));
+                        failed = None;
+                        bridge = Some(b);
+                    }
+                    Err(e) => {
+                        if failed.is_none_or(|(f, _)| f != id) {
+                            log(&format!("Profinet controller: {e} (trying again every 10 s)"));
+                        }
+                        failed = Some((id, Instant::now()));
+                    }
+                }
+            }
+        }
+        match &mut bridge {
+            Some(b) => {
+                // Taken between two cycles: the scan loop holds the lock while it runs one.
+                server.lock().unwrap().with_memory(b.id, |mem, running| b.exchange(mem, running));
+                b.supervise(|m| log(&m));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            None => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
 
 /// The PLC as the Modbus threads reach it: the memory of one program, between cycles.
 struct PiPlc<G: Gpio> {

@@ -101,7 +101,7 @@ fn counter_image(family: Family, size_pad: usize) -> Vec<u8> {
         mem_size: stack_base + 1024,
         trace_slots: 0,
     };
-    Image { name: "counter".into(), family, device: "test".into(), io: vec![], program, web: None, opcua: None, modbus_server: None, modbus_clients: vec![] }.encode()
+    Image { name: "counter".into(), family, device: "test".into(), io: vec![], program, web: None, opcua: None, modbus_server: None, modbus_clients: vec![], profinet: None }.encode()
 }
 
 #[test]

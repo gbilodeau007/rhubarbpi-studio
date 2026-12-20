@@ -378,6 +378,22 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     connection closed, 16#8004 bad answer, 16#8005 host not found), Rounds and Errors. The client reconnects by
     itself. Up to 8 clients per program. Both Modbus objects need a Raspberry Pi with runtime v0.6.0 or newer;
     the Pico can't run them.
+  - **Profinet IO (the Pi as IO controller):** the **🌐 Profinet IO** item under the PLC (Raspberry Pi projects
+    only) is the hardware configuration for Profinet devices, as in TIA Portal. Install a device's GSDML file
+    (or use FieldLink's library and its built-in sample device), add the device from the catalog, give it its
+    name of station and IP address, and plug its modules into the slots. Each submodule's inputs and outputs get
+    `%I`/`%Q` addresses from `%IB4` on, clear of the Pi's own I/O and of each other (and editable); **🏷 Create
+    tags** adds a tag for each data item, typed from the GSDML (Unsigned16 → UInt, Float32 → Real, …). A
+    FieldLink project (`.flproj`) can be imported, parameter records and all. The update time is 1–512 ms, with a
+    watchdog factor. The runtime (v0.9.0 or newer) connects the devices over the Pi's Ethernet port (`eth0` by
+    default; set on the page) after the program is downloaded: name resolution, IP address, connect,
+    parameter records, then cyclic data. Inputs are copied into `%I` before each cycle and `%Q` sent after it;
+    numbers are converted from Profinet's big-endian byte order, so `%IW4` holds an Unsigned16 as the device
+    sends it. Inputs read 0 while a device is not connected or marks its data bad, and devices get zero outputs
+    while the PLC is in STOP. A lost device is connected again every 5 s; state changes are in the runtime's
+    log. Up to 32 devices. Built on [FieldLink](https://github.com/gbilodeau007/fieldlink_ProfiNet) (a git
+    dependency at a release tag), which stays its own app for deeper device work. The simulator does not run
+    Profinet (inputs read 0).
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
     move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
     loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad; the web
@@ -423,11 +439,11 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 | Del | Delete the selection |
 | ← → | Previous / next element |
 
-## CommTest: Modbus TCP and OPC UA test tool
+## CommTest: Modbus TCP, OPC UA and Profinet test tool
 
 `rhubarbpi-commtest` is a separate desktop app, apart from the IDE, for looking at third-party devices before you
 program the PLC to talk to them: what a device answers, at which addresses, in which word order, and how fast. It
-uses the same Modbus TCP and OPC UA code as the runtime.
+uses the same Modbus TCP, OPC UA and Profinet code as the runtime.
 
 ```bash
 cargo run --release -p plc-commtest
@@ -456,7 +472,20 @@ The IDE's Linux, Windows and macOS installers install it too (see above), or tak
 - Write a value, converted to the node's data type (or one you choose).
 - **Watch** variables by subscription at a rate you set, with each one's change count and status.
 
-The device settings, read blocks and watch list are saved when the app closes (in `rhubarbpi-commtest` under
+**Profinet tab (IO controller for one device)**
+- Pick the network adapter (the one wired to the devices, with an IPv4 address in their subnet), or
+  **Simulation** for FieldLink's simulated device, which needs no hardware.
+- **Scan** (DCP identify) lists every device that answers: name of station, IP address, MAC, type, vendor and
+  device id. On one: set its name of station or IP address (permanent or temporary), or blink its LED to find it.
+- **Use for connect** picks the device's GSDML file by its vendor and device id; plug its modules, set the update
+  time, and **Connect**. The log shows each step (name resolution, IP, connect, parameter records, application
+  ready). Once running, each submodule's inputs are shown in hex and decoded per GSDML item, red when the device
+  marks them bad; type outputs in hex and **Send**.
+- Raw Ethernet needs the `CAP_NET_RAW` capability on Linux: the `.deb` sets it; after the tarball's `install.sh`
+  run `sudo setcap cap_net_raw+ep ~/.local/bin/rhubarbpi-commtest` (or the path it printed). Windows needs
+  [Npcap](https://npcap.com); macOS has no raw Ethernet, so only Simulation works there.
+
+The device settings, read blocks, watch list and Profinet device are saved when the app closes (in `rhubarbpi-commtest` under
 `~/.config`, or `%APPDATA%` on Windows). The OPC UA password is never saved.
 
 ## Layout
@@ -471,6 +500,7 @@ crates/
     address.rs   %I/%Q/%M addresses
     io.rs        boards, pin tables, I/O address assignment
     validate.rs  project checks
+    profinet.rs  Profinet IO devices, modules and their %I/%Q addresses
     example.rs   the demo project
   plc-vm/     no_std bytecode VM (runs in the IDE now, on Pi/Pico later)
     ops.rs       instruction set
@@ -479,10 +509,12 @@ crates/
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
+    profinet.rs  Profinet devices in the program image, and copying their IO data to and from %I/%Q
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
   plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
-  plc-commtest/  CommTest, the standalone Modbus TCP and OPC UA test tool (values.rs: word orders and formats,
-              mbproto.rs: requests and answers, modbus.rs and opcua.rs: the two tabs, log.rs: the traffic log)
+  plc-commtest/  CommTest, the standalone Modbus TCP, OPC UA and Profinet test tool (values.rs: word orders and
+              formats, mbproto.rs: requests and answers, modbus.rs, opcua.rs and profinet.rs: the tabs, log.rs: the
+              traffic log)
   plc-compiler/  project → VM program
     parser.rs    ST parser
     compile.rs   types, memory layout, block signatures, debug info
@@ -494,9 +526,11 @@ crates/
   plc-ide/    egui/eframe desktop app
     app.rs, tree.rs, dialogs.rs, history.rs (undo), sim.rs (simulator panel), device.rs (device panel),
     online.rs (monitoring shared by simulator and device), trend.rs (trend recording and chart),
-    editors/{block,ladder,st,io,tables,tools,settings}.rs
+    profinet.rs (GSDML catalog, plugging modules, FieldLink import, tags),
+    editors/{block,ladder,st,io,tables,tools,settings,profinet}.rs
 runtimes/
-  pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk
+  pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk,
+              Profinet IO controller (profinet.rs, on fieldlink-core)
   pico/       embassy firmware for RP2040/RP2350: USB serial, GPIO/ADC/PWM, program in flash
 ```
 

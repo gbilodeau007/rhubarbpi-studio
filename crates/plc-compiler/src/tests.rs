@@ -1917,3 +1917,81 @@ fn set_clock_sets_local_time_unless_network_time() {
     s.run(1000);
     assert!(s.get("\"Now\"") >= 18.0 * 3_600_000.0 + 990.0, "the clock runs on");
 }
+
+#[test]
+fn profinet_section() {
+    use plc_core::profinet::*;
+    use plc_core::validate::{check as validate, Severity};
+    use plc_vm::image::Image;
+    let mut p = Project::new("pn", plc_core::io::Device::RaspberryPi5);
+    let sub = |subslot: u16, i: u16, o: u16| PnSubslot {
+        subslot,
+        api: 0x3A00,
+        ident: 2,
+        name: "Standard telegram 1".into(),
+        input_len: i,
+        output_len: o,
+        i_addr: None,
+        q_addr: None,
+        records: vec![PnRecord { index: 0x100, data: vec![1, 2, 3] }],
+        inputs: (0..i / 2).map(|n| PnItem { name: format!("ZSW{n}"), data_type: "Unsigned16".into(), length: 2, bits: vec![] }).collect(),
+        outputs: (0..o / 2).map(|n| PnItem { name: format!("STW{n}"), data_type: "Unsigned16".into(), length: 2, bits: vec![] }).collect(),
+    };
+    let mut cfg = ProfinetConfig::default();
+    cfg.devices.push(PnDevice {
+        station_name: "drive-1".into(),
+        ip: "192.168.0.20".parse().unwrap(),
+        netmask: "255.255.255.0".parse().unwrap(),
+        gateway: "0.0.0.0".parse().unwrap(),
+        gsd: "GSDML-x.xml".into(),
+        dap_id: "DAP1".into(),
+        type_name: "Drive".into(),
+        vendor_id: 0x2a,
+        device_id: 0x507,
+        send_clock_factor: 32,
+        reduction_ratio: 4,
+        watchdog_factor: 3,
+        rt_class: 2,
+        entry: Default::default(),
+        slots: vec![PnSlot { slot: 1, module_ident: 0x10, module_id: "M1".into(), name: "DO".into(), subslots: vec![sub(1, 0, 0), sub(2, 4, 4)] }],
+    });
+    assert!(cfg.assign_addresses(0, &p.io));
+    p.profinet = Some(cfg);
+    let diags = validate(&p);
+    assert!(diags.iter().all(|d| d.severity != Severity::Error), "{diags:?}");
+    let s = Sim::new(&p);
+    let image = build_image(&p, &s.c).unwrap();
+    let back = Image::decode(&image.encode()).unwrap();
+    assert_eq!(back, image);
+    let pn = back.profinet.clone().unwrap();
+    assert_eq!((pn.interface.as_str(), pn.station_name.as_str()), ("eth0", DEFAULT_STATION_NAME));
+    let d = &pn.devices[0];
+    assert_eq!((d.station_name.as_str(), d.ip, d.vendor_id, d.device_id), ("drive-1", 0xC0A8_0014, 0x2a, 0x507));
+    let ss = &d.slots[0].subslots;
+    assert_eq!((ss[0].i_addr, ss[0].q_addr), (plc_vm::profinet::NO_ADDR, plc_vm::profinet::NO_ADDR));
+    assert_eq!((ss[1].i_addr, ss[1].q_addr), (4, 4));
+    assert_eq!(ss[1].records, vec![(0x100, vec![1, 2, 3])]);
+    assert_eq!((ss[1].in_swap.clone(), ss[1].out_swap.clone()), (vec![(0, 2), (2, 2)], vec![(0, 2), (2, 2)]));
+
+    // A program reads the device's two input words as %IW4 and %IW6, and writes %QW4, %QW6.
+    let mut rt = plc_vm::runtime::Runtime::load(back, 1, 1 << 20).unwrap();
+    plc_vm::profinet::put_inputs(&mut rt.plc.vm.mem, &ss[1], Some(&[0x12, 0x34, 0x00, 0x05]));
+    let word = |rt: &plc_vm::runtime::Runtime, op: &str| {
+        let (a, ty) = s.c.resolve(op, None).unwrap();
+        rt.plc.vm.read(ty.vm_ty().unwrap(), a).unwrap()
+    };
+    assert_eq!((word(&rt, "%IW4"), word(&rt, "%IW6")), (0x1234, 5));
+    // Bit 0 of the second word (bit 8 of the first would be %I5.0).
+    assert_eq!(word(&rt, "%I6.0"), 1);
+    for (op, v) in [("%QW4", 0x047E), ("%QW6", 1500)] {
+        let (a, ty) = s.c.resolve(op, None).unwrap();
+        rt.plc.vm.write(ty.vm_ty().unwrap(), a, v).unwrap();
+    }
+    assert_eq!(plc_vm::profinet::outputs(&rt.plc.vm.mem, &ss[1]), Some(vec![0x04, 0x7E, 0x05, 0xDC]));
+
+    // A Pico has no Profinet.
+    let mut pico = p.clone();
+    pico.device = plc_core::io::Device::Pico;
+    assert!(validate(&pico).iter().any(|d| d.severity == Severity::Error && d.message.contains("Raspberry Pi")));
+    assert!(build_image(&pico, &Sim::new(&pico).c).is_err());
+}

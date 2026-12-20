@@ -186,6 +186,8 @@ pub struct Runtime {
     /// The program's Modbus server and clients, if it has them.
     pub modbus_server: Option<crate::modbus::ModbusServer>,
     pub modbus_clients: alloc::vec::Vec<crate::modbus::ModbusClient>,
+    /// The Profinet IO devices the program's Pi connects, if it has any.
+    pub profinet: Option<crate::profinet::Profinet>,
     /// Whether the OPC UA server listens, and the IPv4 address, as last reported.
     opcua_net: (bool, u32),
     /// Whether the device is on the network, and its IPv4 address (0 = unknown), as
@@ -199,7 +201,7 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, .. } = image;
+        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, .. } = image;
         Ok(Runtime {
             plc: Plc::new(program),
             io,
@@ -211,6 +213,7 @@ impl Runtime {
             opcua,
             modbus_server,
             modbus_clients,
+            profinet,
             net: (false, 0),
             opcua_net: (false, 0),
         })

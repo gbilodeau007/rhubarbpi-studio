@@ -121,7 +121,10 @@ refresh_caches
 
 echo "RhubarbPi Studio is installed in $prefix."
 echo "  Start it from your applications menu, or run: $BIN/$APP"
-[ -x "$HERE/$CT" ] && echo "  RhubarbPi CommTest (Modbus TCP and OPC UA test tool): in the menu too, or run: $BIN/$CT"
+if [ -x "$HERE/$CT" ]; then
+    echo "  RhubarbPi CommTest (Modbus TCP, OPC UA and Profinet test tool): in the menu too, or run: $BIN/$CT"
+    echo "  Its Profinet tab needs raw Ethernet for real devices: sudo setcap cap_net_raw+ep \"$BIN/$CT\""
+fi
 echo "  Example project: $DATA/examples/"
 echo "  To remove it: $DATA/uninstall.sh"
 

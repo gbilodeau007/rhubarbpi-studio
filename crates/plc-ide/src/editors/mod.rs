@@ -2,6 +2,7 @@
 
 mod block;
 mod io;
+pub mod profinet;
 pub mod ladder;
 mod settings;
 mod st;
@@ -63,6 +64,7 @@ impl<'a> EditCtx<'a> {
 pub struct EditorState {
     pub ladder: ladder::LadderState,
     pub st: st::StState,
+    pub profinet: profinet::PnState,
 }
 
 pub fn show(ui: &mut egui::Ui, p: &mut Project, tab: Tab, state: &mut EditorState, ctx: &mut EditCtx) {
@@ -71,6 +73,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, tab: Tab, state: &mut EditorStat
         Tab::Udt(id) => tables::udt(ui, p, id, ctx),
         Tab::Tags => tables::tags(ui, p, ctx),
         Tab::Io => io::show(ui, p, ctx),
+        Tab::Profinet => profinet::show(ui, p, &mut state.profinet, ctx),
         Tab::Settings => settings::show(ui, p, ctx),
         Tab::Watch(id) => tools::watch_table(ui, p, id, ctx),
         Tab::Trend(id) => tools::trend(ui, p, id, ctx),

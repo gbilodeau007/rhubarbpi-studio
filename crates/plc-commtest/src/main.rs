@@ -1,4 +1,4 @@
-//! RhubarbPi CommTest: a standalone Modbus TCP and OPC UA client for testing and
+//! RhubarbPi CommTest: a standalone Modbus TCP, OPC UA and Profinet client for testing and
 //! debugging devices (PLCs, drives, meters, gateways) without RhubarbPi Studio.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -6,6 +6,7 @@ mod log;
 mod mbproto;
 mod modbus;
 mod opcua;
+mod profinet;
 mod values;
 
 use std::path::PathBuf;
@@ -28,6 +29,7 @@ enum Tab {
     #[default]
     Modbus,
     OpcUa,
+    Profinet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -36,6 +38,7 @@ struct Settings {
     tab: Tab,
     modbus: modbus::Settings,
     opcua: opcua::Settings,
+    profinet: profinet::Settings,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -50,16 +53,22 @@ struct App {
     tab: Tab,
     modbus: modbus::ModbusTab,
     opcua: opcua::OpcUaTab,
+    profinet: profinet::ProfinetTab,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let s = load_settings();
-        App { tab: s.tab, modbus: modbus::ModbusTab::new(&cc.egui_ctx, s.modbus), opcua: opcua::OpcUaTab::new(&cc.egui_ctx, s.opcua) }
+        App {
+            tab: s.tab,
+            modbus: modbus::ModbusTab::new(&cc.egui_ctx, s.modbus),
+            opcua: opcua::OpcUaTab::new(&cc.egui_ctx, s.opcua),
+            profinet: profinet::ProfinetTab::new(&cc.egui_ctx, s.profinet),
+        }
     }
 
     fn save(&self) {
-        let s = Settings { tab: self.tab, modbus: self.modbus.settings(), opcua: self.opcua.settings() };
+        let s = Settings { tab: self.tab, modbus: self.modbus.settings(), opcua: self.opcua.settings(), profinet: self.profinet.settings() };
         if let (Some(file), Ok(text)) = (settings_file(), serde_json::to_string_pretty(&s)) {
             if let Some(dir) = file.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -72,6 +81,8 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.save();
+        // Releases the connection, so the device does not wait for its watchdog.
+        self.profinet.go_offline();
     }
 }
 
@@ -84,6 +95,7 @@ impl eframe::App for App {
                 ui.add_space(16.0);
                 ui.selectable_value(&mut self.tab, Tab::Modbus, RichText::new("Modbus TCP").size(15.0));
                 ui.selectable_value(&mut self.tab, Tab::OpcUa, RichText::new("OPC UA").size(15.0));
+                ui.selectable_value(&mut self.tab, Tab::Profinet, RichText::new("Profinet").size(15.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).weak());
                     egui::widgets::global_theme_preference_buttons(ui);
@@ -98,6 +110,9 @@ impl eframe::App for App {
             }
             Tab::OpcUa => {
                 self.opcua.ui(ui);
+            }
+            Tab::Profinet => {
+                self.profinet.ui(ui);
             }
         }
     }

@@ -2,7 +2,7 @@
 # Builds the macOS apps and disk image for the IDE and CommTest, on a Mac, into target/installer/:
 #
 #   RhubarbPi Studio.app                          universal (Apple Silicon and Intel), macOS 11+
-#   RhubarbPi CommTest.app                        the Modbus TCP and OPC UA test tool, the same way
+#   RhubarbPi CommTest.app                        the Modbus TCP, OPC UA and Profinet test tool, the same way
 #   rhubarbpi-studio-<version>-macos-universal.dmg  drag the apps onto Applications
 #
 # Needs Rust (rustup) and the Xcode command line tools (xcode-select --install).

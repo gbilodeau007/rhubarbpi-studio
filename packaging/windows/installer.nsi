@@ -6,7 +6,7 @@
 ; Installs for every user into Program Files (asks for administrator rights),
 ; adds Start menu and optional desktop shortcuts, opens .piproj/.pilib files
 ; with the IDE, and registers an uninstaller in Settings > Apps. RhubarbPi
-; CommTest, the Modbus TCP and OPC UA test tool, is an optional part.
+; CommTest, the Modbus TCP, OPC UA and Profinet test tool, is an optional part.
 
 Unicode true
 ManifestDPIAware true
@@ -134,7 +134,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "The IDE, a README and the Conveyor demo project, with a Start menu shortcut."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SecCommTest} "A Modbus TCP and OPC UA test tool, to look at PLCs and other devices without the IDE, with a Start menu shortcut."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecCommTest} "A Modbus TCP, OPC UA and Profinet test tool, to look at PLCs and other devices without the IDE, with a Start menu shortcut."
     !insertmacro MUI_DESCRIPTION_TEXT ${SecAssoc} "Double-clicking a project or library file opens it in ${APP}."
     !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Shortcuts on every user's desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

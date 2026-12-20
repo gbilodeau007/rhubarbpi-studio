@@ -30,6 +30,6 @@
 	<string>MIT License</string>
 	<!-- It talks to devices on the local network -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>CommTest connects to Modbus TCP and OPC UA devices on your network.</string>
+	<string>CommTest connects to Modbus TCP, OPC UA and Profinet devices on your network.</string>
 </dict>
 </plist>

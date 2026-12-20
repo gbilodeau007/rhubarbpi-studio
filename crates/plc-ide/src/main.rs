@@ -6,6 +6,7 @@
 mod app;
 mod device;
 mod online;
+mod profinet;
 mod trend;
 mod dialogs;
 mod editors;

@@ -423,6 +423,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some((rt.id, rt.modbus_server.as_ref(), &rt.modbus_clients))
     }
 
+    /// The Profinet IO devices of the loaded program, with the image's checksum.
+    pub fn profinet(&self) -> Option<(u32, &plc_vm::profinet::Profinet)> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, rt.profinet.as_ref()?))
+    }
+
     /// Runs `f` on the PLC memory (between two cycles), with whether the PLC is in
     /// RUN, if the program with checksum `id` is loaded.
     pub fn with_memory<R>(&mut self, id: u32, f: impl FnOnce(&mut [u8], bool) -> R) -> Option<R> {

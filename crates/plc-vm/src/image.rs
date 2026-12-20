@@ -24,6 +24,8 @@ const SECTION_OPCUA: u8 = 0x4F;
 const SECTION_MODBUS_SERVER: u8 = 0x4D;
 /// Tag of a Modbus client section, one per client.
 const SECTION_MODBUS_CLIENT: u8 = 0x43;
+/// Tag of the optional Profinet IO controller section (runtimes before 0.9 stop reading at it).
+const SECTION_PROFINET: u8 = 0x50;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +103,8 @@ pub struct Image {
     pub modbus_server: Option<crate::modbus::ModbusServer>,
     /// The program's Modbus clients (TPO_ModbusClient).
     pub modbus_clients: Vec<crate::modbus::ModbusClient>,
+    /// The Profinet IO devices the program's Pi connects, if it has any.
+    pub profinet: Option<crate::profinet::Profinet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -605,6 +609,54 @@ impl Image {
                 put_spans(&mut w, &j.spans);
             }
         }
+        if let Some(pn) = &self.profinet {
+            w.u8(SECTION_PROFINET);
+            w.str(&pn.interface);
+            w.str(&pn.station_name);
+            w.u32(pn.devices.len() as u32);
+            for d in &pn.devices {
+                w.str(&d.station_name);
+                w.u32(d.ip);
+                w.u32(d.netmask);
+                w.u32(d.gateway);
+                w.u16(d.vendor_id);
+                w.u16(d.device_id);
+                w.str(&d.type_name);
+                w.u16(d.send_clock_factor);
+                w.u16(d.reduction_ratio);
+                w.u16(d.watchdog_factor);
+                w.u8(d.rt_class);
+                w.u32(d.slots.len() as u32);
+                for s in &d.slots {
+                    w.u16(s.slot);
+                    w.u32(s.module_ident);
+                    w.str(&s.name);
+                    w.u32(s.subslots.len() as u32);
+                    for ss in &s.subslots {
+                        w.u16(ss.subslot);
+                        w.u32(ss.api);
+                        w.u32(ss.ident);
+                        w.str(&ss.name);
+                        w.u16(ss.input_len);
+                        w.u16(ss.output_len);
+                        w.u16(ss.i_addr);
+                        w.u16(ss.q_addr);
+                        w.u32(ss.records.len() as u32);
+                        for (index, data) in &ss.records {
+                            w.u16(*index);
+                            w.bytes(data);
+                        }
+                        for spans in [&ss.in_swap, &ss.out_swap] {
+                            w.u32(spans.len() as u32);
+                            for &(o, n) in spans {
+                                w.u16(o);
+                                w.u8(n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -734,6 +786,7 @@ impl Image {
         let mut opcua = None;
         let mut modbus_server = None;
         let mut modbus_clients = Vec::new();
+        let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
                 SECTION_WEB => {
@@ -826,13 +879,87 @@ impl Image {
                     }
                     modbus_clients.push(crate::modbus::ModbusClient { addr, host, high_first, jobs });
                 }
+                SECTION_PROFINET => profinet = Some(decode_profinet(&mut r)?),
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, profinet })
     }
+}
+
+fn decode_profinet(r: &mut Reader) -> Result<crate::profinet::Profinet, ImageError> {
+    use crate::profinet::*;
+    let bad = ImageError::BadValue("Profinet configuration");
+    let (interface, station_name) = (r.str()?, r.str()?);
+    let n = r.u32()? as usize;
+    if n > MAX_DEVICES {
+        return Err(bad);
+    }
+    let mut devices = Vec::with_capacity(n);
+    for _ in 0..n {
+        let station_name = r.str()?;
+        let (ip, netmask, gateway) = (r.u32()?, r.u32()?, r.u32()?);
+        let (vendor_id, device_id) = (r.u16()?, r.u16()?);
+        let type_name = r.str()?;
+        let (send_clock_factor, reduction_ratio, watchdog_factor) = (r.u16()?, r.u16()?, r.u16()?);
+        let rt_class = r.u8()?;
+        let ns = r.u32()? as usize;
+        let mut slots = Vec::with_capacity(ns.min(MAX_SUBSLOTS));
+        let mut total = 0;
+        for _ in 0..ns {
+            let (slot, module_ident) = (r.u16()?, r.u32()?);
+            let name = r.str()?;
+            let nss = r.u32()? as usize;
+            total += nss;
+            if total > MAX_SUBSLOTS {
+                return Err(bad);
+            }
+            let mut subslots = Vec::with_capacity(nss);
+            for _ in 0..nss {
+                let (subslot, api, ident) = (r.u16()?, r.u32()?, r.u32()?);
+                let name = r.str()?;
+                let (input_len, output_len, i_addr, q_addr) = (r.u16()?, r.u16()?, r.u16()?, r.u16()?);
+                let nr = r.u32()? as usize;
+                let mut records = Vec::with_capacity(nr.min(64));
+                for _ in 0..nr {
+                    let index = r.u16()?;
+                    records.push((index, r.bytes()?.to_vec()));
+                }
+                let mut spans = || -> Result<Vec<(u16, u8)>, ImageError> {
+                    let n = r.u32()? as usize;
+                    let mut v = Vec::with_capacity(n.min(256));
+                    for _ in 0..n {
+                        v.push((r.u16()?, r.u8()?));
+                    }
+                    Ok(v)
+                };
+                let (in_swap, out_swap) = (spans()?, spans()?);
+                let s = Subslot { subslot, api, ident, name, input_len, output_len, i_addr, q_addr, records, in_swap, out_swap };
+                if !s.fits() {
+                    return Err(ImageError::BadValue("Profinet address"));
+                }
+                subslots.push(s);
+            }
+            slots.push(Slot { slot, module_ident, name, subslots });
+        }
+        devices.push(Device {
+            station_name,
+            ip,
+            netmask,
+            gateway,
+            vendor_id,
+            device_id,
+            type_name,
+            send_clock_factor,
+            reduction_ratio,
+            watchdog_factor,
+            rt_class,
+            slots,
+        });
+    }
+    Ok(Profinet { interface, station_name, devices })
 }
 
 fn put_spans(w: &mut Writer, spans: &[crate::modbus::Span]) {
