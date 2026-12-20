@@ -1,0 +1,97 @@
+# RhubarbPi Studio: testing list
+
+What has been tested on real hardware or real systems, and what still needs testing.
+Automated tests (`cargo test --workspace`) cover the compiler, VM and link protocol on every change and are not listed here.
+
+Hardware on hand: Raspberry Pi 5 (64-bit Raspberry Pi OS), Pico W (RP2040), plain Pico (RP2040).
+Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
+
+## Needed
+
+### Waiting for hardware
+- [ ] **Pico 2 W build** (RP2350, Wi-Fi): no board yet. Steps:
+  1. Plug it in holding BOOTSEL and pass the RP2350 drive (USB ID 2e8a:000f) through to the VM.
+  2. Copy the newest `rhubarbpi-pico2w-rp2350-*.uf2` onto it.
+  3. Check it reports "Pico 2 W", runs a web-server program in RUN, joins Wi-Fi, gets NTP time and serves its page.
+  4. Run Device › Update runtime from the IDE.
+  5. Update the release notes.
+- [ ] **Pico 2 build** (RP2350, no Wi-Fi): no board yet. Same steps without the Wi-Fi checks; also SET_CLOCK.
+- [ ] Raspberry Pi 4 and Zero 2 W.
+- [ ] armv7 runtime on a real 32-bit Raspberry Pi OS (so far only on the Pi 5's 64-bit kernel).
+- [ ] A real Windows PC: the installer, the IDE's graphics (DX12, else OpenGL), a Pico over a COM port.
+- [ ] A real Mac: the .dmg, and a Pico over /dev/cu.usbmodem…
+
+### I/O and technology objects on real wiring
+- [ ] Pico PWM output on a scope or an LED.
+- [ ] RC servo (TPO_RCServo) with a real servo.
+- [ ] Stepper (TPO_Stepper) with a real driver and motor.
+- [ ] Encoders (TPO_EncDial, TPO_EncPos) with a real encoder.
+- [ ] NeoPixel (TPO_NeoPixel) with real LEDs, on the Pico and on the Pi (SPI0, GPIO10).
+- [ ] Serial (TPO_Serial) on a real UART: Pico and Pi, including 7 data bits.
+- [ ] Raspberry Pi GPIO outputs wired and driven by a program, including together with Modbus.
+
+### Network and protocols
+- [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
+- [ ] Modbus TCP on the armv7 runtime.
+- [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
+- [ ] Pico W: the 2-hour network time window (after Wi-Fi is lost, SET_CLOCK takes over).
+
+### Updates
+- [ ] Updating a Pico from 0.3.x firmware through the IDE (the BOOTSEL path).
+
+### IDE, clicked through by hand
+- [ ] Box › Date & time › SET_CLOCK in the ladder editor, and the SET_CLOCK snippet in the ST editor.
+- [ ] Modbus server and client pages.
+- [ ] OPC UA page.
+- [ ] Web server page.
+- [ ] Trend and watch table operand pickers.
+
+## Done
+
+### Raspberry Pi Pico (RP2040, no Wi-Fi)
+- [x] Firmware runs, answers the IDE over USB, takes a download and runs it in RUN (2026-12-11).
+- [x] Program survives a power cycle (flash storage) (2026-12-11).
+- [x] Analog input reads (unconnected GPIO26, noise) (2026-12-11).
+- [x] Conveyor demo runs (2026-12-12, again on 0.3.0 on 2026-12-16).
+- [x] Clock from the IDE (SetClock) without Wi-Fi: _TOD/_Date/_Weekday within about 10 ms of the PC (2026-12-19, on the Pico W with non-W firmware).
+- [x] Update to 0.7.0 with the bootloader request and a copy to the drive (2026-12-20).
+- [x] SET_CLOCK (2026-12-20):
+  - no clock at start;
+  - set → RET_VAL 0, and the clock keeps time;
+  - correct weekday and date, including a summer-time date and running past midnight;
+  - a date before 2024 → RET_VAL 2;
+  - the IDE's clock still takes over afterwards.
+
+### Raspberry Pi Pico W (RP2040, Wi-Fi)
+- [x] Joins Wi-Fi (WPA2/WPA3, with the WPA2-only fallback), gets a DHCP address, serves the web page and /api/tags (2026-12-16).
+- [x] Web page writes: accepted, out of range (400), read-only (403), and Enable FALSE (409) (2026-12-16).
+- [x] Safe mode and whole-chip restart after a crash (2026-12-16).
+- [x] NTP clock (2026-12-19).
+- [x] Device › Update runtime from the IDE: 0.4.0→0.4.0 and 0.4.0→0.4.1, with the program kept in RUN (2026-12-19).
+- [x] Fixed IP address, including a cold power-up (with the join-timeout fix in 0.4.2) (2026-12-19).
+- [x] Update 0.4.2→0.7.0, then 5 minutes on Wi-Fi with NTP and the web page and no drops, after moving it to a better spot (2026-12-20).
+- Tip: if a Pico drops off USB, or its bootloader drive doesn't appear, try another cable first. If Wi-Fi keeps reporting "network not found", move it closer to the router.
+
+### Raspberry Pi 5 (64-bit Raspberry Pi OS)
+- [x] Released aarch64 and armv7 runtimes run (armv7 on the 64-bit kernel) (2026-12-19).
+- [x] OPC UA: `pi_opcua_client` test passes, encrypted, with login; refused in STOP (2026-12-19).
+- [x] Installed as a systemd service, started at boot (2026-12-19).
+- [x] Modbus TCP server and client (2026-12-19):
+  - function codes 1–6, 15 and 16;
+  - Real values with the high word first;
+  - exceptions 2 and 6;
+  - reconnects by itself.
+- [x] Modbus and OPC UA demos under the service with GPIO enabled (no outputs wired) (2026-12-20).
+- [x] Modbus + OPC UA combined demo, each protocol seeing the other's writes (2026-12-20).
+- [x] Updates in place over the network: 0.5.0→0.6.0 and 0.6.0→0.7.0, same process, program kept in RUN (2026-12-20).
+- [x] SET_CLOCK (2026-12-20):
+  - with NTP synced, RET_VAL 1 (network time kept);
+  - with NTP off and the clock unsynced, RET_VAL 0 and the clock runs on;
+  - with NTP back on, network time takes over again.
+
+### IDE and installers
+- [x] Linux .deb installed on the development VM (file types, icon, launching, files opening in the running window); 0.7.0 code on 2026-12-20.
+- [x] Windows installer: in Wine, and on a GitHub windows-latest runner (file association, open files handed to the running window, uninstall); runs in every Installers workflow.
+- [x] macOS .dmg: built and smoke-tested on a GitHub macOS runner (opening files at launch and in the running app).
+- [x] IDE GUI clicked through for the v0.4 features (fold strips, Technology menu, time zone settings) (2026-12-19).
+- [x] Installers workflow attached all installers and filled in their checksums for v0.6.0 and v0.7.0.
