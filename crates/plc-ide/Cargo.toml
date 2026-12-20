@@ -1,16 +1,16 @@
 [package]
 name = "plc-ide"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
 eframe = "0.38.0"
 egui = "0.38"
-plc-compiler = { version = "0.6.0", path = "../plc-compiler" }
+plc-compiler = { version = "0.7.0", path = "../plc-compiler" }
 plc-link = { path = "../plc-link", features = ["std"] }
-plc-core = { version = "0.6.0", path = "../plc-core" }
-plc-vm = { version = "0.6.0", path = "../plc-vm" }
+plc-core = { version = "0.7.0", path = "../plc-core" }
+plc-vm = { version = "0.7.0", path = "../plc-vm" }
 plc-opcua = { path = "../plc-opcua" }
 plc-modbus = { path = "../plc-modbus" }
 rfd = "0.18.0"
