@@ -7,6 +7,7 @@
 
 use fieldlink_core::config::{DeviceConfig, SlotCfg, SubslotCfg};
 use fieldlink_core::controller::{Controller, DeviceState, Network};
+use plc_link::msg::{pn_state, PnDeviceStatus};
 use plc_vm::profinet::{self as pn, Profinet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -16,6 +17,12 @@ use std::time::{Duration, Instant};
 pub const RETRY: Duration = Duration::from_secs(5);
 /// IOPS / IOCS "good".
 const GOOD: u8 = 0x80;
+
+/// FieldLink's messages in RhubarbPi's words: its "Network tab" is FieldLink's own
+/// app; here a device gets its name from CommTest's Profinet tab.
+pub fn reword(msg: &str) -> String {
+    msg.replace("Assign the name in the Network tab.", "Name it with CommTest's Profinet tab.")
+}
 
 /// The fieldlink configuration of a device of the image. The data items are left
 /// out: the controller only needs the lengths.
@@ -79,7 +86,17 @@ pub struct Bridge {
     ctrl: Controller,
     /// Last state seen of each device, and when it last left "running" (or started).
     seen: Vec<(DeviceState, Instant)>,
+    /// The last error of each device, kept while it tries again (cleared once running).
+    last_error: Vec<String>,
     log_at: usize,
+}
+
+/// Every device of `cfg` offline, with why (the controller could not start).
+pub fn all_offline(cfg: &Profinet, why: &str) -> Vec<PnDeviceStatus> {
+    cfg.devices
+        .iter()
+        .map(|d| PnDeviceStatus { station_name: d.station_name.clone(), state: pn_state::OFFLINE, detail: why.into(), inputs_good: false, rx_frames: 0, tx_frames: 0 })
+        .collect()
 }
 
 impl Bridge {
@@ -90,7 +107,7 @@ impl Bridge {
         ctrl.connect_all();
         let now = Instant::now();
         let seen = cfg.devices.iter().map(|_| (DeviceState::Offline, now)).collect();
-        Ok(Bridge { id, cfg: cfg.clone(), ctrl, seen, log_at: 0 })
+        Ok(Bridge { id, cfg: cfg.clone(), ctrl, seen, last_error: vec![String::new(); cfg.devices.len()], log_at: 0 })
     }
 
     /// Between two cycles: inputs of the devices that exchange data (zeros for the
@@ -123,10 +140,15 @@ impl Bridge {
             let (last, since) = &mut self.seen[i];
             if st != *last {
                 if !matches!(st, DeviceState::Resolving | DeviceState::Connecting | DeviceState::Parameterizing | DeviceState::WaitingAppReady) {
-                    log(format!("Profinet {}: {}", rt.cfg.station_name, st.label()));
+                    log(reword(&format!("Profinet {}: {}", rt.cfg.station_name, st.label())));
                 }
                 *last = st.clone();
                 *since = now;
+                match &st {
+                    DeviceState::Error(e) => self.last_error[i] = reword(e),
+                    DeviceState::Running => self.last_error[i].clear(),
+                    _ => {}
+                }
             }
             if matches!(st, DeviceState::Offline | DeviceState::Error(_)) && now.duration_since(*since) >= RETRY {
                 *since = now;
@@ -135,8 +157,50 @@ impl Bridge {
         }
         for l in self.ctrl.log_lines(self.log_at) {
             self.log_at += 1;
-            log(format!("Profinet: {}", l.text));
+            log(reword(&format!("Profinet: {}", l.text)));
         }
+    }
+
+    /// What each device is doing, for the IDE. A device trying again after an error
+    /// keeps that error as its detail.
+    pub fn status(&self) -> Vec<PnDeviceStatus> {
+        self.cfg
+            .devices
+            .iter()
+            .zip(self.ctrl.devices())
+            .enumerate()
+            .map(|(i, (d, rt))| {
+                let st = rt.state();
+                let state = match &st {
+                    DeviceState::Offline => pn_state::OFFLINE,
+                    DeviceState::Resolving => pn_state::RESOLVING,
+                    DeviceState::Connecting => pn_state::CONNECTING,
+                    DeviceState::Parameterizing => pn_state::PARAMETERIZING,
+                    DeviceState::WaitingAppReady => pn_state::WAITING_APP_READY,
+                    DeviceState::Running => pn_state::RUNNING,
+                    DeviceState::Error(_) => pn_state::ERROR,
+                };
+                let detail = match &st {
+                    DeviceState::Error(e) => reword(e),
+                    DeviceState::Running => String::new(),
+                    _ => self.last_error.get(i).cloned().unwrap_or_default(),
+                };
+                let running = st == DeviceState::Running;
+                let inputs_good = running
+                    && d.slots.iter().all(|s| {
+                        s.subslots.iter().filter(|ss| ss.input_len > 0).all(|ss| rt.input(s.slot, ss.subslot).is_some_and(|(_, iops)| iops & GOOD != 0))
+                    });
+                let io = rt.snapshot();
+                PnDeviceStatus {
+                    station_name: d.station_name.clone(),
+                    state,
+                    detail,
+                    inputs_good,
+                    rx_frames: io.rx_frames.min(u32::MAX as u64) as u32,
+                    tx_frames: io.tx_frames.min(u32::MAX as u64) as u32,
+                }
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -281,6 +345,11 @@ mod tests {
             mem[i..i + 2] == [0xA5, 0x3C]
         }), "inputs {:02x?}", &mem[i..i + 2]);
 
+        // The IDE's view: running, inputs good, frames flowing.
+        let st = b.status();
+        assert_eq!((st.len(), st[0].station_name.as_str(), st[0].state, st[0].inputs_good), (1, "sim-dev-1", pn_state::RUNNING, true), "{st:?}");
+        assert!(st[0].rx_frames > 0 && st[0].tx_frames > 0 && st[0].detail.is_empty(), "{st:?}");
+
         // STOP: zeros go out (and come back).
         assert!(wait(|| {
             b.exchange(&mut mem, false);
@@ -296,6 +365,15 @@ mod tests {
         }));
         b.exchange(&mut mem, true);
         assert_eq!(mem[i..i + 2], [0, 0]);
+        // While it tries again, the IDE sees that it isn't running, and why.
+        assert!(wait(|| {
+            b.supervise(|_| {});
+            let st = b.status();
+            st[0].state != pn_state::RUNNING && !st[0].detail.is_empty()
+        }), "{:?}", b.status());
+        assert!(!b.status()[0].inputs_good);
+        let off = all_offline(&cfg, "no eth0");
+        assert_eq!((off[0].state, off[0].detail.as_str()), (pn_state::OFFLINE, "no eth0"));
         b.stop();
     }
 }

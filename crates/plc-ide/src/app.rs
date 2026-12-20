@@ -74,6 +74,8 @@ pub struct App {
     device_build: Option<(Project, Option<(u32, plc_compiler::Compiled)>)>,
     /// Device memory, while the device runs this project's program.
     device_snap: Option<Snapshot>,
+    /// The connected Raspberry Pi's Profinet IO device states.
+    device_pn: Option<editors::profinet::PnView>,
     device_label: String,
     /// The current (or last) trend recording, and where its samples come from.
     trend_run: Option<TrendRun>,
@@ -138,6 +140,7 @@ impl App {
             device_start_after: true,
             device_build: None,
             device_snap: None,
+            device_pn: None,
             device_label: String::new(),
             trend_run: None,
             trend_source: None,
@@ -481,6 +484,9 @@ impl App {
                 self.write_error = Some(e);
             }
             self.device_label = st.target.as_ref().map_or("device".into(), |t| format!("device {}", t.describe()));
+            self.device_pn = st.profinet.clone().map(|online| editors::profinet::PnView { online, same_program: matches });
+        } else {
+            self.device_pn = None;
         }
         let id = self.device_build.as_ref().and_then(|(_, b)| b.as_ref()).map(|(id, _)| *id);
         if !matches || self.device_snap.as_ref().is_some_and(|s| Some(s.program) != id) {
@@ -624,6 +630,7 @@ impl App {
 
     fn device_action(&mut self, a: DeviceAction) {
         match a {
+            DeviceAction::OpenProfinet => self.open_tab(Tab::Profinet),
             DeviceAction::Close => {
                 if let Some(d) = &self.device {
                     d.disconnect();
@@ -1157,6 +1164,7 @@ impl eframe::App for App {
                         trend: self.trend_run.as_ref(),
                         trend_cmd: None,
                         trend_error: self.trend_error.as_deref(),
+                        profinet: self.device_pn.as_ref(),
                     };
                     let state = self.editor_state.entry(tab).or_default();
                     editors::show(ui, &mut self.project, tab, state, &mut ectx);

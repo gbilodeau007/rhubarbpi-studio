@@ -53,6 +53,48 @@ pub enum Request {
     /// Checks and installs the new runtime; after the answer the runtime restarts
     /// into it. The stored PLC program stays.
     FirmwareEnd,
+    /// The state of each Profinet IO device of the loaded program (runtime 0.9.1 or
+    /// newer; older ones answer "bad request").
+    ProfinetStatus,
+}
+
+/// What a Profinet IO device is doing, as [`PnDeviceStatus::state`].
+pub mod pn_state {
+    pub const OFFLINE: u8 = 0;
+    pub const RESOLVING: u8 = 1;
+    pub const CONNECTING: u8 = 2;
+    pub const PARAMETERIZING: u8 = 3;
+    pub const WAITING_APP_READY: u8 = 4;
+    pub const RUNNING: u8 = 5;
+    pub const ERROR: u8 = 6;
+
+    pub fn label(state: u8) -> &'static str {
+        match state {
+            OFFLINE => "offline",
+            RESOLVING => "finding the device",
+            CONNECTING => "connecting",
+            PARAMETERIZING => "writing parameters",
+            WAITING_APP_READY => "waiting for the device",
+            RUNNING => "running",
+            ERROR => "error",
+            _ => "unknown",
+        }
+    }
+}
+
+/// One Profinet IO device, in the order of the program's configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PnDeviceStatus {
+    pub station_name: String,
+    /// A [`pn_state`] value.
+    pub state: u8,
+    /// Why it is in error or offline (empty when not known).
+    pub detail: String,
+    /// Whether every input submodule's data is marked good (only meaningful running).
+    pub inputs_good: bool,
+    /// Cyclic frames received and sent since the connection was made.
+    pub rx_frames: u32,
+    pub tx_frames: u32,
 }
 
 /// Values recorded at the end of one PLC cycle.
@@ -124,6 +166,8 @@ pub enum Response {
     Status(Status),
     Data(Vec<u8>),
     Samples(Samples),
+    /// Profinet IO devices (empty when the program has none).
+    Profinet(Vec<PnDeviceStatus>),
 }
 
 fn opt_str(w: &mut Writer, s: Option<&str>) {
@@ -204,6 +248,7 @@ impl Request {
                 w.bytes(data);
             }
             Request::FirmwareEnd => w.u8(19),
+            Request::ProfinetStatus => w.u8(20),
         }
         w.buf
     }
@@ -242,6 +287,7 @@ impl Request {
             17 => Request::FirmwareBegin { size: r.u32()? },
             18 => Request::FirmwareChunk { offset: r.u32()?, data: r.bytes()?.to_vec() },
             19 => Request::FirmwareEnd,
+            20 => Request::ProfinetStatus,
             _ => return Err(ImageError::BadValue("request")),
         };
         Ok((seq, req))
@@ -308,6 +354,18 @@ impl Response {
                     }
                 }
             }
+            Response::Profinet(list) => {
+                w.u8(6);
+                w.u8(list.len() as u8);
+                for d in list {
+                    w.str(&d.station_name);
+                    w.u8(d.state);
+                    w.str(&d.detail);
+                    w.u8(d.inputs_good as u8);
+                    w.u32(d.rx_frames);
+                    w.u32(d.tx_frames);
+                }
+            }
         }
         w.buf
     }
@@ -353,6 +411,21 @@ impl Response {
                     samples.push(Sample { t_ms, values });
                 }
                 Response::Samples(Samples { first, samples })
+            }
+            6 => {
+                let n = r.u8()? as usize;
+                let mut list = Vec::with_capacity(n);
+                for _ in 0..n {
+                    list.push(PnDeviceStatus {
+                        station_name: r.str()?,
+                        state: r.u8()?,
+                        detail: r.str()?,
+                        inputs_good: r.u8()? != 0,
+                        rx_frames: r.u32()?,
+                        tx_frames: r.u32()?,
+                    });
+                }
+                Response::Profinet(list)
             }
             _ => return Err(ImageError::BadValue("response")),
         };

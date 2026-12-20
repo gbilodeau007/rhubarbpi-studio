@@ -391,7 +391,9 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     numbers are converted from Profinet's big-endian byte order, so `%IW4` holds an Unsigned16 as the device
     sends it. Inputs read 0 while a device is not connected or marks its data bad, and devices get zero outputs
     while the PLC is in STOP. A lost device is connected again every 5 s; state changes are in the runtime's
-    log. Up to 32 devices. Built on [FieldLink](https://github.com/gbilodeau007/fieldlink_ProfiNet) (a git
+    log. Online, with the Pi running this project's program, the page shows each device's state (running,
+    connecting, error or offline, with the error, and the frames exchanged), and the device panel how many
+    devices exchange data and which don't (runtime v0.9.1 or newer). Up to 32 devices. Built on [FieldLink](https://github.com/gbilodeau007/fieldlink_ProfiNet) (a git
     dependency at a release tag), which stays its own app for deeper device work. The simulator does not run
     Profinet (inputs read 0).
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers

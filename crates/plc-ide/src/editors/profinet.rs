@@ -5,11 +5,63 @@ use super::EditCtx;
 use crate::profinet::{self as pn, Catalog};
 use crate::style::palette;
 use crate::widgets::{diag_list, editor_header};
-use egui::{RichText, TextEdit};
+use crate::device::PnOnline;
+use egui::{Color32, RichText, TextEdit};
+use plc_link::msg::{pn_state, PnDeviceStatus};
 use plc_core::io::Family;
 use plc_core::profinet::{PnDevice, ProfinetConfig, AREA_SIZE};
 use plc_core::Project;
 use std::net::Ipv4Addr;
+
+/// What the connected Raspberry Pi says about its Profinet IO devices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PnView {
+    pub online: PnOnline,
+    /// Whether the device runs this project's program (so its devices are these).
+    pub same_program: bool,
+}
+
+impl PnView {
+    /// The state of device `i` of the project's configuration, if the device reports
+    /// it for this program.
+    pub fn device(&self, i: usize, station_name: &str) -> Option<&PnDeviceStatus> {
+        match &self.online {
+            PnOnline::Devices { list, .. } if self.same_program => list.get(i).filter(|d| d.station_name == station_name),
+            _ => None,
+        }
+    }
+}
+
+/// A device's state as text and colour.
+pub fn state_text(ui: &egui::Ui, d: &PnDeviceStatus) -> (String, Color32) {
+    let pal = palette(ui);
+    let green = Color32::from_rgb(40, 200, 70);
+    let amber = Color32::from_rgb(230, 170, 0);
+    match d.state {
+        pn_state::RUNNING if d.inputs_good => ("● running".into(), green),
+        pn_state::RUNNING => ("● running, inputs bad".into(), amber),
+        pn_state::ERROR => ("● error".into(), pal.error),
+        pn_state::OFFLINE => ("○ offline".into(), pal.error),
+        s => (format!("◌ {}", pn_state::label(s)), amber),
+    }
+}
+
+/// Explains a device's state (hover text).
+pub fn state_hint(d: &PnDeviceStatus) -> String {
+    let mut t = match d.state {
+        pn_state::RUNNING if d.inputs_good => "Exchanging data.".to_string(),
+        pn_state::RUNNING => "Exchanging data, but the device marks some inputs bad (IOPS): they read 0.".to_string(),
+        pn_state::OFFLINE | pn_state::ERROR => "Not exchanging data: its inputs read 0. The Pi tries again every 5 s.".to_string(),
+        _ => "Connecting: name resolution, IP address, connect, parameters, then cyclic data.".to_string(),
+    };
+    if !d.detail.is_empty() {
+        t.push_str(&format!("\n{}{}", if d.state == pn_state::ERROR { "" } else { "Last error: " }, d.detail));
+    }
+    if d.state == pn_state::RUNNING {
+        t.push_str(&format!("\n{} frames in, {} out", d.rx_frames, d.tx_frames));
+    }
+    t
+}
 
 /// Editor state that is not part of the project.
 #[derive(Default)]
@@ -163,7 +215,8 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, st: &mut PnState, ctx: &mut Edit
         if cfg.devices.is_empty() {
             ui.label("No devices yet. Add one from the catalog (➕), or import a FieldLink project.");
         } else {
-            device_table(ui, &cfg, &mut st.selected);
+            online_note(ui, ctx.profinet);
+            device_table(ui, &cfg, &mut st.selected, ctx.profinet);
         }
         let Some(i) = st.selected.filter(|&i| i < cfg.devices.len()) else { return };
         ui.separator();
@@ -181,6 +234,17 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, st: &mut PnState, ctx: &mut Edit
                 ui.heading(&d.station_name);
                 ui.label(RichText::new(format!("{} ({})", d.type_name, d.gsd)).weak());
             });
+            if let Some(s) = ctx.profinet.and_then(|v| v.device(i, &d.station_name)) {
+                let (text, color) = state_text(ui, s);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(text).strong().color(color)).on_hover_text(state_hint(s));
+                    if !s.detail.is_empty() {
+                        ui.label(RichText::new(&s.detail).color(color));
+                    } else if s.state == pn_state::RUNNING {
+                        ui.label(RichText::new(format!("{} frames in, {} out", s.rx_frames, s.tx_frames)).weak());
+                    }
+                });
+            }
             egui::Grid::new("pn_dev").num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label("Name of station");
                 ui.add_sized([200.0, 20.0], TextEdit::singleline(&mut d.station_name));
@@ -260,15 +324,49 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, st: &mut PnState, ctx: &mut Edit
     }
 }
 
-fn device_table(ui: &mut egui::Ui, cfg: &ProfinetConfig, selected: &mut Option<usize>) {
-    egui::Grid::new("pn_devices").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {
-        for h in ["Name of station", "IP address", "Device", "Update", "Data in / out"] {
+/// Says where the states come from, or why there are none.
+fn online_note(ui: &mut egui::Ui, view: Option<&PnView>) {
+    let pal = palette(ui);
+    let Some(v) = view else { return };
+    match &v.online {
+        PnOnline::Unsupported(why) => {
+            ui.label(RichText::new(format!("Online: {why}.")).color(pal.warning));
+        }
+        PnOnline::Devices { .. } if !v.same_program => {
+            ui.label(RichText::new("Online: the device runs a different program; download this project to see its devices' states.").color(pal.warning));
+        }
+        PnOnline::Devices { list, .. } => {
+            let running = list.iter().filter(|d| d.state == pn_state::RUNNING).count();
+            ui.label(RichText::new(format!("Online: {running} of {} devices exchanging data.", list.len())).weak());
+        }
+    }
+}
+
+fn device_table(ui: &mut egui::Ui, cfg: &ProfinetConfig, selected: &mut Option<usize>, view: Option<&PnView>) {
+    let online = view.is_some_and(|v| v.same_program && matches!(v.online, PnOnline::Devices { .. }));
+    egui::Grid::new("pn_devices").striped(true).num_columns(if online { 6 } else { 5 }).spacing([14.0, 4.0]).show(ui, |ui| {
+        ui.strong("Name of station");
+        if online {
+            ui.strong("Status");
+        }
+        for h in ["IP address", "Device", "Update", "Data in / out"] {
             ui.strong(h);
         }
         ui.end_row();
         for (i, d) in cfg.devices.iter().enumerate() {
             if ui.selectable_label(*selected == Some(i), &d.station_name).clicked() {
                 *selected = Some(i);
+            }
+            if online {
+                match view.and_then(|v| v.device(i, &d.station_name)) {
+                    Some(s) => {
+                        let (text, color) = state_text(ui, s);
+                        ui.label(RichText::new(text).color(color)).on_hover_text(state_hint(s));
+                    }
+                    None => {
+                        ui.label(RichText::new("—").weak());
+                    }
+                }
             }
             ui.label(d.ip.to_string());
             ui.label(&d.type_name);

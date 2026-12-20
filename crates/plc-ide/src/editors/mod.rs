@@ -36,6 +36,8 @@ pub struct EditCtx<'a> {
     pub trend: Option<&'a crate::trend::TrendRun>,
     pub trend_cmd: Option<crate::trend::TrendCmd>,
     pub trend_error: Option<&'a str>,
+    /// The connected Raspberry Pi's Profinet IO device states.
+    pub profinet: Option<&'a profinet::PnView>,
 }
 
 impl<'a> EditCtx<'a> {
@@ -55,6 +57,7 @@ impl<'a> EditCtx<'a> {
             trend: None,
             trend_cmd: None,
             trend_error: None,
+            profinet: None,
         }
     }
 }

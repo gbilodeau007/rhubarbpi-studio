@@ -101,7 +101,22 @@ pub struct LinkState {
     pub samples_lost: bool,
     /// Last failed watch table write.
     pub write_error: Option<String>,
+    /// The Profinet IO devices' states, while a Raspberry Pi with a program is connected.
+    pub profinet: Option<PnOnline>,
 }
+
+/// What the device says about its Profinet IO devices.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PnOnline {
+    /// The states, in the order of the program's configuration (empty: no devices),
+    /// for the program with this checksum.
+    Devices { program: u32, list: Vec<plc_link::msg::PnDeviceStatus> },
+    /// The runtime doesn't report them; why.
+    Unsupported(String),
+}
+
+/// How often a Raspberry Pi is asked for its Profinet IO devices' states.
+const PROFINET_EVERY: Duration = Duration::from_secs(1);
 
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
@@ -227,6 +242,9 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
     let mut last_status = Instant::now();
     let mut last_snapshot = Instant::now();
     let mut last_info = Instant::now();
+    let mut last_pn = Instant::now();
+    // Cleared when the runtime turns out not to report Profinet states.
+    let mut ask_pn = true;
     // Number of the next trend sample to fetch, while sampling.
     let mut sampling: Option<u32> = None;
     loop {
@@ -244,6 +262,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
             Some(Cmd::Connect(t)) => {
                 client = None;
                 sampling = None;
+                ask_pn = true;
                 set(&mut |s| {
                     *s = LinkState { log: std::mem::take(&mut s.log), monitor: s.monitor, target: Some(t.clone()), connecting: true, ..Default::default() };
                 });
@@ -271,6 +290,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                     s.status = None;
                     s.target = None;
                     s.snapshot = None;
+                    s.profinet = None;
                 });
                 log("Disconnected".into());
                 Ok(())
@@ -414,6 +434,31 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                 let snap = snapshot(c, program, bytes)?;
                 set(&mut |s| s.snapshot = Some(snap.clone()));
             }
+            // Profinet IO devices of a Raspberry Pi's program. Runtimes before 0.4 never
+            // answer a request they don't know, so they aren't asked.
+            let (pi_v04, program) = {
+                let s = st.lock().unwrap();
+                let pi = s.info.as_ref().is_some_and(|i| i.family == 0 && crate::firmware::knows_v04_requests(&i.runtime));
+                (pi, s.status.as_ref().and_then(|x| x.program.as_ref()).map(|p| p.id))
+            };
+            match program.filter(|_| pi_v04 && ask_pn) {
+                Some(program) if had_cmd || last_pn.elapsed() >= PROFINET_EVERY => {
+                    last_pn = Instant::now();
+                    let pn = match c.profinet_status()? {
+                        Ok(list) => PnOnline::Devices { program, list },
+                        Err(_) => {
+                            ask_pn = false;
+                            PnOnline::Unsupported("this runtime doesn't report Profinet device states: update it to 0.9.1 or newer".into())
+                        }
+                    };
+                    if st.lock().unwrap().profinet.as_ref() != Some(&pn) {
+                        set(&mut |s| s.profinet = Some(pn.clone()));
+                    }
+                }
+                Some(_) => {}
+                None if ask_pn && st.lock().unwrap().profinet.is_some() => set(&mut |s| s.profinet = None),
+                None => {}
+            }
             if let Some(next) = &mut sampling
                 && let Response::Samples(got) = c.call(&Request::ReadSamples { from: *next })?
             {
@@ -441,6 +486,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                     s.info = None;
                     s.status = None;
                     s.snapshot = None;
+                    s.profinet = None;
                 }
             });
             log(msg);
@@ -549,6 +595,39 @@ pub enum DeviceAction {
     Show(plc_link::FaultInfo),
     /// Pick a firmware file and put it on the device.
     UpdateRuntime,
+    /// Open the Profinet IO page.
+    OpenProfinet,
+}
+
+/// One line on the Profinet IO devices: how many exchange data, and those that don't.
+fn profinet_summary(ui: &mut egui::Ui, pn: &PnOnline, action: &mut Option<DeviceAction>) {
+    use plc_link::msg::pn_state;
+    let pal = palette(ui);
+    match pn {
+        PnOnline::Devices { list, .. } if list.is_empty() => {}
+        PnOnline::Devices { list, .. } => {
+            let running = list.iter().filter(|d| d.state == pn_state::RUNNING).count();
+            let all = running == list.len() && list.iter().all(|d| d.inputs_good);
+            ui.horizontal_wrapped(|ui| {
+                let color = if all { Color32::from_rgb(40, 200, 70) } else if running == 0 { pal.error } else { pal.warning };
+                ui.label(RichText::new(format!("Profinet: {running} of {} devices exchanging data", list.len())).color(color));
+                if ui.link("Show").on_hover_text("Open the Profinet IO page").clicked() {
+                    *action = Some(DeviceAction::OpenProfinet);
+                }
+            });
+            for d in list.iter().filter(|d| d.state != pn_state::RUNNING || !d.inputs_good).take(4) {
+                let (text, color) = crate::editors::profinet::state_text(ui, d);
+                let mut line = format!("{}: {}", d.station_name, text.trim_start_matches(['●', '○', '◌', ' ']));
+                if !d.detail.is_empty() {
+                    line.push_str(&format!(" ({})", d.detail));
+                }
+                ui.label(RichText::new(line).small().color(color)).on_hover_text(crate::editors::profinet::state_hint(d));
+            }
+        }
+        PnOnline::Unsupported(why) => {
+            ui.label(RichText::new(format!("Profinet: {why}")).small().color(pal.muted));
+        }
+    }
 }
 
 pub fn target_of(p: &Project) -> Option<Target> {
@@ -706,6 +785,11 @@ pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Op
             .weak()
             .small(),
         );
+        if let Some(pn) = &st.profinet
+            && (matches!(pn, PnOnline::Devices { .. }) || p.profinet.as_ref().is_some_and(|c| !c.devices.is_empty()))
+        {
+            profinet_summary(ui, pn, &mut action);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             let busy = st.busy.is_some();

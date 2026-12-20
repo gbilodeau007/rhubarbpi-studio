@@ -238,3 +238,48 @@ fn clock_bootloader_and_firmware() {
     INSTALLED.with(|i| assert_eq!(*i.borrow(), program));
     assert_eq!(c.io_mut().server.take_after_reply(), Some(AfterReply::Restart));
 }
+
+#[test]
+fn profinet_status_is_for_the_loaded_program() {
+    use crate::msg::{pn_state, PnDeviceStatus};
+    use plc_vm::profinet::{Device, Profinet, Slot, Subslot, NO_ADDR};
+    let cfg = Config { family: Family::RaspberryPi, runtime: "test".into(), max_image: 64 * 1024, max_mem: 64 * 1024, clock, budget: plc_vm::plc::DEFAULT_BUDGET, sample_capacity: 10, firmware: crate::server::FirmwareUpdate::None };
+    let mut c = Client::new(Loop { server: Server::new(NoGpio, Shared::default(), cfg), dec: Decoder::new(), out: vec![] });
+    // No program: nothing.
+    assert_eq!(c.profinet_status().unwrap(), Ok(vec![]));
+
+    let mut image = Image::decode(&counter_image(Family::RaspberryPi, 0)).unwrap();
+    let sub = Subslot { subslot: 1, api: 0, ident: 1, name: "DAP".into(), input_len: 0, output_len: 0, i_addr: NO_ADDR, q_addr: NO_ADDR, records: vec![], in_swap: vec![], out_swap: vec![] };
+    let dev = Device {
+        station_name: "io-1".into(),
+        ip: 0xC0A8000A,
+        netmask: 0xFFFFFF00,
+        gateway: 0,
+        vendor_id: 1,
+        device_id: 2,
+        type_name: "t".into(),
+        send_clock_factor: 32,
+        reduction_ratio: 8,
+        watchdog_factor: 3,
+        rt_class: 1,
+        slots: vec![Slot { slot: 0, module_ident: 1, name: "DAP".into(), subslots: vec![sub] }],
+    };
+    image.profinet = Some(Profinet { interface: "eth0".into(), station_name: "plc".into(), devices: vec![dev] });
+    c.download(&image.encode(), |_, _| {}).unwrap();
+    let id = c.io_mut().server.profinet().unwrap().0;
+
+    let long = "x".repeat(300);
+    let st = PnDeviceStatus { station_name: "io-1".into(), state: pn_state::ERROR, detail: long, inputs_good: false, rx_frames: 0, tx_frames: 0 };
+    // States for another program are not shown.
+    c.io_mut().server.set_profinet_status(id ^ 1, vec![st.clone()]);
+    assert_eq!(c.profinet_status().unwrap(), Ok(vec![]));
+    c.io_mut().server.set_profinet_status(id, vec![st.clone()]);
+    let got = c.profinet_status().unwrap().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].station_name.as_str(), got[0].state, got[0].detail.len()), ("io-1", pn_state::ERROR, 128));
+    let running = PnDeviceStatus { state: pn_state::RUNNING, detail: String::new(), inputs_good: true, rx_frames: 1234, tx_frames: 1235, ..st };
+    c.io_mut().server.set_profinet_status(id, vec![running.clone(); 40]);
+    let got = c.profinet_status().unwrap().unwrap();
+    assert_eq!((got.len(), &got[0]), (32, &running));
+    assert_eq!(pn_state::label(got[0].state), "running");
+}

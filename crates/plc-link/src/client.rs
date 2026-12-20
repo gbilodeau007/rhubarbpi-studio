@@ -93,6 +93,17 @@ impl<T: Read + Write> Client<T> {
         }
     }
 
+    /// The Profinet IO devices' states. The inner error is the device's answer when
+    /// its runtime does not report them (older than 0.9.1); only ask runtimes 0.4.0 or
+    /// newer, as older ones don't answer requests they don't know.
+    pub fn profinet_status(&mut self) -> io::Result<Result<Vec<PnDeviceStatus>, String>> {
+        match self.call(&Request::ProfinetStatus)? {
+            Response::Profinet(list) => Ok(Ok(list)),
+            Response::Error(e) => Ok(Err(e)),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        }
+    }
+
     /// Sends an image; the device checks, stores and loads it, and stays in STOP.
     pub fn download(&mut self, image: &[u8], mut progress: impl FnMut(usize, usize)) -> io::Result<()> {
         self.ok(&Request::DownloadBegin { size: image.len() as u32 })?;

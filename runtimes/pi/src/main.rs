@@ -879,6 +879,8 @@ fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Fil
     let mut bridge: Option<profinet::Bridge> = None;
     // The program the controller could not start for, and when it last tried.
     let mut failed: Option<(u32, Instant)> = None;
+    // When the IDE's view of the devices was last brought up to date.
+    let mut reported = Instant::now();
     loop {
         let id = server.lock().unwrap().profinet().map(|(id, _)| id);
         if bridge.as_ref().is_some_and(|b| Some(b.id) != id) {
@@ -901,6 +903,7 @@ fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Fil
                         if failed.is_none_or(|(f, _)| f != id) {
                             log(&format!("Profinet controller: {e} (trying again every 10 s)"));
                         }
+                        server.lock().unwrap().set_profinet_status(id, profinet::all_offline(&cfg, &format!("controller not started: {e}")));
                         failed = Some((id, Instant::now()));
                     }
                 }
@@ -911,6 +914,11 @@ fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Fil
                 // Taken between two cycles: the scan loop holds the lock while it runs one.
                 server.lock().unwrap().with_memory(b.id, |mem, running| b.exchange(mem, running));
                 b.supervise(|m| log(&m));
+                if reported.elapsed() >= Duration::from_millis(250) {
+                    reported = Instant::now();
+                    let list = b.status();
+                    server.lock().unwrap().set_profinet_status(b.id, list);
+                }
                 std::thread::sleep(Duration::from_millis(2));
             }
             None => std::thread::sleep(Duration::from_millis(200)),

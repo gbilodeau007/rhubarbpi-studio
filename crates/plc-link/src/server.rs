@@ -89,12 +89,14 @@ pub struct Server<G: Gpio, S: Storage> {
     network_until: Option<i64>,
     /// New runtime firmware being received.
     firmware: Option<(u32, Vec<u8>)>,
+    /// Profinet IO device states, set by the runtime, with the program they are for.
+    profinet_status: (u32, Vec<PnDeviceStatus>),
     after_reply: Option<AfterReply>,
 }
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, network_until: None, firmware: None, after_reply: None };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, network_until: None, firmware: None, profinet_status: (0, Vec::new()), after_reply: None };
         s.boot();
         s
     }
@@ -321,6 +323,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 self.sampler = Sampler { points, ..Sampler::default() };
                 Response::Ok
             }
+            Request::ProfinetStatus => {
+                // Only the states for the program that is loaded now.
+                let (id, list) = &self.profinet_status;
+                let current = self.rt.as_ref().filter(|rt| rt.id == *id && rt.profinet.is_some());
+                Response::Profinet(if current.is_some() { list.clone() } else { Vec::new() })
+            }
             Request::SetClock { unix_ms } => {
                 self.set_wall_clock(unix_ms as i64);
                 Response::Ok
@@ -446,6 +454,27 @@ impl<G: Gpio, S: Storage> Server<G, S> {
 
     /// Tells the program whether the device is on the network, and its IPv4 address
     /// (192.168.1.5 = 0xC0A80105; 0 when unknown).
+    /// Sets the Profinet IO device states for the program with checksum `id`, in the
+    /// order of its configuration, for the IDE to show.
+    /// Names and details are shortened so 32 devices fit one answer.
+    pub fn set_profinet_status(&mut self, id: u32, mut list: Vec<PnDeviceStatus>) {
+        fn cut(s: &mut String, max: usize) {
+            if s.len() > max {
+                let mut end = max;
+                while !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                s.truncate(end);
+            }
+        }
+        list.truncate(plc_vm::profinet::MAX_DEVICES);
+        for d in &mut list {
+            cut(&mut d.station_name, 64);
+            cut(&mut d.detail, 128);
+        }
+        self.profinet_status = (id, list);
+    }
+
     /// Sets the network note shown after the runtime's name (empty: none).
     pub fn set_note(&mut self, note: &str) {
         if self.note != note {
