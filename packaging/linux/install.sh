@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs RhubarbPi Studio from the folder this script is in.
+# Installs RhubarbPi Studio and RhubarbPi CommTest from the folder this script is in.
 #
 #   ./install.sh              for you only, into ~/.local (no root needed)
 #   sudo ./install.sh --system  for everyone, into /usr/local
@@ -8,6 +8,7 @@
 set -eu
 
 APP=rhubarbpi-studio
+CT=rhubarbpi-commtest
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
@@ -89,6 +90,7 @@ put() { # put SOURCE DEST MODE
 }
 
 put "$HERE/$APP" "$BIN/$APP" 755
+[ -x "$HERE/$CT" ] && put "$HERE/$CT" "$BIN/$CT" 755
 put "$HERE/uninstall.sh" "$DATA/uninstall.sh" 755
 for png in "$HERE"/icons/*.png; do
     size=$(basename "$png" .png)
@@ -107,6 +109,11 @@ mkdir -p "$SHARE/applications"
 sed "s|^Exec=$APP |Exec=\"$BIN/$APP\" |" "$HERE/$APP.desktop" > "$SHARE/applications/$APP.desktop"
 chmod 644 "$SHARE/applications/$APP.desktop"
 echo "$SHARE/applications/$APP.desktop" >> "$MANIFEST.new"
+if [ -x "$HERE/$CT" ]; then
+    sed "s|^Exec=$CT\$|Exec=\"$BIN/$CT\"|" "$HERE/$CT.desktop" > "$SHARE/applications/$CT.desktop"
+    chmod 644 "$SHARE/applications/$CT.desktop"
+    echo "$SHARE/applications/$CT.desktop" >> "$MANIFEST.new"
+fi
 
 # The uninstaller finds its prefix from where it is installed
 mv "$MANIFEST.new" "$MANIFEST"
@@ -114,6 +121,7 @@ refresh_caches
 
 echo "RhubarbPi Studio is installed in $prefix."
 echo "  Start it from your applications menu, or run: $BIN/$APP"
+[ -x "$HERE/$CT" ] && echo "  RhubarbPi CommTest (Modbus TCP and OPC UA test tool): in the menu too, or run: $BIN/$CT"
 echo "  Example project: $DATA/examples/"
 echo "  To remove it: $DATA/uninstall.sh"
 

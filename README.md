@@ -71,7 +71,7 @@ On Linux, eframe needs the usual X11/Wayland libraries (present on any desktop i
 | `rhubarbpi-studio_<version>_amd64.deb` | Debian, Ubuntu, Mint: `sudo apt install ./<file>`; `sudo apt remove rhubarbpi-studio` removes it. |
 | `rhubarbpi-studio-<version>-linux-x86_64.tar.gz` | The same files as the `.run`, to unpack and run `install.sh` yourself. |
 
-Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.piproj` and `.pilib` files with it on a double-click, and puts the Conveyor demo in `share/rhubarbpi-studio/examples`. To talk to a Pico over USB your user must be in the `dialout` group; the `.run` installer says so if you are not.
+Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.piproj` and `.pilib` files with it on a double-click, and puts the Conveyor demo in `share/rhubarbpi-studio/examples`. It also installs [CommTest](#commtest-modbus-tcp-and-opc-ua-test-tool) (`rhubarbpi-commtest`), with its own menu entry; uninstalling removes both. To talk to a Pico over USB your user must be in the `dialout` group; the `.run` installer says so if you are not.
 
 ### Windows installer
 
@@ -79,18 +79,18 @@ Each one adds RhubarbPi Studio to the applications menu with its icon, opens `.p
 
 | File | Installs |
 | --- | --- |
-| `rhubarbpi-studio-<version>-windows-x86_64-setup.exe` | Asks for administrator rights and installs into `Program Files`, with a Start menu shortcut, an optional desktop shortcut, and `.piproj`/`.pilib` files opening in the IDE. Remove it from **Settings › Apps**. `/S` installs silently. |
-| `rhubarbpi-studio-<version>-windows-x86_64.zip` | Just the program, to unpack and run without installing. |
+| `rhubarbpi-studio-<version>-windows-x86_64-setup.exe` | Asks for administrator rights and installs into `Program Files`, with a Start menu shortcut, an optional desktop shortcut, and `.piproj`/`.pilib` files opening in the IDE. [CommTest](#commtest-modbus-tcp-and-opc-ua-test-tool) is a part you can leave out (on by default), with its own Start menu shortcut. Remove it from **Settings › Apps**. `/S` installs silently. |
+| `rhubarbpi-studio-<version>-windows-x86_64.zip` | Just the programs (the IDE and CommTest), to unpack and run without installing. |
 
 It needs Windows 10 or 11. The build needs `rustup target add x86_64-pc-windows-gnu` and `sudo apt install mingw-w64 nsis`. On Windows the Pico shows up as a `COMn` port. If Direct3D 12 is missing (some virtual machines and remote desktops), the IDE starts again with OpenGL.
 
 ### macOS installer
 
-`packaging/build-installer-macos.sh` runs on a Mac (Rust and the Xcode command line tools) and makes `target/installer/rhubarbpi-studio-<version>-macos-universal.dmg`: one app for Apple Silicon and Intel Macs, macOS 11 or later. Open the disk image and drag **RhubarbPi Studio** onto **Applications**. Finder then opens `.piproj` and `.pilib` files with it. On a Mac the Pico shows up as `/dev/cu.usbmodem…`.
+`packaging/build-installer-macos.sh` runs on a Mac (Rust and the Xcode command line tools) and makes `target/installer/rhubarbpi-studio-<version>-macos-universal.dmg`: one app for Apple Silicon and Intel Macs, macOS 11 or later, and **RhubarbPi CommTest** beside it. Open the disk image and drag **RhubarbPi Studio** (and CommTest, if you want it) onto **Applications**. Finder then opens `.piproj` and `.pilib` files with it. On a Mac the Pico shows up as `/dev/cu.usbmodem…`.
 
-Without a Mac, the **macOS installer** workflow (`.github/workflows/macos.yml`, run it from the Actions tab) builds the same disk image on GitHub, installs it, starts the IDE and opens a project and a library, and keeps the `.dmg` and screenshots as artifacts.
+Without a Mac, the **macOS installer** workflow (`.github/workflows/macos.yml`, run it from the Actions tab) builds the same disk image on GitHub, installs it, starts the IDE and CommTest, opens a project and a library, and keeps the `.dmg` and screenshots as artifacts.
 
-The app is signed ad hoc, not with an Apple Developer ID, so macOS blocks it the first time: open it, then go to **System Settings › Privacy & Security** and click **Open Anyway** (on macOS 14 and earlier, Control-click the app and choose **Open** instead).
+The apps are signed ad hoc, not with an Apple Developer ID, so macOS blocks each one the first time: open it, then go to **System Settings › Privacy & Security** and click **Open Anyway** (on macOS 14 and earlier, Control-click the app and choose **Open** instead).
 
 ### All installers at once
 
@@ -432,6 +432,8 @@ uses the same Modbus TCP and OPC UA code as the runtime.
 ```bash
 cargo run --release -p plc-commtest
 ```
+
+The IDE's Linux, Windows and macOS installers install it too (see above), or take it on its own from the release's `rhubarbpi-commtest-…` files.
 
 **Modbus TCP tab (client/master)**
 - Device address, port, unit ID and timeout. It reconnects by itself once a second when the device goes away.

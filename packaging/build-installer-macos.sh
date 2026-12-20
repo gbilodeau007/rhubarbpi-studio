@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds the macOS app and disk image for the IDE, on a Mac, into target/installer/:
+# Builds the macOS apps and disk image for the IDE and CommTest, on a Mac, into target/installer/:
 #
 #   RhubarbPi Studio.app                          universal (Apple Silicon and Intel), macOS 11+
-#   rhubarbpi-studio-<version>-macos-universal.dmg  drag the app onto Applications
+#   RhubarbPi CommTest.app                        the Modbus TCP and OPC UA test tool, the same way
+#   rhubarbpi-studio-<version>-macos-universal.dmg  drag the apps onto Applications
 #
 # Needs Rust (rustup) and the Xcode command line tools (xcode-select --install).
-# The app is signed ad hoc, not with an Apple Developer ID: see the README for
+# The apps are signed ad hoc, not with an Apple Developer ID: see the README for
 # how to open it the first time.
 # Usage: packaging/build-installer-macos.sh [--no-build]
 set -eu
@@ -15,6 +16,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MAC="$ROOT/packaging/macos"
 OUT="$ROOT/target/installer"
 APP_NAME="RhubarbPi Studio"
+CT_NAME="RhubarbPi CommTest"
 
 [ "$(uname -s)" = Darwin ] || { echo "This script runs on macOS." >&2; exit 1; }
 
@@ -30,7 +32,7 @@ targets="aarch64-apple-darwin x86_64-apple-darwin"
 if [ "$build" = 1 ]; then
     rustup target add $targets
     for t in $targets; do
-        cargo build --release -p plc-ide --target "$t"
+        cargo build --release -p plc-ide -p plc-commtest --target "$t"
     done
 fi
 
@@ -53,11 +55,26 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 
-# The disk image: the app, a link to Applications to drag it onto, and the example
+# CommTest, built the same way
+ctapp="$OUT/$CT_NAME.app"
+rm -rf "$ctapp"
+mkdir -p "$ctapp/Contents/MacOS" "$ctapp/Contents/Resources"
+lipo -create -output "$ctapp/Contents/MacOS/rhubarbpi-commtest" \
+    "$ROOT/target/aarch64-apple-darwin/release/rhubarbpi-commtest" \
+    "$ROOT/target/x86_64-apple-darwin/release/rhubarbpi-commtest"
+strip -x "$ctapp/Contents/MacOS/rhubarbpi-commtest"
+sed "s/@VERSION@/$version/g" "$MAC/CommTest-Info.plist" > "$ctapp/Contents/Info.plist"
+plutil -lint "$ctapp/Contents/Info.plist" >/dev/null
+cp "$MAC/AppIcon.icns" "$ctapp/Contents/Resources/AppIcon.icns"
+printf 'APPL????' > "$ctapp/Contents/PkgInfo"
+codesign --force --sign - --timestamp=none "$ctapp"
+codesign --verify --strict "$ctapp"
+
+# The disk image: the apps, a link to Applications to drag them onto, and the example
 stage="$OUT/dmg-stage"
 rm -rf "$stage"
 mkdir -p "$stage/Example"
-cp -R "$app" "$stage/"
+cp -R "$app" "$ctapp" "$stage/"
 ln -s /Applications "$stage/Applications"
 git show HEAD:Conveyor_demo.piproj > "$stage/Example/Conveyor_demo.piproj"
 cp README.md LICENSE "$stage/"
@@ -69,4 +86,5 @@ rm -rf "$stage"
 
 cd "$OUT"
 lipo -archs "$app/Contents/MacOS/rhubarbpi-studio"
+lipo -archs "$ctapp/Contents/MacOS/rhubarbpi-commtest"
 shasum -a 256 "$(basename "$dmg")"

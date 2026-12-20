@@ -26,9 +26,10 @@ jobs:
           dmg=$(ls target/installer/*.dmg)
           hdiutil attach -nobrowse -mountpoint /Volumes/rhubarbpi "$dmg"
           ls -la /Volumes/rhubarbpi
-          cp -R "/Volumes/rhubarbpi/RhubarbPi Studio.app" /Applications/
+          cp -R "/Volumes/rhubarbpi/RhubarbPi Studio.app" "/Volumes/rhubarbpi/RhubarbPi CommTest.app" /Applications/
           hdiutil detach /Volumes/rhubarbpi
           codesign --verify --strict --verbose=2 "/Applications/RhubarbPi Studio.app"
+          codesign --verify --strict --verbose=2 "/Applications/RhubarbPi CommTest.app"
 
       - name: "Smoke test: start the IDE"
         run: |
@@ -43,6 +44,14 @@ jobs:
           fi
           kill $pid; sleep 2
           cat shots/run.log
+
+      - name: "Smoke test: start CommTest"
+        run: |
+          open "/Applications/RhubarbPi CommTest.app"
+          sleep 15
+          screencapture -x shots/4-commtest.png || true
+          pgrep -fl rhubarbpi-commtest || { echo "::error::CommTest is not running"; exit 1; }
+          osascript -e 'quit app "RhubarbPi CommTest"' || pkill -f rhubarbpi-commtest || true
 
       - name: "Smoke test: open a project and a library from Finder"
         run: |

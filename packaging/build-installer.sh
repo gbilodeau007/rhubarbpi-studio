@@ -1,16 +1,17 @@
 #!/bin/sh
-# Builds the Linux installers for the IDE into target/installer/:
+# Builds the Linux installers for the IDE and CommTest into target/installer/:
 #
 #   rhubarbpi-studio-<version>-linux-x86_64.run   self-extracting; installs for one
 #                                                  user without root, or with --system
 #   rhubarbpi-studio_<version>_amd64.deb           for Debian/Ubuntu (apt install ./file.deb)
 #
-# Usage: packaging/build-installer.sh [--no-build]   (--no-build packs the existing release binary)
+# Usage: packaging/build-installer.sh [--no-build]   (--no-build packs the existing release binaries)
 set -eu
 umask 022
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=rhubarbpi-studio
+CT=rhubarbpi-commtest
 LINUX="$ROOT/packaging/linux"
 OUT="$ROOT/target/installer"
 
@@ -22,10 +23,13 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/plc-ide/Cargo.toml | head -
 [ -n "$version" ] || { echo "Could not read the version from crates/plc-ide/Cargo.toml" >&2; exit 1; }
 
 if [ "$build" = 1 ]; then
-    cargo build --release -p plc-ide
+    cargo build --release -p plc-ide -p plc-commtest
 fi
 bin="$ROOT/target/release/plc-ide"
-[ -x "$bin" ] || { echo "$bin is missing: build it first" >&2; exit 1; }
+ctbin="$ROOT/target/release/$CT"
+for b in "$bin" "$ctbin"; do
+    [ -x "$b" ] || { echo "$b is missing: build it first" >&2; exit 1; }
+done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -34,13 +38,14 @@ mkdir -p "$OUT"
 payload="$OUT/$APP-$version"
 mkdir -p "$payload/icons" "$payload/examples"
 cp "$bin" "$payload/$APP"
-strip "$payload/$APP" 2>/dev/null || true
-cp "$LINUX/install.sh" "$LINUX/uninstall.sh" "$LINUX/$APP.desktop" "$LINUX/$APP.xml" "$payload/"
+cp "$ctbin" "$payload/$CT"
+strip "$payload/$APP" "$payload/$CT" 2>/dev/null || true
+cp "$LINUX/install.sh" "$LINUX/uninstall.sh" "$LINUX/$APP.desktop" "$LINUX/$CT.desktop" "$LINUX/$APP.xml" "$payload/"
 cp "$LINUX"/icons/*.png "$payload/icons/"
 cp README.md LICENSE "$payload/"
 # The example as committed, not any local edits to it
 git show HEAD:Conveyor_demo.piproj > "$payload/examples/Conveyor_demo.piproj"
-chmod 755 "$payload/$APP" "$payload/install.sh" "$payload/uninstall.sh"
+chmod 755 "$payload/$APP" "$payload/$CT" "$payload/install.sh" "$payload/uninstall.sh"
 
 # ---- Self-extracting .run --------------------------------------------------
 run="$OUT/$APP-$version-linux-x86_64.run"
@@ -77,7 +82,9 @@ deb="$OUT/deb"
 mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" "$deb/usr/share/mime/packages" \
     "$deb/usr/share/doc/$APP" "$deb/usr/share/$APP/examples"
 install -m 755 "$payload/$APP" "$deb/usr/bin/$APP"
+install -m 755 "$payload/$CT" "$deb/usr/bin/$CT"
 install -m 644 "$LINUX/$APP.desktop" "$deb/usr/share/applications/$APP.desktop"
+install -m 644 "$LINUX/$CT.desktop" "$deb/usr/share/applications/$CT.desktop"
 install -m 644 "$LINUX/$APP.xml" "$deb/usr/share/mime/packages/$APP.xml"
 for png in "$LINUX"/icons/*.png; do
     size=$(basename "$png" .png)
@@ -103,6 +110,9 @@ Description: PLC programming IDE for Raspberry Pi and Pi Pico
  RhubarbPi Studio is a ladder and Structured Text programming environment
  with a simulator, a compiler and online monitoring for Raspberry Pi and
  Raspberry Pi Pico PLC runtimes.
+ .
+ It also installs RhubarbPi CommTest (rhubarbpi-commtest), a Modbus TCP and
+ OPC UA client for testing and debugging PLCs and other devices.
 EOF
 # Debian's triggers refresh the menu, icon and MIME caches on install
 dpkg-deb --root-owner-group --build "$deb" "$OUT/${APP}_${version}_amd64.deb" >/dev/null

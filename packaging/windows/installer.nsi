@@ -1,10 +1,12 @@
 ; RhubarbPi Studio installer for Windows (NSIS 3, Unicode).
 ; Built by packaging/build-installer-windows.sh, which passes:
-;   /DVERSION=x.y.z  /DSTAGE=<folder with rhubarbpi-studio.exe, README.md, LICENSE, examples\>  /DOUTFILE=<setup.exe>
+;   /DVERSION=x.y.z  /DSTAGE=<folder with rhubarbpi-studio.exe, rhubarbpi-commtest.exe, README.md, LICENSE, examples\>
+;   /DOUTFILE=<setup.exe>
 ;
 ; Installs for every user into Program Files (asks for administrator rights),
 ; adds Start menu and optional desktop shortcuts, opens .piproj/.pilib files
-; with the IDE, and registers an uninstaller in Settings > Apps.
+; with the IDE, and registers an uninstaller in Settings > Apps. RhubarbPi
+; CommTest, the Modbus TCP and OPC UA test tool, is an optional part.
 
 Unicode true
 ManifestDPIAware true
@@ -15,6 +17,8 @@ SetCompressor /SOLID lzma
 
 !define APP       "RhubarbPi Studio"
 !define EXE       "rhubarbpi-studio.exe"
+!define CT        "RhubarbPi CommTest"
+!define CTEXE     "rhubarbpi-commtest.exe"
 !define REGKEY    "Software\Microsoft\Windows\CurrentVersion\Uninstall\RhubarbPiStudio"
 !define PROGID    "RhubarbPiStudio.Project"
 !define LIBPROGID "RhubarbPiStudio.Library"
@@ -95,6 +99,17 @@ Section "${APP} (required)" SecMain
     WriteRegDWORD HKLM "${REGKEY}" "EstimatedSize" $0
 SectionEnd
 
+Section "${CT}" SecCommTest
+    SetShellVarContext all
+    SetOutPath "$INSTDIR"
+    File "${STAGE}\${CTEXE}"
+    CreateShortcut "$SMPROGRAMS\${CT}.lnk" "$INSTDIR\${CTEXE}" "" "$INSTDIR\${CTEXE}" 0
+    SectionGetSize ${SecMain} $0
+    SectionGetSize ${SecCommTest} $1
+    IntOp $0 $0 + $1
+    WriteRegDWORD HKLM "${REGKEY}" "EstimatedSize" $0
+SectionEnd
+
 Section "Open .piproj and .pilib files with ${APP}" SecAssoc
     WriteRegStr HKLM "Software\Classes\.piproj" "" "${PROGID}"
     WriteRegStr HKLM "Software\Classes\.plcproj" "" "${PROGID}"
@@ -112,18 +127,24 @@ SectionEnd
 Section /o "Desktop shortcut" SecDesktop
     SetShellVarContext all
     CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
+    ${If} ${FileExists} "$INSTDIR\${CTEXE}"
+        CreateShortcut "$DESKTOP\${CT}.lnk" "$INSTDIR\${CTEXE}" "" "$INSTDIR\${CTEXE}" 0
+    ${EndIf}
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "The IDE, a README and the Conveyor demo project, with a Start menu shortcut."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecCommTest} "A Modbus TCP and OPC UA test tool, to look at PLCs and other devices without the IDE, with a Start menu shortcut."
     !insertmacro MUI_DESCRIPTION_TEXT ${SecAssoc} "Double-clicking a project or library file opens it in ${APP}."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A shortcut on every user's desktop."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Shortcuts on every user's desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
     SetShellVarContext all
     Delete "$SMPROGRAMS\${APP}.lnk"
     Delete "$DESKTOP\${APP}.lnk"
+    Delete "$SMPROGRAMS\${CT}.lnk"
+    Delete "$DESKTOP\${CT}.lnk"
 
     ; Only remove the file types if they still point at this program
     ReadRegStr $0 HKLM "Software\Classes\.piproj" ""
@@ -141,6 +162,7 @@ Section "Uninstall"
 
     ; Only the files this installer put down: projects saved elsewhere are never touched
     Delete "$INSTDIR\${EXE}"
+    Delete "$INSTDIR\${CTEXE}"
     Delete "$INSTDIR\README.md"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\examples\Conveyor_demo.piproj"

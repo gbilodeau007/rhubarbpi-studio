@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RhubarbPi CommTest
+GenericName=Modbus TCP and OPC UA Test Tool
+Comment=Test and debug Modbus TCP and OPC UA devices
+Exec=rhubarbpi-commtest
+Icon=rhubarbpi-studio
+Terminal=false
+Categories=Development;Electronics;
+Keywords=Modbus;OPC UA;PLC;test;
+StartupWMClass=rhubarbpi-commtest

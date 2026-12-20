@@ -1,4 +1,4 @@
-# Builds every IDE installer: Linux (.run, .deb, .tar.gz) and Windows (setup.exe,
+# Builds every IDE installer (each also installs CommTest): Linux (.run, .deb, .tar.gz) and Windows (setup.exe,
 # .zip) on Ubuntu, macOS (.dmg) on a Mac (see macos.yml). Each is installed and
 # started as a smoke test, the Windows one on a real Windows machine. The
 # "installers" artifact holds all of them with SHA256SUMS.
@@ -49,15 +49,20 @@ jobs:
           mkdir -p "$home"
           HOME="$home" sh target/installer/*.run
           test -x "$home/.local/bin/rhubarbpi-studio"
+          test -x "$home/.local/bin/rhubarbpi-commtest"
           desktop-file-validate "$home/.local/share/applications/rhubarbpi-studio.desktop" || true
+          desktop-file-validate "$home/.local/share/applications/rhubarbpi-commtest.desktop" || true
           HOME="$home" sh target/installer/*.run --uninstall
           test ! -e "$home/.local/bin/rhubarbpi-studio"
+          test ! -e "$home/.local/bin/rhubarbpi-commtest"
+          test ! -e "$home/.local/share/applications/rhubarbpi-commtest.desktop"
 
       - name: "Smoke test: .deb package"
         run: |
           sudo apt-get install -y ./target/installer/*.deb
           dpkg -s rhubarbpi-studio | grep -E '^(Status|Version):'
           sudo dpkg -V rhubarbpi-studio
+          dpkg -L rhubarbpi-studio | grep -x /usr/bin/rhubarbpi-commtest
           xdg-mime query filetype Conveyor_demo.piproj || true
           sudo apt-get remove -y rhubarbpi-studio
 
@@ -114,6 +119,8 @@ jobs:
           $dir = "$env:ProgramFiles\RhubarbPi Studio"
           Get-ChildItem $dir
           if (-not (Test-Path "$dir\rhubarbpi-studio.exe")) { throw "rhubarbpi-studio.exe was not installed" }
+          if (-not (Test-Path "$dir\rhubarbpi-commtest.exe")) { throw "rhubarbpi-commtest.exe was not installed" }
+          if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RhubarbPi CommTest.lnk")) { throw "No Start menu shortcut for CommTest" }
           cmd /c assoc .piproj
           cmd /c assoc .pilib
 
@@ -172,11 +179,30 @@ jobs:
           Start-Sleep 5
           Get-Process rhubarbpi-studio -ErrorAction SilentlyContinue | Stop-Process -Force
 
+      - name: "Smoke test: start CommTest from its Start menu shortcut"
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Start-Process "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RhubarbPi CommTest.lnk"
+          Start-Sleep 20
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("shots\3-commtest.png")
+          $w = @(Get-Process rhubarbpi-commtest -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+          if ($w.Count -ne 1) { throw "Expected one CommTest window, found $($w.Count)" }
+          "Window: $($w[0].MainWindowTitle)"
+          $w[0].CloseMainWindow() | Out-Null
+          Start-Sleep 5
+          Get-Process rhubarbpi-commtest -ErrorAction SilentlyContinue | Stop-Process -Force
+
       - name: Uninstall silently
         run: |
           Start-Process -FilePath "$env:ProgramFiles\RhubarbPi Studio\uninstall.exe" -ArgumentList '/S' -Wait
           Start-Sleep 5
           if (Test-Path "$env:ProgramFiles\RhubarbPi Studio\rhubarbpi-studio.exe") { throw "The uninstaller left the program" }
+          if (Test-Path "$env:ProgramFiles\RhubarbPi Studio\rhubarbpi-commtest.exe") { throw "The uninstaller left CommTest" }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RhubarbPi CommTest.lnk") { throw "The uninstaller left CommTest's shortcut" }
 
       - uses: actions/upload-artifact@v4
         if: always()

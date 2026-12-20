@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds the Windows installer for the IDE on Linux, into target/installer/:
+# Builds the Windows installer for the IDE and CommTest on Linux, into target/installer/:
 #
 #   rhubarbpi-studio-<version>-windows-x86_64-setup.exe   NSIS installer
-#   rhubarbpi-studio-<version>-windows-x86_64.zip         the plain .exe, for those who'd rather not install
+#   rhubarbpi-studio-<version>-windows-x86_64.zip         the plain .exe files, for those who'd rather not install
 #
 # Needs: rustup target add x86_64-pc-windows-gnu; apt install mingw-w64 nsis
 # Usage: packaging/build-installer-windows.sh [--no-build]
@@ -26,17 +26,21 @@ for tool in x86_64-w64-mingw32-gcc makensis; do
 done
 
 if [ "$build" = 1 ]; then
-    cargo build --release -p plc-ide --target "$TARGET"
+    cargo build --release -p plc-ide -p plc-commtest --target "$TARGET"
 fi
 exe="$ROOT/target/$TARGET/release/plc-ide.exe"
-[ -f "$exe" ] || { echo "$exe is missing: build it first" >&2; exit 1; }
+ctexe="$ROOT/target/$TARGET/release/rhubarbpi-commtest.exe"
+for e in "$exe" "$ctexe"; do
+    [ -f "$e" ] || { echo "$e is missing: build it first" >&2; exit 1; }
+done
 
 mkdir -p "$OUT"
 stage="$OUT/windows-stage"
 rm -rf "$stage"
 mkdir -p "$stage/examples"
 cp "$exe" "$stage/rhubarbpi-studio.exe"
-x86_64-w64-mingw32-strip "$stage/rhubarbpi-studio.exe"
+cp "$ctexe" "$stage/rhubarbpi-commtest.exe"
+x86_64-w64-mingw32-strip "$stage/rhubarbpi-studio.exe" "$stage/rhubarbpi-commtest.exe"
 # Windows line endings, so Notepad shows them properly
 sed 's/$/\r/' README.md > "$stage/README.md"
 sed 's/$/\r/' LICENSE > "$stage/LICENSE"

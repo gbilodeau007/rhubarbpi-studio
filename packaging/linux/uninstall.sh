@@ -1,5 +1,5 @@
 #!/bin/sh
-# Removes RhubarbPi Studio installed by install.sh. It is copied to
+# Removes RhubarbPi Studio (and CommTest) installed by install.sh. It is copied to
 # <prefix>/share/rhubarbpi-studio/ and removes what that install put down.
 # Projects and libraries you made are never touched.
 set -eu
@@ -29,4 +29,4 @@ if [ -f "$SHARE/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-
     gtk-update-icon-cache -q -t "$SHARE/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "RhubarbPi Studio removed from $(dirname "$SHARE"). Your projects were not touched."
+echo "RhubarbPi Studio and CommTest removed from $(dirname "$SHARE"). Your projects were not touched."
