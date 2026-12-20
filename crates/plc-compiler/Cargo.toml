@@ -1,10 +1,10 @@
 [package]
 name = "plc-compiler"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
-plc-core = { version = "0.9.0", path = "../plc-core" }
-plc-vm = { version = "0.9.0", path = "../plc-vm" }
+plc-core = { version = "0.9.1", path = "../plc-core" }
+plc-vm = { version = "0.9.1", path = "../plc-vm" }
 thiserror = "2.0.21"

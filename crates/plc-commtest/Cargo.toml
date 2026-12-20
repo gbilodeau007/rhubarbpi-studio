@@ -1,6 +1,6 @@
 [package]
 name = "plc-commtest"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi CommTest: standalone Modbus TCP, OPC UA and Profinet client for testing devices"
