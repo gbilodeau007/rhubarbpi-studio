@@ -1,6 +1,6 @@
 [package]
 name = "plc-opcua"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio: the OPC UA server of a program (TPO_OPCUA), on pi_opcua"
