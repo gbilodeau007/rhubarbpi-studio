@@ -660,7 +660,7 @@ impl ModbusTab {
                     self.blocks.remove(self.selected);
                     self.selected = self.selected.min(self.blocks.len().saturating_sub(1));
                 }
-                if ui.small_button("📄").on_hover_text("Copy this block").clicked()
+                if copy_button(ui).on_hover_text("Copy this block").clicked()
                     && let Some(b) = self.blocks.get(self.selected)
                 {
                     let mut cfg = b.cfg.clone();
@@ -1008,6 +1008,27 @@ impl ModbusTab {
         });
         self.log.ui(ui);
     }
+}
+
+/// A small button showing two overlapping pages, drawn rather than taken from a font:
+/// no font has a copy symbol on every system (on a Mac the colour emoji page was cut off).
+fn copy_button(ui: &mut egui::Ui) -> egui::Response {
+    let response = ui.add(egui::Button::new("\u{2007}\u{2007}").small());
+    if ui.is_rect_visible(response.rect) {
+        let color = ui.style().interact(&response).fg_stroke.color;
+        let stroke = egui::Stroke::new(1.2, color);
+        let c = response.rect.center();
+        let h = (response.rect.height() - 6.0).clamp(7.0, 11.0);
+        let size = egui::vec2(h * 0.75, h);
+        let back = egui::Rect::from_center_size(c + egui::vec2(-1.75, -1.75), size);
+        let front = egui::Rect::from_center_size(c + egui::vec2(1.75, 1.75), size);
+        let painter = ui.painter();
+        painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
+        // The front page hides the back one where they overlap
+        painter.rect_filled(front, 1.0, ui.style().interact(&response).weak_bg_fill);
+        painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
+    }
+    response
 }
 
 /// Scan findings merged into ranges, as lines (and whether they are good news).
