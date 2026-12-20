@@ -161,7 +161,7 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             server.borrow_mut().set_network(up, if up { ip } else { 0 });
             if let Some((ssid, _)) = &joined {
                 let note = if up {
-                    let clock = if server.borrow().has_wall_clock() { ", clock set by NTP" } else { "" };
+                    let clock = if server.borrow().has_network_time() { ", clock set by NTP" } else { "" };
                     let how = if fixed { "fixed" } else { "DHCP" };
                     alloc::format!("Wi-Fi: on \"{ssid}\" as {}.{}.{}.{} ({how}){clock}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255)
                 } else if stack.is_link_up() {
@@ -197,7 +197,9 @@ pub async fn run<G: Gpio, S: Storage>(server: &RefCell<Server<G, S>>, pins: Pins
             } else {
                 match ntp_time(stack).await {
                     Some(unix_ms) => {
-                        server.borrow_mut().set_wall_clock(unix_ms);
+                        // Network time for two hours: a missed hourly update still
+                        // counts, a long outage lets SET_CLOCK in the program take over.
+                        server.borrow_mut().set_network_clock(unix_ms, 2 * 3_600_000);
                         3600
                     }
                     None => 30,

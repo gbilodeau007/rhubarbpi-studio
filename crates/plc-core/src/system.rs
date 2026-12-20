@@ -36,7 +36,7 @@ pub const SYSTEM_TAGS: [SystemTag; 10] = [
     SystemTag {
         name: "_Time_Valid",
         data_type: "Bool",
-        help: "TRUE once the device knows the date and time: network time (NTP) on a Pico W, the system clock on a Raspberry Pi. Until then _TOD and _Date are 0.",
+        help: "TRUE once the device knows the date and time: network time (NTP on a Pico W, the NTP-synchronised system clock on a Raspberry Pi), else the time set by SET_CLOCK in the program or by the IDE on connecting. Until then _TOD and _Date are 0.",
         clock: Some(8),
     },
 ];
@@ -56,7 +56,22 @@ pub fn used_in(p: &crate::Project) -> bool {
 /// Whether the program code mentions one of the date and time tags. Only then does the
 /// compiler keep them up to date; it needs firmware 0.4 or later.
 pub fn clock_used_in(p: &crate::Project) -> bool {
-    mentioned(p, |t| t.clock.is_some())
+    mentioned(p, |t| t.clock.is_some()) || set_clock_used_in(p)
+}
+
+/// Whether the program calls SET_CLOCK (it needs the clock area for the time zone,
+/// and runtime 0.7 or later).
+pub fn set_clock_used_in(p: &crate::Project) -> bool {
+    use crate::ladder::{BoxKind, LadElem};
+    use crate::project::Body;
+    p.blocks.iter().filter_map(|b| b.code()).any(|c| match &c.body {
+        Body::St(src) => has_word(&src.to_ascii_lowercase(), "set_clock"),
+        Body::Lad(networks) => networks.iter().any(|n| {
+            let mut found = false;
+            n.walk(&mut |_, e| found |= matches!(e, LadElem::Box(b) if b.kind == BoxKind::SetClock));
+            found
+        }),
+    })
 }
 
 /// Whether `s` contains `name` (lower case) as a whole word.

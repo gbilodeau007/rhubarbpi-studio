@@ -627,6 +627,12 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
                     boxed = Some(Action::Insert(Template::Box(k)));
                 }
             }
+            ui.separator();
+            ui.label(RichText::new("Date & time").weak());
+            let k = BoxKind::SetClock;
+            if ui.button(k.title()).on_hover_text(k.help()).clicked() {
+                boxed = Some(Action::Insert(Template::Box(k)));
+            }
         });
         ui.menu_button("📞 Call block ⏷", |ui| {
             if callables.is_empty() {

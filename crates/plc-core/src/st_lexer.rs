@@ -56,7 +56,7 @@ pub const TYPE_NAMES: &[&str] = &[
 ];
 
 pub const BUILTINS: &[&str] = &[
-    "ABS", "SQRT", "LN", "LOG", "EXP", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "MIN", "MAX", "LIMIT", "SEL", "NORM_X", "SCALE_X",
+    "ABS", "SQRT", "LN", "LOG", "EXP", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "MIN", "MAX", "LIMIT", "SEL", "NORM_X", "SCALE_X", "SET_CLOCK",
     "MUX", "SHL", "SHR", "ROL", "ROR", "SWAP", "TRUNC", "ROUND", "LEN", "CONCAT", "LEFT", "RIGHT", "MID", "TON", "TOF", "TP",
     "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCSERVO", "TPO_STEPPER", "TPO_ENCDIAL", "TPO_ENCPOS", "TPO_NEOPIXEL", "TPO_SERIAL", "TPO_WEBSERVER", "TPO_OPCUA", "TPO_MODBUSSERVER", "TPO_MODBUSCLIENT",
 ];

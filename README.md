@@ -252,9 +252,17 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   compared and moved like other values and converted with `X_TO_Y` (`TOD_TO_DINT` gives ms since midnight).
   The system tags `_TOD`, `_Date`, `_Weekday` (1 = Sunday … 7 = Saturday) and `_Time_Valid` give the local date and
   time, in the time zone set in Project properties (UTC offset, and European or North American summer time).
-  A Pico W gets the time from the network (NTP, pool.ntp.org) once on Wi-Fi; a Pico without Wi-Fi gets it from the
-  IDE when it connects; a Raspberry Pi uses its system clock; the simulator uses the PC's clock. Programs that use
+  A Pico W gets the time from the network (NTP, pool.ntp.org) once on Wi-Fi; a Raspberry Pi uses its system clock
+  while NTP keeps it synchronised (Ethernet or Wi-Fi); the simulator uses the PC's clock. Programs that use
   these tags need firmware or a Pi runtime v0.4.0 or newer.
+- **Setting the clock from the program:** without network time (a Pico without Wi-Fi, a Pico W or Pi off the network)
+  the program can set the date and time with `SET_CLOCK` (ST: `#status := SET_CLOCK(DATE := "SetDate", TOD := "SetTime");`,
+  ladder: Box › Date & time › SET_CLOCK). DATE and TOD are local time in the project's time zone. RET_VAL is 0 when
+  the clock was set, 1 when the device has network time (which always wins, so nothing changes) and 2 for a date
+  before 2024 or a time of day past 24:00. Call it once, on an edge (P contact, R_TRIG): a call every scan sets the
+  same time again and again, so the clock stands still. The IDE also sends the PC's time when it connects to a
+  device without network time. A time set this way runs on until a power cycle (no battery clock). Needs firmware
+  or a Pi runtime v0.7.0 or newer.
 - **Pico W network address:** the web server's page sets whether the Pico W gets its address by DHCP or uses a fixed
   address (subnet mask, gateway and DNS server). A Raspberry Pi uses the network settings of Raspberry Pi OS.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.

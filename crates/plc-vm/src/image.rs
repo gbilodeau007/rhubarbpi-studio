@@ -305,8 +305,10 @@ const SIMPLE: [Op; SIMPLE_COUNT as usize] = [
     Op::F2I,
     Op::F2IRound,
     Op::Ret,
+    // Runtime 0.7 and later.
+    Op::SetClock,
 ];
-const SIMPLE_COUNT: u8 = 37;
+const SIMPLE_COUNT: u8 = 38;
 
 // Opcodes of instructions with operands.
 const PUSH_I: u8 = 100;

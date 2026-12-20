@@ -211,6 +211,14 @@ fn clock_bootloader_and_firmware() {
     assert!(!c.io_mut().server.has_wall_clock());
     c.ok(&Request::SetClock { unix_ms: 1_751_634_930_000 }).unwrap();
     assert!(c.io_mut().server.has_wall_clock());
+    // Network time wins over the IDE's clock while it is fresh.
+    let srv = &mut c.io_mut().server;
+    assert!(!srv.has_network_time());
+    srv.set_network_clock(1_800_000_000_000, 60_000);
+    assert!(srv.has_network_time());
+    srv.set_wall_clock(1_700_000_000_000);
+    srv.set_network_clock(1_800_000_000_000, 0);
+    assert!(!srv.has_network_time(), "expired");
     assert!(c.firmware(b"\x7fELF", |_, _| {}).is_err());
     assert_eq!(c.io_mut().server.take_after_reply(), None);
     c.ok(&Request::Bootloader).unwrap();

@@ -933,7 +933,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             u.as_str(),
             "ABS" | "SQRT" | "LN" | "LOG" | "EXP" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "MIN" | "MAX" | "LIMIT"
                 | "SEL" | "SHL" | "SHR" | "ROL" | "ROR" | "TRUNC" | "ROUND" | "EXPT" | "MUX" | "LEN" | "CONCAT" | "LEFT"
-                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP"
+                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP" | "SET_CLOCK"
         )
     }
 
@@ -1099,6 +1099,18 @@ impl<'a, 'p> Gen<'a, 'p> {
             }
             "NORM_X" => self.norm_x(c),
             "SCALE_X" => self.scale_x(c, None),
+            "SET_CLOCK" => {
+                // SET_CLOCK(DATE := …, TOD := …): local date and time; returns an Int status.
+                let args = self.in_args(c, &["DATE", "TOD"])?;
+                let Some(at) = self.cx.clock else {
+                    return self.err(c.span, "internal: no clock area for SET_CLOCK");
+                };
+                self.emit(Op::Addr(Base::Abs, bits(at)));
+                self.expr_to(args[0], &CType::Elem(E::Date))?;
+                self.expr_to(args[1], &CType::Elem(E::Tod))?;
+                self.emit(Op::SetClock);
+                Ok(CType::INT)
+            }
             _ => self.err(c.span, format!("{u} is not supported yet")),
         }
     }
@@ -1808,6 +1820,29 @@ impl<'a, 'p> Gen<'a, 'p> {
                             src.span,
                             format!("CONV converts elementary types, not {} to {}", self.tname(&from), self.tname(&to)),
                         ),
+                    }
+                })();
+                self.patch_here(skip);
+                r
+            }
+            BoxKind::SetClock => {
+                self.emit(Op::Dup);
+                let skip = self.emit(Op::Jz(0));
+                let r = (|| {
+                    let mut args = Vec::new();
+                    for name in ["DATE", "TOD"] {
+                        let e = self.operand_expr(Self::pin(b, name))?;
+                        args.push(Arg { name: Some(name.into()), span: e.span, value: ArgValue::In(e) });
+                    }
+                    let span = Span::default();
+                    let call = Expr { kind: ExprKind::Call(Call { target: CallTarget::Name("SET_CLOCK".into()), args, span }), span };
+                    if Self::pin(b, "RET_VAL").trim().is_empty() {
+                        self.expr(&call)?;
+                        self.emit(Op::Pop);
+                        Ok(())
+                    } else {
+                        let dst = self.operand_ref(Self::pin(b, "RET_VAL"))?;
+                        self.assign(&dst, &call)
                     }
                 })();
                 self.patch_here(skip);

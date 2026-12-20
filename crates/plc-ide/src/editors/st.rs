@@ -27,6 +27,7 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("TON call", "#tmr(IN := , PT := T#1s);\n"),
     ("SHL/SHR", " := SHL(IN := , N := 1);\n"),
     ("SWAP", " := SWAP();\n"),
+    ("SET_CLOCK", "IF  THEN // a one-shot: setting it every scan stops the clock\n    #status := SET_CLOCK(DATE := D#2026-01-01, TOD := TOD#08:00:00);\nEND_IF;\n"),
 ];
 
 pub fn show(

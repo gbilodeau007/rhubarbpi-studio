@@ -516,6 +516,15 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
+/// Whether the kernel says the system clock is synchronised (by NTP: chrony,
+/// systemd-timesyncd …), from adjtimex without changing anything.
+fn system_clock_synced() -> bool {
+    // SAFETY: adjtimex with modes = 0 only reads the kernel's clock state into `tx`.
+    let mut tx: libc::timex = unsafe { std::mem::zeroed() };
+    let state = unsafe { libc::adjtimex(&mut tx) };
+    state >= 0 && state != libc::TIME_ERROR && tx.status & libc::STA_UNSYNC == 0
+}
+
 /// Whether we run as root, from /proc (no libc dependency).
 fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status")
@@ -572,12 +581,13 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     loop {
         let next = {
             let mut s = server.lock().unwrap();
-            // The date and time tags follow the system clock (set by NTP in Raspberry Pi
-            // OS), once it shows a plausible date.
+            // The date and time tags follow the system clock while NTP keeps it in step
+            // (network time). Without that (no network, or a clock only restored from the
+            // last shutdown), the program's SET_CLOCK or the IDE sets them.
             if let Ok(unix) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
                 let ms = unix.as_millis() as i64;
-                if ms >= plc_vm::stdfb::CLOCK_SET_AFTER_MS {
-                    s.set_wall_clock(ms);
+                if ms >= plc_vm::stdfb::CLOCK_SET_AFTER_MS && system_clock_synced() {
+                    s.set_network_clock(ms, 60_000);
                 }
             }
             let next = s.poll();

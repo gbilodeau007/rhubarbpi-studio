@@ -3393,6 +3393,7 @@ dependencies = [
 name = "plc-runtime-pi"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "plc-link",
  "plc-modbus",
  "plc-opcua",

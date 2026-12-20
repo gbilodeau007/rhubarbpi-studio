@@ -297,7 +297,16 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                         s.busy = None;
                         s.snapshot = None;
                     });
-                    r.map_err(|e| std::io::Error::other(format!("Download failed: {e}")))
+                    r.map_err(|e| {
+                        // A runtime older than the IDE doesn't know newer instructions
+                        // (SET_CLOCK needs 0.7).
+                        let hint = if e.to_string().contains("unknown instruction") {
+                            ". The program uses an instruction this runtime is too old for (SET_CLOCK needs runtime 0.7 or later): update it with ⬆ Update runtime…"
+                        } else {
+                            ""
+                        };
+                        std::io::Error::other(format!("Download failed: {e}{hint}"))
+                    })
                 }
             },
             Some(Cmd::Start(warm)) => match &mut client {

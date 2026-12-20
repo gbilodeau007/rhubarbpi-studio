@@ -671,6 +671,22 @@ pub fn local_time(utc_ms: i64, offset_min: i32, dst: u8) -> i64 {
     if summer { std + H } else { std }
 }
 
+/// UTC (Unix ms) for a local time (Unix ms as if local were UTC): the inverse of
+/// [`local_time`]. In the hour repeated when summer time ends it picks the first
+/// (summer) one; a time skipped when it starts is taken as standard time.
+pub fn utc_time(local_ms: i64, offset_min: i32, dst: u8) -> i64 {
+    let std = local_ms - offset_min as i64 * 60_000;
+    let summer = std - 3_600_000;
+    if local_time(summer, offset_min, dst) == local_ms { summer } else { std }
+}
+
+/// SET_CLOCK results.
+pub const SET_CLOCK_DONE: i16 = 0;
+/// The device has network time, which wins: the clock was not changed.
+pub const SET_CLOCK_NETWORK: i16 = 1;
+/// The date is before 2024 or the time of day is not below 24:00: not changed.
+pub const SET_CLOCK_INVALID: i16 = 2;
+
 /// Earliest wall clock taken as set (2024-01-01): before that the device has
 /// most likely not been told the time yet.
 pub const CLOCK_SET_AFTER_MS: i64 = 1_704_067_200_000;
@@ -912,5 +928,18 @@ mod clock_tests {
         assert_eq!(cet(utc(2025, 10, 26, 0, 59)), utc(2025, 10, 26, 2, 59));
         assert_eq!(cet(utc(2025, 10, 26, 1, 0)), utc(2025, 10, 26, 2, 0));
         assert_eq!(local_time(5 * H, 330, 0), 5 * H + 330 * 60_000);
+    }
+
+    #[test]
+    fn utc_from_local() {
+        let back = |t| utc_time(local_time(t, -300, 2), -300, 2);
+        for t in [utc(2025, 1, 15, 17, 0), utc(2025, 7, 1, 16, 0), utc(2025, 3, 9, 7, 0), utc(2025, 11, 2, 5, 30)] {
+            assert_eq!(back(t), t);
+        }
+        // 02:30 on 2025-03-09 doesn't exist in New York: taken as EST (07:30 UTC).
+        assert_eq!(utc_time(utc(2025, 3, 9, 2, 30), -300, 2), utc(2025, 3, 9, 7, 30));
+        // 01:30 on 2025-11-02 happens twice: the first (EDT, 05:30 UTC).
+        assert_eq!(utc_time(utc(2025, 11, 2, 1, 30), -300, 2), utc(2025, 11, 2, 5, 30));
+        assert_eq!(utc_time(utc(2025, 6, 1, 12, 0), 60, 0), utc(2025, 6, 1, 11, 0));
     }
 }

@@ -166,6 +166,8 @@ pub enum BoxKind {
     Shr,
     /// SWAP: OUT = IN with its bytes in reverse order (high byte first ↔ low byte first).
     Swap,
+    /// SET_CLOCK: sets the device's date and time (local) when it has no network time.
+    SetClock,
     /// A call of an FC or FB of the project, by name.
     Call(String),
     /// A technology object (its instance is the object's DB).
@@ -178,7 +180,7 @@ impl BoxKind {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
         v.extend([BoxKind::Move, BoxKind::Conv, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::Limit, BoxKind::NormX, BoxKind::ScaleX]);
-        v.extend([BoxKind::Shl, BoxKind::Shr, BoxKind::Swap]);
+        v.extend([BoxKind::Shl, BoxKind::Shr, BoxKind::Swap, BoxKind::SetClock]);
         v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
@@ -203,6 +205,7 @@ impl BoxKind {
             BoxKind::Shl => "SHL".into(),
             BoxKind::Shr => "SHR".into(),
             BoxKind::Swap => "SWAP".into(),
+            BoxKind::SetClock => "SET_CLOCK".into(),
             BoxKind::Call(name) => format!("\"{name}\""),
             BoxKind::Tpo(t) => t.fb_name().into(),
         }
@@ -214,6 +217,7 @@ impl BoxKind {
             BoxKind::Shl => "Shift left: OUT = IN shifted N bits to the left; zeros come in from the right (Int, DInt, Word, DWord…)",
             BoxKind::Shr => "Shift right: OUT = IN shifted N bits to the right; Int and DInt keep their sign, unsigned types get zeros",
             BoxKind::Swap => "Swap bytes: OUT = IN with its bytes reversed, to turn high-byte-first data into low-byte-first and back (Word, DWord, Int, DInt…)",
+            BoxKind::SetClock => "Set the device's clock to DATE and TOD (local time, project time zone). Only when the device has no network time; RET_VAL 0 = set, 1 = network time in use, 2 = invalid. Use a one-shot (P contact): a rung that stays on sets the clock every scan and stops it",
             _ => "",
         }
     }
@@ -242,6 +246,7 @@ impl BoxKind {
             BoxKind::NormX | BoxKind::ScaleX => vec![pin("MIN", In), pin("VALUE", In), pin("MAX", In), pin("OUT", Out)],
             BoxKind::Shl | BoxKind::Shr => vec![pin("IN", In), pin("N", In), pin("OUT", Out)],
             BoxKind::Swap => vec![pin("IN", In), pin("OUT", Out)],
+            BoxKind::SetClock => vec![pin("DATE", In), pin("TOD", In), pin("RET_VAL", Out)],
             BoxKind::Call(_) => vec![],
             // Every parameter but the power-flow input, which is the rung.
             BoxKind::Tpo(t) => t

@@ -1838,3 +1838,82 @@ fn modbus_settings_are_checked() {
     cfg(&mut p).jobs.push(ModbusJob { function: F::ReadHoldingRegisters, address: 0, count: 9, operand: "\"Data\".setpoint".into() });
     assert!(build(&p).contains("go past the end of its DB"), "{}", build(&p));
 }
+
+#[test]
+fn set_clock_sets_local_time_unless_network_time() {
+    use plc_core::ladder::*;
+    // ST: set on a rising edge of "Req"; the time is New York local time.
+    let mut p = st_project(
+        &[],
+        r#"
+        IF "Req" AND NOT "Prev" THEN
+            "Status" := SET_CLOCK(DATE := D#2026-07-04, TOD := TOD#09:15:30);
+        END_IF;
+        "Prev" := "Req";
+        "#,
+    );
+    for (n, t, a) in [("Req", "Bool", "%M0.0"), ("Prev", "Bool", "%M0.1"), ("Status", "Int", "%MW2")] {
+        tag(&mut p, n, t, a);
+    }
+    p.clock = ClockSettings { utc_offset_min: -300, dst: DstRule::NorthAmerica };
+    let c = compile(&p).unwrap();
+    assert!(c.program.code.iter().any(|o| matches!(o, plc_vm::Op::SetClock)));
+    // The clock area is there even though no clock tag is used.
+    assert!(c.program.code.iter().any(|o| matches!(o, plc_vm::Op::StdFb(plc_vm::StdFb::Clock))));
+    let mut s = Sim::new(&p);
+    s.set("\"Status\"", -1.0);
+    s.run(10);
+    assert_eq!(s.plc.vm.wall_offset, None);
+    s.set("\"Req\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Status\""), 0.0);
+    assert!(std::mem::take(&mut s.plc.vm.clock_set_by_program));
+    // 2026-07-04 09:15:30 EDT = 13:15:30 UTC.
+    let utc = 1_783_170_930_000i64;
+    let set_at = s.now;
+    assert_eq!(s.plc.vm.wall_offset, Some(utc - set_at));
+
+    // With network time the program can't change the clock.
+    s.set("\"Req\"", 0.0);
+    s.run(10);
+    s.plc.vm.network_time = true;
+    s.plc.vm.wall_offset = Some(42);
+    s.set("\"Req\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Status\""), 1.0);
+    assert_eq!(s.plc.vm.wall_offset, Some(42));
+    assert!(!s.plc.vm.clock_set_by_program);
+
+    // Ladder: a box with a date before 2024 is refused (status 2); RET_VAL may be left
+    // empty; the clock tags show a set time in the same scan.
+    let mk = |pins: &[(&str, &str)]| {
+        let mut b = FuncBox::new(BoxKind::SetClock);
+        for (pin, op) in pins {
+            b.pins.iter_mut().find(|p| p.name == *pin).unwrap().operand = (*op).into();
+        }
+        LadElem::Box(b)
+    };
+    let net = |en: &str, e| Network { elements: vec![LadElem::contact(ContactKind::No, en), e], ..Default::default() };
+    tag(&mut p, "Now", "Time_Of_Day", "%MD4");
+    let mut mv = FuncBox::new(BoxKind::Move);
+    mv.pins[0].operand = "\"_TOD\"".into();
+    mv.pins[1].operand = "\"Now\"".into();
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![
+        net("\"Req\"", mk(&[("DATE", "D#2020-01-01"), ("TOD", "TOD#12:00"), ("RET_VAL", "\"Status\"")])),
+        net("\"Prev\"", mk(&[("DATE", "D#2026-12-25"), ("TOD", "TOD#18:00")])),
+        net("\"_Always_On\"", LadElem::Box(mv)),
+    ]);
+    let mut s = Sim::new(&p);
+    s.set("\"Req\"", 1.0);
+    s.run(10);
+    assert_eq!(s.get("\"Status\""), 2.0);
+    assert_eq!(s.plc.vm.wall_offset, None);
+    s.set("\"Req\"", 0.0);
+    s.set("\"Prev\"", 1.0);
+    s.run(10);
+    assert!(s.plc.vm.wall_offset.is_some());
+    assert_eq!(s.get("\"Now\""), 18.0 * 3_600_000.0);
+    s.set("\"Prev\"", 0.0);
+    s.run(1000);
+    assert!(s.get("\"Now\"") >= 18.0 * 3_600_000.0 + 990.0, "the clock runs on");
+}

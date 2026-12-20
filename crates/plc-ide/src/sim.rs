@@ -276,9 +276,11 @@ impl Sim {
     pub fn tick(&mut self, ctx: &egui::Context) {
         let now = self.now();
         let running = self.running();
-        // The date and time tags follow this computer's clock.
+        // The date and time tags follow this computer's clock, which counts as network
+        // time: SET_CLOCK in the program answers 1 and changes nothing.
         if let Ok(unix) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             self.plc.vm.wall_offset = Some(unix.as_millis() as i64 - now);
+            self.plc.vm.network_time = true;
         }
         if let Some(w) = &mut self.web {
             w.serve(ctx, &mut self.plc.vm.mem, &self.downloaded.name, running, now);

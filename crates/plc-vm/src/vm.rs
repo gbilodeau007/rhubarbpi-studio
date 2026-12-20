@@ -119,6 +119,11 @@ pub struct Vm {
     pub last_instance: Vec<u32>,
     /// Unix time (UTC, ms) minus `now_ms`, once the owner knows the date and time.
     pub wall_offset: Option<i64>,
+    /// The owner has the date and time from the network (NTP, or a synchronised
+    /// system clock): SET_CLOCK then leaves the clock alone.
+    pub network_time: bool,
+    /// Set when SET_CLOCK changed `wall_offset`, for the owner to take it over.
+    pub clock_set_by_program: bool,
 }
 
 impl InstanceMem for Vm {
@@ -172,6 +177,8 @@ impl Vm {
             traces: vec![0; p.trace_slots as usize],
             last_instance: vec![0; p.functions.len()],
             wall_offset: None,
+            network_time: false,
+            clock_set_by_program: false,
         };
         vm.reset_memory(p, false);
         vm
@@ -192,6 +199,26 @@ impl Vm {
             self.mem[a as usize..a as usize + bytes.len()].copy_from_slice(&bytes);
         }
         self.traces.fill(0);
+    }
+
+    /// SET_CLOCK on the clock area at byte `at`: local date and time of day in.
+    fn set_clock(&mut self, at: u32, date: u16, tod: u32) -> i16 {
+        use stdfb::{CLOCK_DST, CLOCK_OFFSET};
+        if self.network_time {
+            return stdfb::SET_CLOCK_NETWORK;
+        }
+        let local = (date as i64 + 7305) * 86_400_000 + tod as i64;
+        let (off, dst) = (self.get_i32(at + CLOCK_OFFSET), self.get_u8(at + CLOCK_DST));
+        let utc = stdfb::utc_time(local, off, dst);
+        if tod >= 86_400_000 || utc < stdfb::CLOCK_SET_AFTER_MS {
+            return stdfb::SET_CLOCK_INVALID;
+        }
+        self.wall_offset = Some(utc - self.now_ms);
+        self.clock_set_by_program = true;
+        // The date and time tags show the new time at once.
+        let now = self.now_ms;
+        stdfb::execute(StdFb::Clock, self, at, now);
+        stdfb::SET_CLOCK_DONE
     }
 
     fn read_int(&self, byte: u32, n: u32) -> u64 {
@@ -535,6 +562,16 @@ impl Vm {
                 }
                 let now = self.now_ms;
                 stdfb::execute(fb, self, a / 8, now);
+            }
+            Op::SetClock => {
+                let tod = self.pop()? as u32;
+                let date = self.pop()? as u16;
+                let a = self.pop()? as u32;
+                if !a.is_multiple_of(8) || (a / 8 + StdFb::Clock.size()) as usize > self.mem.len() {
+                    return Err(Fault::BadAddress(a));
+                }
+                let status = self.set_clock(a / 8, date, tod);
+                self.push(status as i64 as u64)?;
             }
             Op::Trace(slot) => {
                 let v = *self.stack.last().ok_or(Fault::Internal)?;

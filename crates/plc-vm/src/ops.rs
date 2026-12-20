@@ -256,6 +256,10 @@ pub enum Op {
     F2I,
     /// Float to integer, rounding half away from zero (as REAL_TO_INT).
     F2IRound,
+    /// SET_CLOCK: pop a Time_Of_Day, a Date (both local time), then the bit address of
+    /// the clock area (for the time zone); set the device's clock unless it has network
+    /// time, and push the status (see `stdfb::SET_CLOCK_*`).
+    SetClock,
 
     Jmp(u32),
     /// Pop a bool; jump if it is false.

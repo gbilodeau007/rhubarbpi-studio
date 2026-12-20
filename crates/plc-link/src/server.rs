@@ -84,6 +84,9 @@ pub struct Server<G: Gpio, S: Storage> {
     note: String,
     /// Unix time (UTC, ms) minus `now_ms`, once the device knows the date and time.
     wall_offset: Option<i64>,
+    /// Until when (ms since boot) the clock counts as network time, which the
+    /// program's SET_CLOCK and the IDE's SetClock don't override.
+    network_until: Option<i64>,
     /// New runtime firmware being received.
     firmware: Option<(u32, Vec<u8>)>,
     after_reply: Option<AfterReply>,
@@ -91,7 +94,7 @@ pub struct Server<G: Gpio, S: Storage> {
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, firmware: None, after_reply: None };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, network_until: None, firmware: None, after_reply: None };
         s.boot();
         s
     }
@@ -444,9 +447,27 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         }
     }
 
-    /// Sets the date and time (Unix time, UTC, ms) for the date and time system tags.
+    /// Sets the date and time (Unix time, UTC, ms) for the date and time system tags,
+    /// from a source without network time (the IDE's computer). Ignored while the
+    /// device has network time.
     pub fn set_wall_clock(&mut self, unix_ms: i64) {
-        self.wall_offset = Some(unix_ms - self.now_ms());
+        if !self.has_network_time() {
+            self.wall_offset = Some(unix_ms - self.now_ms());
+        }
+    }
+
+    /// Sets the date and time (Unix time, UTC, ms) from the network (NTP, or a
+    /// system clock kept by NTP). It wins over SET_CLOCK in the program for
+    /// `valid_ms`; call again before that runs out.
+    pub fn set_network_clock(&mut self, unix_ms: i64, valid_ms: i64) {
+        let now = self.now_ms();
+        self.wall_offset = Some(unix_ms - now);
+        self.network_until = Some(now + valid_ms);
+    }
+
+    /// Whether the clock comes from the network just now.
+    pub fn has_network_time(&self) -> bool {
+        self.network_until.is_some_and(|t| self.now_ms() < t)
     }
 
     /// Whether the device knows the date and time.
@@ -477,9 +498,14 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         let now = (t0 / 1000) as i64;
         let Some(rt) = &mut self.rt else { return now + 100 };
         rt.plc.vm.wall_offset = self.wall_offset;
+        rt.plc.vm.network_time = self.network_until.is_some_and(|t| now < t);
         let before = rt.plc.cycle_count;
         let had_fault = rt.plc.fault.is_some();
         let next = rt.poll(now, &mut self.hw);
+        if core::mem::take(&mut rt.plc.vm.clock_set_by_program) {
+            self.wall_offset = rt.plc.vm.wall_offset;
+            self.events.push("clock set by the program (SET_CLOCK)".into());
+        }
         if rt.plc.cycle_count != before {
             self.cycle_us = ((self.cfg.clock)() - t0) as u32;
             self.max_cycle_us = self.max_cycle_us.max(self.cycle_us);
