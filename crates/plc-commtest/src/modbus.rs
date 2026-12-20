@@ -985,23 +985,25 @@ impl ModbusTab {
             ui.strong("Traffic");
             let s = &self.stats;
             let answered = (s.ok + s.exceptions).max(1);
-            ui.label(
-                RichText::new(format!(
-                    "{} request(s) · {} OK · {} exception(s) · {} no answer/failed · response avg {:.1} ms, max {:.1} ms",
-                    s.requests,
-                    s.ok,
-                    s.exceptions,
-                    s.failed,
-                    s.total_ms / answered as f64,
-                    s.max_ms
-                ))
-                .weak(),
+            let avg = s.total_ms / answered as f64;
+            let short = format!(
+                "{} req · {} OK · {} exc · {} failed · avg {:.1} ms · max {:.1} ms",
+                s.requests, s.ok, s.exceptions, s.failed, avg, s.max_ms
             );
+            let long = format!(
+                "{} request(s), {} answered OK, {} exception(s), {} with no answer or failed\nresponse time: average {:.1} ms, longest {:.1} ms",
+                s.requests, s.ok, s.exceptions, s.failed, avg, s.max_ms
+            );
+            // The buttons first, from the right; the counts get what is left and are cut short
+            // with … rather than drawn under the buttons
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Reset counts").clicked() {
                     self.stats = Stats::default();
                 }
                 self.log.buttons(ui, "modbus-traffic.txt");
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(short).weak()).truncate()).on_hover_text(long);
+                });
             });
         });
         self.log.ui(ui);
