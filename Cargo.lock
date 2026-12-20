@@ -3330,6 +3330,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "plc-commtest"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "eframe",
+ "egui",
+ "pi_opcua",
+ "plc-modbus",
+ "plc-vm",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "plc-compiler"
 version = "0.7.0"
 dependencies = [

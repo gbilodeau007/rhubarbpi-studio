@@ -187,23 +187,48 @@ impl Connection {
     /// (STATUS_TIMEOUT, STATUS_CLOSED, STATUS_BAD_ANSWER); the connection should then
     /// be dropped.
     pub fn transact(&mut self, unit: u8, pdu: &[u8], timeout: Duration) -> Result<Vec<u8>, u32> {
+        self.exchange(unit, pdu, timeout).result
+    }
+
+    /// Like `transact`, and also gives the frames as they were on the wire.
+    pub fn exchange(&mut self, unit: u8, pdu: &[u8], timeout: Duration) -> Exchange {
         self.transaction = self.transaction.wrapping_add(1);
         let t = self.transaction;
-        self.stream.write_all(&frame(t, unit, pdu)).map_err(|_| mb::STATUS_CLOSED)?;
+        let sent = frame(t, unit, pdu);
+        let mut received = Vec::new();
+        if self.stream.write_all(&sent).is_err() {
+            return Exchange { sent, received, result: Err(mb::STATUS_CLOSED) };
+        }
         let deadline = Instant::now() + timeout;
         let never = AtomicBool::new(false);
-        loop {
+        let result = loop {
             match read_frame(&mut self.stream, &never, deadline) {
-                // A late answer to an earlier request: skipped.
-                Ok(Some((got, _, _))) if got != t => continue,
-                Ok(Some((_, _, answer))) => return Ok(answer),
-                Ok(None) => return Err(mb::STATUS_CLOSED),
-                Err(e) if e.kind() == ErrorKind::TimedOut => return Err(mb::STATUS_TIMEOUT),
-                Err(e) if e.kind() == ErrorKind::InvalidData => return Err(mb::STATUS_BAD_ANSWER),
-                Err(_) => return Err(mb::STATUS_CLOSED),
+                Ok(Some((got, u, answer))) => {
+                    received.push(frame(got, u, &answer));
+                    // A late answer to an earlier request: skipped.
+                    if got == t {
+                        break Ok(answer);
+                    }
+                }
+                Ok(None) => break Err(mb::STATUS_CLOSED),
+                Err(e) if e.kind() == ErrorKind::TimedOut => break Err(mb::STATUS_TIMEOUT),
+                Err(e) if e.kind() == ErrorKind::InvalidData => break Err(mb::STATUS_BAD_ANSWER),
+                Err(_) => break Err(mb::STATUS_CLOSED),
             }
-        }
+        };
+        Exchange { sent, received, result }
     }
+}
+
+/// One request and what came back, for logging.
+#[derive(Debug, Clone)]
+pub struct Exchange {
+    /// The request frame (MBAP header and PDU).
+    pub sent: Vec<u8>,
+    /// Every frame read while waiting, late answers to earlier requests included.
+    pub received: Vec<Vec<u8>>,
+    /// The answer PDU, or a client status (STATUS_TIMEOUT, ...).
+    pub result: Result<Vec<u8>, u32>,
 }
 
 /// A Modbus TCP client running its object's jobs. Dropping it stops it.

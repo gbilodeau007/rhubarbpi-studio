@@ -420,6 +420,40 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 | Del | Delete the selection |
 | ← → | Previous / next element |
 
+## CommTest: Modbus TCP and OPC UA test tool
+
+`rhubarbpi-commtest` is a separate desktop app, apart from the IDE, for looking at third-party devices before you
+program the PLC to talk to them: what a device answers, at which addresses, in which word order, and how fast. It
+uses the same Modbus TCP and OPC UA code as the runtime.
+
+```bash
+cargo run --release -p plc-commtest
+```
+
+**Modbus TCP tab (client/master)**
+- Device address, port, unit ID and timeout. It reconnects by itself once a second when the device goes away.
+- **Read blocks:** any number of coil, discrete input, holding or input register ranges, each polled at its own
+  rate or read on demand. Each block shows the raw words in hex, and the values as Int, UInt, hex, binary, ASCII,
+  or 32/64-bit Int, DInt and Real in any of the four word/byte orders (ABCD, CDAB, BADC, DCBA). Both the address
+  (0-based) and the register number (40001…) are shown. Click a coil to flip it; ✏ copies a row to the Write panel.
+- **Write:** one or more values, typed as in the read blocks (`12.5`, `1 2 3`, `16#FF`), with FC 5/6 for one value
+  or FC 15/16 for several (or always FC 15/16 for devices that need it). Exceptions are shown by name.
+- **Scan:** which unit IDs answer, or which addresses of a table are readable. A request that fails with exception
+  2 or 3 is split into single addresses, and the result is shown as ranges.
+- **Traffic:** every frame sent and received in hex with a decoded line, the response time, and counts of
+  requests, exceptions and failures. Save the log to a file, or copy it.
+
+**OPC UA tab (client)**
+- Lists the server's endpoints; pick one, or set the security mode and policy yourself. Anonymous or user/password
+  login. "Trust any certificate" accepts the server's certificate without asking (for testing).
+- Browse the address space from Objects, or go to a node id (`ns=2;s=Tags.Speed`).
+- A node's attributes: class, data type, access, value, status, source and server times, and how long the read took.
+- Write a value, converted to the node's data type (or one you choose).
+- **Watch** variables by subscription at a rate you set, with each one's change count and status.
+
+The device settings, read blocks and watch list are saved when the app closes (in `rhubarbpi-commtest` under
+`~/.config`, or `%APPDATA%` on Windows). The OPC UA password is never saved.
+
 ## Layout
 
 ```
@@ -442,6 +476,8 @@ crates/
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
   plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
+  plc-commtest/  CommTest, the standalone Modbus TCP and OPC UA test tool (values.rs: word orders and formats,
+              mbproto.rs: requests and answers, modbus.rs and opcua.rs: the two tabs, log.rs: the traffic log)
   plc-compiler/  project → VM program
     parser.rs    ST parser
     compile.rs   types, memory layout, block signatures, debug info

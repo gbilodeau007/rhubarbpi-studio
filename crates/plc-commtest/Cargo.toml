@@ -1,0 +1,23 @@
+[package]
+name = "plc-commtest"
+version = "0.7.0"
+edition = "2024"
+license = "MIT"
+description = "RhubarbPi CommTest: standalone Modbus TCP and OPC UA client for testing devices"
+
+[[bin]]
+name = "rhubarbpi-commtest"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.0"
+egui = "0.38"
+rfd = "0.18.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+chrono = "0.4"
+anyhow = "1"
+plc-vm = { path = "../plc-vm" }
+plc-modbus = { path = "../plc-modbus" }
+pi_opcua = { git = "https://github.com/gbilodeau007/pi_opcua", tag = "v0.2.0" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
