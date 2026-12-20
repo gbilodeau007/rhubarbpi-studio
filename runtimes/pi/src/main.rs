@@ -544,6 +544,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         let (server, bind) = (server.clone(), args.bind.clone());
         std::thread::Builder::new().name("web".into()).spawn(move || web_server(server, bind))?;
     }
+    {
+        let (server, bind, pki) = (server.clone(), args.bind.clone(), args.data.join("opcua-pki"));
+        std::thread::Builder::new().name("opcua".into()).spawn(move || opcua_server(server, bind, pki))?;
+    }
 
     {
         let server = server.clone();
@@ -770,6 +774,81 @@ fn web_connection<G: Gpio>(mut stream: TcpStream, server: &Mutex<Server<G, Files
     // Answered between two cycles: the scan loop holds the lock while it runs one.
     let answer = server.lock().unwrap().web_request(&buf[..len]);
     let _ = stream.write_all(&answer);
+}
+
+// ---- OPC UA server (TPO_OPCUA) --------------------------------------------------
+
+/// Time between two exchanges of values with the OPC UA server.
+const OPCUA_PERIOD: Duration = Duration::from_millis(50);
+
+/// Runs the OPC UA server of the program's TPO_OPCUA, restarted for each new
+/// program: every 50 ms it puts the values clients wrote into the PLC and
+/// publishes the PLC's values. Certificates are kept in `pki`.
+fn opcua_server<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: String, pki: PathBuf) {
+    // The program the server runs for (image checksum), and the bridge.
+    let mut running: Option<(u32, plc_opcua::Bridge)> = None;
+    // A program whose server could not start, and when to try again.
+    let mut failed: Option<(u32, Instant)> = None;
+    let mut next_net = Instant::now();
+    loop {
+        std::thread::sleep(OPCUA_PERIOD);
+        let writes = running.as_ref().map(|(_, b)| b.take_writes()).unwrap_or_default();
+        let (x, wanted) = {
+            let mut s = server.lock().unwrap();
+            let x = s.opcua_exchange(&writes);
+            let id = s.opcua().map(|(id, _, _)| id);
+            let wanted = if id != running.as_ref().map(|r| r.0) {
+                s.opcua().map(|(id, name, cfg)| (id, name.to_string(), cfg.clone()))
+            } else {
+                None
+            };
+            // Not a new program, nor none: keep the server.
+            (x, if id == running.as_ref().map(|r| r.0) { Err(()) } else { Ok(wanted) })
+        };
+        if let Ok(wanted) = wanted {
+            if let Some((id, b)) = running.take() {
+                drop(b);
+                log(&format!("OPC UA server stopped (program {id:08X} replaced)"));
+            }
+            if let Some((id, name, cfg)) = wanted
+                && failed.is_none_or(|(fid, at)| fid != id || at.elapsed() > Duration::from_secs(10))
+            {
+                let opts = plc_opcua::Options { host: bind.clone(), port: None, pki_dir: pki.clone(), plc_name: name };
+                match plc_opcua::Bridge::start(&cfg, &opts) {
+                    Ok(b) => {
+                        log(&format!("OPC UA server listening at {} ({} tags)", b.url, cfg.tags.len()));
+                        failed = None;
+                        running = Some((id, b));
+                    }
+                    Err(e) => {
+                        if failed.is_none_or(|(fid, _)| fid != id) {
+                            log(&format!("OPC UA server: {e}"));
+                        }
+                        failed = Some((id, Instant::now()));
+                    }
+                }
+            }
+        }
+        if let (Some((_, b)), Some((_, x))) = (&running, &x) {
+            b.publish(&x.values, x.accepting);
+        }
+        if Instant::now() >= next_net {
+            next_net = Instant::now() + Duration::from_secs(2);
+            let up = match &running {
+                Some((_, b)) => match b.status() {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log(&format!("OPC UA server stopped: {e}"));
+                        running = None;
+                        false
+                    }
+                },
+                None => false,
+            };
+            let ip = local_ipv4();
+            server.lock().unwrap().set_opcua_network(up && ip.is_some(), ip.map_or(0, u32::from));
+        }
+    }
 }
 
 /// The Pi's IPv4 address on the network (the one of the default route), if it has one.

@@ -18,6 +18,8 @@ const SECTION_WEB: u8 = 0x57;
 /// A fixed IP address for the web server's network (after the web section; runtimes
 /// before 0.4 stop reading at it, and use DHCP).
 const SECTION_FIXED_IP: u8 = 0x49;
+/// Tag of the optional OPC UA server section (runtimes before 0.5 stop reading at it).
+const SECTION_OPCUA: u8 = 0x4F;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +91,8 @@ pub struct Image {
     pub program: Program,
     /// The program's web server (TPO_WebServer), if it has one.
     pub web: Option<crate::web::WebServer>,
+    /// The program's OPC UA server (TPO_OPCUA), if it has one.
+    pub opcua: Option<crate::opcua::OpcUaServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,6 +556,22 @@ impl Image {
                 w.u32(f.dns);
             }
         }
+        if let Some(o) = &self.opcua {
+            w.u8(SECTION_OPCUA);
+            w.u32(o.addr);
+            w.u16(o.port);
+            w.u8(o.security);
+            w.str(&o.user);
+            w.str(&o.password);
+            w.u32(o.tags.len() as u32);
+            for t in &o.tags {
+                w.str(&t.name);
+                w.str(&t.type_name);
+                w.u8(ty_code(t.ty));
+                w.u32(t.addr);
+                w.u8(t.writable as u8);
+            }
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -678,6 +698,7 @@ impl Image {
             return Err(ImageError::BadValue("memory layout"));
         }
         let mut web = None;
+        let mut opcua = None;
         while r.remaining() > 0 {
             match r.u8()? {
                 SECTION_WEB => {
@@ -711,12 +732,34 @@ impl Image {
                         w.fixed_ip = Some(f);
                     }
                 }
+                SECTION_OPCUA => {
+                    let addr = r.u32()?;
+                    let port = r.u16()?;
+                    let security = r.u8()?;
+                    let (user, password) = (r.str()?, r.str()?);
+                    let n = r.u32()? as usize;
+                    let mut tags = Vec::with_capacity(n.min(crate::opcua::MAX_TAGS));
+                    for _ in 0..n {
+                        let name = r.str()?;
+                        let type_name = r.str()?;
+                        let ty = ty_from_code(r.u8()?).ok_or(ImageError::BadValue("OPC UA tag type"))?;
+                        let (addr, writable) = (r.u32()?, r.u8()? != 0);
+                        if addr / 8 + ty.bytes() > stack_base {
+                            return Err(ImageError::BadValue("OPC UA tag address"));
+                        }
+                        tags.push(crate::web::WebTag { name, type_name, ty, addr, writable });
+                    }
+                    if addr / 8 + crate::opcua::SIZE > stack_base {
+                        return Err(ImageError::BadValue("OPC UA server address"));
+                    }
+                    opcua = Some(crate::opcua::OpcUaServer { addr, port, security, user, password, tags });
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web })
+        Ok(Image { name, family, device, io, program, web, opcua })
     }
 }
 

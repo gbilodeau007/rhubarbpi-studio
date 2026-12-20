@@ -12,4 +12,5 @@ path = "src/main.rs"
 [dependencies]
 plc-link = { path = "../../crates/plc-link" }
 plc-vm = { path = "../../crates/plc-vm" }
+plc-opcua = { path = "../../crates/plc-opcua" }
 rppal = "0.22"

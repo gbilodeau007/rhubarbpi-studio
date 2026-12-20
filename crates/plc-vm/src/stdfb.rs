@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 18] = [
+    pub const ALL: [StdFb; 19] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -207,6 +207,7 @@ impl StdFb {
         StdFb::Serial,
         StdFb::WebServer,
         StdFb::Clock,
+        StdFb::OpcUa,
     ];
 
     pub fn name(self) -> &'static str {
@@ -230,6 +231,7 @@ impl StdFb {
             StdFb::Serial => "TPO_Serial",
             StdFb::WebServer => "TPO_WebServer",
             StdFb::Clock => "SYS$CLOCK",
+            StdFb::OpcUa => "TPO_OPCUA",
         }
     }
 
@@ -253,6 +255,7 @@ impl StdFb {
             StdFb::Serial => crate::serial::SIZE.next_multiple_of(8),
             StdFb::WebServer => crate::web::SIZE,
             StdFb::Clock => 16,
+            StdFb::OpcUa => crate::opcua::SIZE,
         }
     }
 
@@ -273,6 +276,7 @@ impl StdFb {
             StdFb::System | StdFb::Clock => &[],
             StdFb::Serial => crate::serial::FIELDS,
             StdFb::WebServer => crate::web::FIELDS,
+            StdFb::OpcUa => crate::opcua::FIELDS,
         }
     }
 
@@ -289,7 +293,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa => "Enable",
             StdFb::System | StdFb::Clock => "",
         }
     }
@@ -304,7 +308,7 @@ impl StdFb {
             StdFb::EncPos => "Homed",
             StdFb::NeoPixel => "Active",
             StdFb::Serial => "Valid",
-            StdFb::WebServer => "Active",
+            StdFb::WebServer | StdFb::OpcUa => "Active",
             _ => "Q",
         }
     }
@@ -362,6 +366,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::Serial => crate::serial::execute(m, at, now),
         StdFb::WebServer => crate::web::execute(m, at, now),
         StdFb::Clock => clock(m, at, now),
+        StdFb::OpcUa => crate::opcua::execute(m, at, now),
     }
 }
 

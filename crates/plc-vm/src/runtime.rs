@@ -159,6 +159,16 @@ pub fn outputs_off(io: &[IoPoint], hw: &mut impl Gpio) {
     }
 }
 
+/// What [`Runtime::opcua_exchange`] gives back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaExchange {
+    /// Each tag's value as a stack slot (None: unreadable).
+    pub values: alloc::vec::Vec<Option<u64>>,
+    /// Whether client writes are taken now.
+    pub accepting: bool,
+    pub results: alloc::vec::Vec<Result<(), crate::opcua::WriteError>>,
+}
+
 /// A loaded program and its PLC.
 pub struct Runtime {
     pub plc: Plc,
@@ -171,6 +181,10 @@ pub struct Runtime {
     next_cycle: i64,
     /// The program's web server, if it has one.
     pub web: Option<crate::web::WebServer>,
+    /// The program's OPC UA server, if it has one.
+    pub opcua: Option<crate::opcua::OpcUaServer>,
+    /// Whether the OPC UA server listens, and the IPv4 address, as last reported.
+    opcua_net: (bool, u32),
     /// Whether the device is on the network, and its IPv4 address (0 = unknown), as
     /// the runtime last reported with [`Runtime::set_network`].
     net: (bool, u32),
@@ -182,8 +196,8 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, web, .. } = image;
-        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0, web, net: (false, 0) })
+        let Image { name, io, program, web, opcua, .. } = image;
+        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0, web, opcua, net: (false, 0), opcua_net: (false, 0) })
     }
 
     pub fn program(&self) -> &Program {
@@ -205,6 +219,27 @@ impl Runtime {
         if let Some(w) = &self.web {
             crate::web::network(&mut self.plc.vm, w, self.net.0, self.net.1);
         }
+        if let Some(o) = &self.opcua {
+            crate::opcua::network(&mut self.plc.vm.mem, o, self.opcua_net.0, self.opcua_net.1);
+        }
+    }
+
+    /// Reports the OPC UA server to its block: whether it listens, and the IPv4 address.
+    pub fn set_opcua_network(&mut self, up: bool, ip: u32) {
+        self.opcua_net = (up, ip);
+        self.show_network();
+    }
+
+    /// Between cycles: puts the values OPC UA clients wrote (tag index, stack slot)
+    /// into memory, then gives the current value of every tag and whether writes are
+    /// taken (RUN and Enable). The results say, by write, whether it was taken.
+    pub fn opcua_exchange(&mut self, writes: &[(usize, u64)]) -> Option<OpcUaExchange> {
+        let running = self.running();
+        let o = self.opcua.as_ref()?;
+        let mem = &mut self.plc.vm.mem;
+        let results = writes.iter().map(|&(i, v)| crate::opcua::write(mem, o, running, i, v)).collect();
+        let values = (0..o.tags.len()).map(|i| crate::opcua::value(mem, o, i)).collect();
+        Some(OpcUaExchange { values, accepting: running && crate::opcua::enabled(mem, o), results })
     }
 
     /// Answers a request to the web server (between cycles). `now` is in ms.

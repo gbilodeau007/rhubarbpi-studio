@@ -26,6 +26,8 @@ pub enum TpoType {
     Serial,
     /// Web server: a page showing tags, some of them writable.
     WebServer,
+    /// OPC UA server: tags for SCADA, HMIs and other PLCs (Raspberry Pi).
+    OpcUa,
 }
 
 /// One configuration value of a TPO.
@@ -240,6 +242,24 @@ const WEB_PARAMS: &[TpoParam] = &[
     param("Port", "Int", "80", "TCP", "TCP port of the page: 80 is the browser's default. On a Raspberry Pi, a port below 1024 needs the runtime to run as root (it does as a service)."),
     param("PinCode", "DInt", "0", "", "PIN asked on the page before a value is changed, up to 8 digits. 0 = no PIN. After 5 wrong PINs, changes are refused for 30 s."),
 ];
+const OPCUA_PARAMS: &[TpoParam] = &[
+    param("Port", "Int", "4840", "TCP", "TCP port of the server: 4840 is the OPC UA default. Clients connect to opc.tcp://<pi-address>:4840/."),
+    TpoParam {
+        name: "Security",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "0: clients may connect without security (None) or signed and encrypted. 1: signed and encrypted connections only (Basic256Sha256, Aes128/256). Client certificates are trusted automatically.",
+        options: &["None or encrypted", "Encrypted only"],
+    },
+];
+const OPCUA_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: clients can write the writable tags. FALSE: they can still read, but writes are refused.")];
+const OPCUA_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the server listens on the network."),
+    pin("Written", "Bool", "TRUE for one call after a client changed a value."),
+    pin("Writes", "DInt", "Values changed by clients."),
+    pin("Address", "DWord", "The device's IPv4 address, e.g. 16#C0A80105 = 192.168.1.5; 0 while not on the network."),
+];
 const WEB_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the page works. FALSE: it says the server is off, and refuses changes.")];
 const WEB_OUTPUTS: &[TpoPin] = &[
     pin("Active", "Bool", "TRUE when enabled and the device is on the network."),
@@ -250,7 +270,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 8] = [
+    pub const ALL: [TpoType; 9] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -259,6 +279,7 @@ impl TpoType {
         TpoType::NeoPixel,
         TpoType::Serial,
         TpoType::WebServer,
+        TpoType::OpcUa,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -266,7 +287,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -287,6 +308,7 @@ impl TpoType {
             TpoType::NeoPixel => "TPO_NeoPixel",
             TpoType::Serial => "TPO_Serial",
             TpoType::WebServer => "TPO_WebServer",
+            TpoType::OpcUa => "TPO_OPCUA",
         }
     }
 
@@ -304,6 +326,7 @@ impl TpoType {
             TpoType::NeoPixel => "NeoPixel LED string",
             TpoType::Serial => "Serial communication (RS232)",
             TpoType::WebServer => "Web server",
+            TpoType::OpcUa => "OPC UA server",
         }
     }
 
@@ -318,6 +341,7 @@ impl TpoType {
             TpoType::NeoPixel => "Strip",
             TpoType::Serial => "Serial",
             TpoType::WebServer => "Web",
+            TpoType::OpcUa => "OPCUA",
         }
     }
 
@@ -359,6 +383,12 @@ impl TpoType {
                  RUN, optionally behind a PIN. The same values are available as JSON at /api/tags. Plain HTTP: use it on \
                  a network you trust."
             }
+            TpoType::OpcUa => {
+                "Makes the tags you list below available to OPC UA clients: SCADA and HMI software, other PLCs, \
+                 UaExpert or the pi_opcua_client test tool. Each tag is a variable ns=2;s=Tags.<name> that clients can \
+                 read and subscribe to; writable ones can be changed while the PLC is in RUN and Enable is TRUE. \
+                 Values follow the PLC every 50 ms. Raspberry Pi only (and the simulator)."
+            }
         }
     }
 
@@ -372,6 +402,7 @@ impl TpoType {
             TpoType::NeoPixel => NEO_PARAMS,
             TpoType::Serial => SERIAL_PARAMS,
             TpoType::WebServer => WEB_PARAMS,
+            TpoType::OpcUa => OPCUA_PARAMS,
         }
     }
 
@@ -389,6 +420,7 @@ impl TpoType {
             TpoType::NeoPixel => NEO_INPUTS,
             TpoType::Serial => SERIAL_INPUTS,
             TpoType::WebServer => WEB_INPUTS,
+            TpoType::OpcUa => OPCUA_INPUTS,
         }
     }
 
@@ -402,6 +434,7 @@ impl TpoType {
             TpoType::NeoPixel => NEO_OUTPUTS,
             TpoType::Serial => SERIAL_OUTPUTS,
             TpoType::WebServer => WEB_OUTPUTS,
+            TpoType::OpcUa => OPCUA_OUTPUTS,
         }
     }
 
@@ -410,7 +443,7 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Run",
             TpoType::RcServo | TpoType::Stepper => "Move",
-            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial | TpoType::WebServer => "Enable",
+            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial | TpoType::WebServer | TpoType::OpcUa => "Enable",
         }
     }
 
@@ -423,7 +456,7 @@ impl TpoType {
             TpoType::EncPos => "Homed",
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
-            TpoType::WebServer => "Active",
+            TpoType::WebServer | TpoType::OpcUa => "Active",
         }
     }
 
@@ -448,6 +481,7 @@ impl TpoType {
                 "// Send every second; the answer lands in RecvDB:\n\"{instance}\"(Enable := TRUE, Send := \"_Clock_1s\",\n    Valid => \"Link_OK\", BadCount => \"Link_Errors\");"
             ),
             TpoType::WebServer => format!("\"{instance}\"(Enable := TRUE, Active => \"Web_OK\");"),
+            TpoType::OpcUa => format!("\"{instance}\"(Enable := TRUE, Active => \"OPCUA_OK\");"),
         }
     }
 }
@@ -457,7 +491,6 @@ impl TpoType {
 pub const PLANNED: &[(&str, &str)] = &[
     ("TPO_Profinet", "PROFINET device (Raspberry Pi)"),
     ("TPO_ModbusTCP", "Modbus TCP server/client (Raspberry Pi)"),
-    ("TPO_OPCUA", "OPC UA server (Raspberry Pi)"),
     ("TPO_EtherNetIP", "EtherNet/IP adapter (Raspberry Pi)"),
 ];
 

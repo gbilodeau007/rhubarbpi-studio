@@ -216,7 +216,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
-  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET, Modbus TCP, OPC UA and EtherNet/IP, are listed greyed out).
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET, Modbus TCP and EtherNet/IP, are listed greyed out).
   - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
   - Operands are edited in place, with suggestions.
   - Inserting a timer creates its instance DB, or a static multi-instance when the timer is inside an FB.
@@ -335,11 +335,24 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     on the object's page (the password is saved in the project and sent with the program) and lights its LED
     while connected. It is plain HTTP without login: use it on a network you trust. Needs a Pi runtime v0.3.0
     or newer, or the Pico W / Pico 2 W firmware (the files with a W).
+  - **OPC UA server (`TPO_OPCUA`):** makes the tags you choose available to OPC UA clients (SCADA, HMIs, other
+    PLCs, UaExpert, or the [pi_opcua](https://github.com/gbilodeau007/pi_opcua) test client). Each tag is a
+    variable `ns=2;s=Tags.<name>` in the folder Objects ▸ <project> ▸ Tags, with its PLC type (Bool, Int,
+    Real, Word…; a Time is a DInt of ms); clients can read and subscribe to it, and change the writable ones
+    while the PLC is in RUN and Enable is TRUE (otherwise writes are answered BadOutOfService). Values follow the
+    PLC every 50 ms; a write lands between two cycles. Port is 4840 by default. Security 0 lets clients connect
+    without security or signed and encrypted (Basic256Sha256, Aes128/Aes256); 1 allows signed and encrypted
+    connections only. With a user name and password set on the object's page, clients must log in; without
+    one, access is anonymous. Client certificates are trusted automatically; the server's certificate lists the
+    Pi's name and addresses and is made again when they change. Outputs: Active (listening), Written, Writes and
+    Address. One OPC UA server per program, on a Raspberry Pi only (runtime v0.5.0 or newer); the Pico can't run
+    it.
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
     move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
     loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad; the web
     server's page is served on this computer (http://127.0.0.1, on port 8080 if the object's port can't be used),
-    with a link in the simulation panel.
+    with a link in the simulation panel; so is the OPC UA server (opc.tcp://127.0.0.1:4840/, or 4841–4849), whose
+    address the panel shows.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
@@ -396,6 +409,8 @@ crates/
     vm.rs        interpreter, flat bit-addressed memory (I, Q, M, DBs, call frames)
     stdfb.rs     TON/TOF/TP, CTU/CTD/CTUD, R_TRIG/F_TRIG
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
+    opcua.rs     TPO_OPCUA: the block and the value exchange with the server
+  plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
   plc-compiler/  project → VM program
     parser.rs    ST parser
     compile.rs   types, memory layout, block signatures, debug info

@@ -38,8 +38,10 @@ pub struct Diagnostic {
 /// Standard function blocks that may be declared as multi-instances.
 /// Most tags on a web server's page (as the runtimes accept).
 pub const MAX_WEB_TAGS: usize = 64;
+/// Most tags one OPC UA server shows.
+pub const MAX_OPCUA_TAGS: usize = 1000;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -218,6 +220,63 @@ impl<'a> Checker<'a> {
             if let Some(Err(e)) = page.fixed_ip.as_ref().map(|f| f.parse()) {
                 self.err(loc.clone(), "Fixed IP", e);
             }
+        }
+    }
+
+    /// The settings and tags of a TPO_OPCUA.
+    fn opcua_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::OpcUaSettings>) {
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot run an OPC UA server; it needs a Raspberry Pi", dev.label()));
+        }
+        if self.p.opcua_servers().len() > 1 {
+            self.err(loc.clone(), "", "a program can have only one OPC UA server");
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        let port = int("Port");
+        match port {
+            Some(v) if !(1..=65535).contains(&v) => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            None => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            Some(v) if v as u16 == self.p.connection.port => self.err(loc.clone(), "Port", format!("port {v} is the one the IDE connects to")),
+            _ => {}
+        }
+        if let (Some(v), Some(w)) = (port, self.p.web_servers().first().and_then(|w| Project::start_value(w, "Port")).and_then(|v| v.parse::<i64>().ok()))
+            && v == w
+        {
+            self.err(loc.clone(), "Port", format!("port {v} is the web server's"));
+        }
+        if !matches!(int("Security"), Some(0 | 1)) {
+            self.err(loc.clone(), "Security", "must be 0 (None or encrypted) or 1 (encrypted only)");
+        }
+        let empty = crate::project::OpcUaSettings::default();
+        let cfg = cfg.unwrap_or(&empty);
+        if cfg.tags.is_empty() {
+            self.warn(loc.clone(), "", "the server shows no tags yet; add them on the object's page");
+        }
+        if cfg.tags.len() > MAX_OPCUA_TAGS {
+            self.err(loc.clone(), "", format!("{} tags; an OPC UA server shows at most {MAX_OPCUA_TAGS}", cfg.tags.len()));
+        }
+        let mut names = HashSet::new();
+        for (i, t) in cfg.tags.iter().enumerate() {
+            let detail = format!("tag {}", i + 1);
+            let name = t.shown_name();
+            if t.operand.trim().is_empty() {
+                self.err(loc.clone(), &detail, "no operand");
+            } else if name.contains('/') {
+                self.err(loc.clone(), &detail, format!("the name {name} contains '/'"));
+            } else if !names.insert(name.to_ascii_lowercase()) {
+                self.err(loc.clone(), &detail, format!("the server already has a tag called {name}"));
+            }
+        }
+        let user = cfg.user.trim();
+        if user.is_empty() && !cfg.password.is_empty() {
+            self.err(loc.clone(), "Login", "a password is set but no user name");
+        }
+        if !user.is_empty() && cfg.password.is_empty() {
+            self.err(loc.clone(), "Login", "set a password for the user, or clear the user name for anonymous access");
+        }
+        if user.is_empty() && int("Security") == Some(0) {
+            self.warn(loc.clone(), "Login", "anyone on the network can read and write the tags: set a user and password, or use it on a network you trust");
         }
     }
 
@@ -438,7 +497,7 @@ impl<'a> Checker<'a> {
         let ty = b.block_type();
         match &b.kind {
             BlockKind::Db(DataBlock::Global { vars }) => self.var_list(&loc, "", vars, false),
-            BlockKind::Db(DataBlock::Instance { fb, start, web }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -473,6 +532,11 @@ impl<'a> Checker<'a> {
                     self.web_object(b, &loc, web.as_ref());
                 } else if web.is_some() {
                     self.err(loc.clone(), "", "only a web server has a page");
+                }
+                if tpo == Some(crate::tpo::TpoType::OpcUa) {
+                    self.opcua_object(b, &loc, opcua.as_ref());
+                } else if opcua.is_some() {
+                    self.err(loc.clone(), "", "only an OPC UA server has OPC UA tags");
                 }
             }
             BlockKind::Ob { event, code } => {

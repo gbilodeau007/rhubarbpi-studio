@@ -790,6 +790,34 @@ fn web_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::web::WebServer
     }))
 }
 
+/// The program's OPC UA server: its settings and its tags, resolved.
+fn opcua_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::opcua::OpcUaServer>, String> {
+    use plc_vm::web::WebTag;
+    let Some(b) = p.opcua_servers().into_iter().next() else { return Ok(None) };
+    let err = |m: String| format!("\"{}\": {m}", b.name);
+    let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+    let BlockKind::Db(db) = &b.kind else { return Ok(None) };
+    let empty = plc_core::project::OpcUaSettings::default();
+    let cfg = db.opcua().unwrap_or(&empty);
+    let mut tags = Vec::new();
+    for t in &cfg.tags {
+        let (addr, ty) = c.resolve(t.operand.trim(), None).map_err(|e| err(format!("tag {}: {e}", t.operand.trim())))?;
+        let vm_ty = ty.vm_ty().filter(|_| !matches!(ty, CType::AnyInt | CType::AnyReal));
+        let vm_ty = vm_ty.ok_or_else(|| err(format!("tag {} is a {}, not a single value", t.operand.trim(), ty.name(&c.layouts))))?;
+        tags.push(WebTag { name: t.shown_name(), type_name: ty.name(&c.layouts), ty: vm_ty, addr, writable: t.writable });
+    }
+    let port = start_int(c, StdFb::OpcUa, base, "Port");
+    let security = start_int(c, StdFb::OpcUa, base, "Security");
+    Ok(Some(plc_vm::opcua::OpcUaServer {
+        addr: base,
+        port: u16::try_from(port).ok().filter(|p| *p != 0).ok_or_else(|| err(format!("Port {port} must be 1 to 65535")))?,
+        security: u8::try_from(security).ok().filter(|s| *s <= 1).ok_or_else(|| err(format!("Security {security} must be 0 or 1")))?,
+        user: cfg.user.trim().to_string(),
+        password: cfg.password.clone(),
+        tags,
+    }))
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
@@ -833,6 +861,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
     }
     Ok(plc_vm::image::Image {
         web: web_server(p, c)?,
+        opcua: opcua_server(p, c)?,
         name: p.name.clone(),
         family: match p.device.family() {
             Family::RaspberryPi => img::Family::RaspberryPi,

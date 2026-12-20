@@ -72,7 +72,7 @@ pub fn example_project() -> Project {
         ..Default::default()
     };
     p.add_block("Conveyor", 1, BlockKind::Fb { code: CodeBlock { interface: fb_iface, body: Body::Lad(vec![latch, timer]) } });
-    p.add_block("Conveyor_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "Conveyor".into(), start: Vec::new(), web: None }));
+    p.add_block("Conveyor_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "Conveyor".into(), start: Vec::new(), web: None, opcua: None }));
 
     // FC Scale in ST.
     let fc_iface = Interface {

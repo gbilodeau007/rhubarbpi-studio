@@ -165,6 +165,8 @@ pub enum StdFb {
     /// Refreshes the date and time system tags (_TOD, _Date…) from the device's
     /// wall clock; called at the start of every OB like `System`. Not callable.
     Clock,
+    /// Technology object: OPC UA server (Raspberry Pi).
+    OpcUa,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

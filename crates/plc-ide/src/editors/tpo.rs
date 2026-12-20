@@ -54,6 +54,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             ui.add_space(10.0);
             web_page(ui, &pal, p, id, &name, ctx);
         }
+        if t == TpoType::OpcUa {
+            ui.add_space(10.0);
+            opcua_page(ui, &pal, p, id, &name, ctx);
+        }
         let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
             linked_pin(ui, &pal, p, id, t, &name, ctx);
@@ -262,6 +266,20 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 painter.text(Pos2::new(win.right() - 8.0, y), Align2::RIGHT_CENTER, *v, FontId::monospace(9.0), c);
             }
         }
+        TpoType::OpcUa => {
+            // A PLC box linked to a SCADA screen and an HMI panel.
+            let plc = Rect::from_center_size(Pos2::new(pic.left() + pic.width() * 0.18, pic.center().y), Vec2::new(pic.width() * 0.26, pic.height() * 0.7));
+            painter.rect_stroke(plc, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            painter.text(plc.center(), Align2::CENTER_CENTER, "PLC", FontId::proportional(10.0), pal.text);
+            let clients = [("SCADA", 0.25), ("HMI", 0.75)];
+            for (name, f) in clients {
+                let c = Rect::from_center_size(Pos2::new(pic.right() - pic.width() * 0.15, pic.top() + f * pic.height()), Vec2::new(pic.width() * 0.28, pic.height() * 0.38));
+                painter.rect_stroke(c, 2.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+                painter.text(c.center(), Align2::CENTER_CENTER, name, FontId::proportional(9.0), pal.muted);
+                painter.line_segment([plc.right_center(), c.left_center()], stroke);
+            }
+            painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "opc.tcp://…:4840", FontId::proportional(8.0), pal.muted);
+        }
         TpoType::NeoPixel => {
             // A strip of LEDs in rainbow colours, with the data line in.
             let n = 8;
@@ -286,7 +304,7 @@ pub fn hue_rgb(h: f32) -> [u8; 3] {
 
 /// The web server's page: the tags it shows, and the Wi-Fi a Pico W joins.
 fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
-    use plc_core::project::{WebPage, WebTag};
+    use plc_core::project::WebPage;
     let device = p.device;
     let choices = super::tools::trendable_operands(p);
     let port = p.block(id).and_then(|b| Project::start_value(b, "Port")).unwrap_or_else(|| "80".into());
@@ -366,49 +384,127 @@ fn web_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &st
     ui.add_space(8.0);
     ui.heading("Tags on the page");
     ui.label("Values are refreshed every second. Writable tags get a field (or TRUE/FALSE buttons) on the page; changes are taken between two cycles, only in RUN.");
+    tag_grid(ui, pal, &mut page.tags, ("web_tags", name), &choices, plc_core::validate::MAX_WEB_TAGS, "Name on the page", "the page", ctx);
+    ui.label(RichText::new("The page is plain HTTP, without login: anyone on the network can see it. Set PinCode to protect changes.").weak().small());
+}
+
+/// The tags of a web page or OPC UA server: operand, name, writable, live value.
+#[allow(clippy::too_many_arguments)]
+fn tag_grid(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    tags: &mut Vec<plc_core::project::WebTag>,
+    salt: (&str, &str),
+    choices: &[(String, String, String)],
+    max: usize,
+    name_header: &str,
+    place: &str,
+    ctx: &mut EditCtx,
+) {
+    use plc_core::project::WebTag;
     let mut remove = None;
     let mut picked = false;
-    egui::Grid::new(("web_tags", name)).num_columns(6).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
-        for h in ["Operand", "Name on the page", "Writable", "Online", "", ""] {
+    egui::Grid::new(salt).num_columns(6).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+        for h in ["Operand", name_header, "Writable", "Online", "", ""] {
             ui.label(RichText::new(h).weak());
         }
         ui.end_row();
-        for (i, t) in page.tags.iter_mut().enumerate() {
+        for (i, t) in tags.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.add(TextEdit::singleline(&mut t.operand).font(FontId::monospace(13.0)).hint_text("\"Tag\", \"DB\".x").desired_width(200.0));
-                if super::tools::pick_operand(ui, ("web_operand", i), &mut t.operand, &choices) {
+                if super::tools::pick_operand(ui, (salt.0, "operand", i), &mut t.operand, choices) {
                     picked = true;
                 }
             });
             let shown = WebTag { label: String::new(), ..t.clone() }.shown_name();
             ui.add(TextEdit::singleline(&mut t.label).hint_text(shown).desired_width(140.0));
-            if ui.checkbox(&mut t.writable, "").on_hover_text("Can be changed from the page").changed() {
+            if ui.checkbox(&mut t.writable, "").on_hover_text(format!("Can be changed from {place}")).changed() {
                 picked = true;
             }
             let v = if t.operand.trim().is_empty() { None } else { ctx.live.map(|o| o.watch(t.operand.trim())) };
             live_text(ui, pal, v);
-            ui.label(if t.writable { RichText::new("✎").color(pal.warning) } else { RichText::new("") }).on_hover_text("Writable from the page");
-            if ui.small_button("×").on_hover_text("Remove from the page").clicked() {
+            ui.label(if t.writable { RichText::new("✎").color(pal.warning) } else { RichText::new("") }).on_hover_text(format!("Writable from {place}"));
+            if ui.small_button("×").on_hover_text(format!("Remove from {place}")).clicked() {
                 remove = Some(i);
             }
             ui.end_row();
         }
     });
     if let Some(i) = remove {
-        page.tags.remove(i);
+        tags.remove(i);
         ctx.discrete = true;
     }
     if picked {
         ctx.discrete = true;
     }
-    ui.horizontal(|ui| {
-        let full = page.tags.len() >= plc_core::validate::MAX_WEB_TAGS;
-        if ui.add_enabled(!full, egui::Button::new("➕ Add tag")).clicked() {
-            page.tags.push(WebTag::default());
-            ctx.discrete = true;
-        }
-        ui.label(RichText::new("The page is plain HTTP, without login: anyone on the network can see it. Set PinCode to protect changes.").weak().small());
+    let full = tags.len() >= max;
+    if ui.add_enabled(!full, egui::Button::new("➕ Add tag")).clicked() {
+        tags.push(WebTag::default());
+        ctx.discrete = true;
+    }
+}
+
+/// The OPC UA server's tags and login.
+fn opcua_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    use plc_core::project::OpcUaSettings;
+    let device = p.device;
+    let choices = super::tools::trendable_operands(p);
+    let port = p.block(id).and_then(|b| Project::start_value(b, "Port")).unwrap_or_else(|| "4840".into());
+    let host = p.connection.host.trim().to_string();
+    let Some(BlockKind::Db(DataBlock::Instance { opcua, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let cfg = opcua.get_or_insert_with(OpcUaSettings::default);
+    let url = |host: &str| format!("opc.tcp://{host}:{}/", port.trim());
+
+    ui.heading("Network");
+    if device.family() == plc_core::io::Family::RaspberryPi {
+        ui.label(format!(
+            "The Raspberry Pi serves the tags on its own network connection (Ethernet or Wi-Fi, as set up in Raspberry Pi OS). Clients connect to {}",
+            url(if host.is_empty() { "<pi-address>" } else { &host })
+        ));
+    } else {
+        ui.label(RichText::new(format!("⚠ The {} cannot run an OPC UA server. Pick a Raspberry Pi in the device configuration; it still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    if let Some(live) = ctx.live {
+        let addr = live.watch(&format!("\"{name}\".Address")).ok().and_then(|v| {
+            let v = v.trim().replace('_', "");
+            match v.strip_prefix("16#") {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => v.parse().ok(),
+            }
+        });
+        ui.horizontal(|ui| {
+            if live.source() == "simulation" {
+                ui.label(RichText::new("In the simulation, the server runs on this computer: see its address in the simulation panel.").weak());
+            } else if let Some(a) = addr.filter(|a| *a != 0) {
+                let mut u = url(&std::net::Ipv4Addr::from(a).to_string());
+                ui.label("Clients connect to");
+                ui.add(TextEdit::singleline(&mut u).desired_width(220.0));
+            } else {
+                ui.label(RichText::new("Not listening yet (Address is 0), or the program doesn't call the object.").weak());
+            }
+        });
+    }
+
+    ui.add_space(8.0);
+    ui.heading("Login");
+    egui::Grid::new(("opcua_login", name)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+        ui.label("User name");
+        ui.add(TextEdit::singleline(&mut cfg.user).desired_width(220.0).hint_text("empty: anonymous access"));
+        ui.end_row();
+        ui.label("Password");
+        ui.add(TextEdit::singleline(&mut cfg.password).password(true).desired_width(220.0));
+        ui.end_row();
     });
+    ui.label(
+        RichText::new("The password is saved in the project file and stored on the device with the program. Set Security to 1 so that it never crosses the network in clear.")
+            .weak()
+            .small(),
+    );
+
+    ui.add_space(8.0);
+    ui.heading("Tags");
+    ui.label("Each tag is an OPC UA variable ns=2;s=Tags.<name>, in the folder Objects ▸ <project> ▸ Tags. Values follow the PLC every 50 ms; writable tags can be changed by clients while the PLC is in RUN and Enable is TRUE, and are taken between two cycles.");
+    tag_grid(ui, pal, &mut cfg.tags, ("opcua_tags", name), &choices, plc_core::validate::MAX_OPCUA_TAGS, "OPC UA name", "OPC UA clients", ctx);
 }
 
 /// Picks the channel this object works on (its Pin start value): a NeoPixel string,

@@ -397,6 +397,29 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         self.rt.as_mut().map(|rt| rt.web_request(req, now)).unwrap_or_default()
     }
 
+    /// The OPC UA server of the loaded program, if it has one, with the image's
+    /// checksum (it changes with every download).
+    pub fn opcua(&self) -> Option<(u32, &str, &plc_vm::opcua::OpcUaServer)> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, rt.name.as_str(), rt.opcua.as_ref()?))
+    }
+
+    /// Exchanges values with the program's OPC UA server between two cycles: see
+    /// [`plc_vm::runtime::Runtime::opcua_exchange`]. Also gives the image's checksum,
+    /// so the caller notices a new program.
+    pub fn opcua_exchange(&mut self, writes: &[(usize, u64)]) -> Option<(u32, plc_vm::runtime::OpcUaExchange)> {
+        let rt = self.rt.as_mut()?;
+        let x = rt.opcua_exchange(writes)?;
+        Some((rt.id, x))
+    }
+
+    /// Tells the program's OPC UA block whether the server listens, and the IPv4 address.
+    pub fn set_opcua_network(&mut self, up: bool, ip: u32) {
+        if let Some(rt) = self.rt.as_mut() {
+            rt.set_opcua_network(up, ip);
+        }
+    }
+
     /// Tells the program whether the device is on the network, and its IPv4 address
     /// (192.168.1.5 = 0xC0A80105; 0 when unknown).
     /// Sets the network note shown after the runtime's name (empty: none).

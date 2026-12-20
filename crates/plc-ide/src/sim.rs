@@ -39,6 +39,8 @@ pub struct Sim {
     pub serial: Vec<SimSerial>,
     /// The web server's page, served on this computer.
     pub web: Option<crate::sim_web::SimWeb>,
+    /// The OPC UA server, served on this computer.
+    pub opcua: Option<crate::sim_opcua::SimOpcUa>,
 }
 
 /// A serial port in the simulation. With loopback on, its telegrams come back to it,
@@ -122,6 +124,7 @@ impl Sim {
             leds: Vec::new(),
             serial: Vec::new(),
             web: None,
+            opcua: None,
         };
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
             s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
@@ -132,6 +135,7 @@ impl Sim {
                 .map(|p| SimSerial { point: *p, loopback: true, incoming: Default::default() })
                 .collect();
             s.web = image.web.map(crate::sim_web::SimWeb::start);
+            s.opcua = image.opcua.map(|o| crate::sim_opcua::SimOpcUa::start(o, &project.name));
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
@@ -159,8 +163,9 @@ impl Sim {
         let period = self.period_ms;
         let inputs = self.plc.vm.mem[I_START as usize..(I_START + I_SIZE) as usize].to_vec();
         let loopback: Vec<(u8, bool)> = self.serial.iter().map(|p| (p.point.gpio, p.loopback)).collect();
-        // Frees the web server's port for the new program.
+        // Frees the web and OPC UA servers' ports for the new program.
         self.web = None;
+        self.opcua = None;
         *self = Sim::with_inputs(compiled, project, Some(inputs));
         self.period_ms = period;
         for p in &mut self.serial {
@@ -271,6 +276,9 @@ impl Sim {
         if let Some(w) = &mut self.web {
             w.serve(ctx, &mut self.plc.vm.mem, &self.downloaded.name, running, now);
         }
+        if let Some(o) = &self.opcua {
+            o.exchange(&mut self.plc.vm.mem, running);
+        }
         if !running {
             return;
         }
@@ -280,6 +288,9 @@ impl Sim {
             if let Some(w) = &self.web {
                 // On this computer: up, at 127.0.0.1.
                 plc_vm::web::network(&mut self.plc.vm, &w.server, w.url.is_ok(), 0x7F00_0001);
+            }
+            if let Some(o) = &self.opcua {
+                plc_vm::opcua::network(&mut self.plc.vm.mem, &o.server, o.up(), 0x7F00_0001);
             }
             self.serial_inputs(self.next_cycle);
             let t = Instant::now();
@@ -411,6 +422,28 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
             ui.label(RichText::new("⚠ The project has changed since the last download.").color(pal.warning));
             if ui.button("⬇ Download").clicked() {
                 action = Some(SimAction::Download);
+            }
+        });
+    }
+    if let Some(o) = &sim.opcua {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("🔗 OPC UA:");
+            match o.url() {
+                Ok(Some(url)) => {
+                    let mut text = url.clone();
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0))
+                        .on_hover_text("Connect an OPC UA client (UaExpert, pi_opcua_client…) to this address. Served on this computer only; the tags are ns=2;s=Tags.<name>.");
+                    if ui.small_button("📋").on_hover_text("Copy").clicked() {
+                        ui.ctx().copy_text(url);
+                    }
+                }
+                Ok(None) => {
+                    ui.label(RichText::new("starting… (the first start creates the certificate)").weak());
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                Err(e) => {
+                    ui.label(RichText::new(format!("not served: {e}")).color(pal.warning));
+                }
             }
         });
     }

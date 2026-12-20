@@ -432,6 +432,7 @@ impl VarDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum DataBlock {
     /// A global DB with its own variables.
     Global { vars: Vec<VarDecl> },
@@ -445,7 +446,24 @@ pub enum DataBlock {
         /// A TPO_WebServer's page: the tags it shows and the Wi-Fi it joins.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         web: Option<WebPage>,
+        /// A TPO_OPCUA's tags and login.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opcua: Option<OpcUaSettings>,
     },
+}
+
+/// What a TPO_OPCUA shows, and the login clients need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OpcUaSettings {
+    /// The tags, each a variable `ns=2;s=Tags.<name>`.
+    #[serde(default)]
+    pub tags: Vec<WebTag>,
+    /// User name clients log in with; empty: anonymous access.
+    #[serde(default)]
+    pub user: String,
+    /// Its password, kept in the project file and sent to the device with the program.
+    #[serde(default)]
+    pub password: String,
 }
 
 /// What a TPO_WebServer shows, and the Wi-Fi network a Pico W joins for it.
@@ -534,8 +552,18 @@ impl WebTag {
 
 impl DataBlock {
     pub fn instance(fb: &str) -> Self {
-        let web = (crate::tpo::TpoType::from_fb(fb) == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web }
+        let tpo = crate::tpo::TpoType::from_fb(fb);
+        let web = (tpo == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
+        let opcua = (tpo == Some(crate::tpo::TpoType::OpcUa)).then(OpcUaSettings::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua }
+    }
+
+    /// The tags and login of a TPO_OPCUA.
+    pub fn opcua(&self) -> Option<&OpcUaSettings> {
+        match self {
+            DataBlock::Instance { opcua, .. } => opcua.as_ref(),
+            _ => None,
+        }
     }
 
     /// The page of a TPO_WebServer.
@@ -772,11 +800,11 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb, web, .. }) => {
+                BlockKind::Db(DataBlock::Instance { fb, web, opcua, .. }) => {
                     if fb == old {
                         *fb = new.to_string();
                     }
-                    for t in web.iter_mut().flat_map(|w| w.tags.iter_mut()) {
+                    for t in web.iter_mut().flat_map(|w| w.tags.iter_mut()).chain(opcua.iter_mut().flat_map(|o| o.tags.iter_mut())) {
                         fix_text(&mut t.operand);
                     }
                 }
@@ -887,6 +915,11 @@ impl Project {
     /// The TPO_WebServer instance DBs.
     pub fn web_servers(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::WebServer))).collect()
+    }
+
+    /// The TPO_OPCUA instance DBs.
+    pub fn opcua_servers(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::OpcUa))).collect()
     }
 
     /// The DB with this number.

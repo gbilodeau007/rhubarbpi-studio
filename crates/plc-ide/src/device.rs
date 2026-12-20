@@ -28,6 +28,16 @@ pub fn web_server_problem(info: &DeviceInfo) -> Option<String> {
     })
 }
 
+/// Why a device can't run a program's OPC UA server, if it can't: a Pico.
+pub fn opcua_problem(info: &DeviceInfo) -> Option<String> {
+    (info.family == 1).then(|| {
+        format!(
+            "This program has an OPC UA server (TPO_OPCUA), which runs only on a Raspberry Pi; the device is a Pico ({}).",
+            info.runtime
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tcp { host: String, port: u16 },
@@ -718,5 +728,7 @@ mod web_tests {
         assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico W (RP2040)", 1)).is_none());
         assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico 2 W (RP2350)", 1)).is_none());
         assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi", 0)).is_none());
+        assert!(opcua_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico W (RP2040)", 1)).is_some());
+        assert!(opcua_problem(&info("RhubarbPi Studio runtime 0.5.0 for Raspberry Pi", 0)).is_none());
     }
 }

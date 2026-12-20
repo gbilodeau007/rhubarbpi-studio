@@ -1,0 +1,11 @@
+[package]
+name = "plc-opcua"
+version = "0.4.2"
+edition = "2024"
+license = "MIT"
+description = "RhubarbPi Studio: the OPC UA server of a program (TPO_OPCUA), on pi_opcua"
+
+[dependencies]
+plc-vm = { path = "../plc-vm" }
+pi_opcua = { git = "https://github.com/gbilodeau007/pi_opcua", tag = "v0.2.0" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }

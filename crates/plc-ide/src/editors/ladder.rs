@@ -552,7 +552,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 if p.block_by_name(c).map(|x| x.block_type()) == Some(BlockType::Fb) {
                     let name = p.free_name(&format!("{c}_DB"));
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None, opcua: None }));
                     b.instance = format!("\"{name}\"");
                 }
             } else if let Some(ty) = std_type {
@@ -565,7 +565,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 } else {
                     let name = (0..).map(|i| format!("{base}_{i}_DB")).find(|n| p.block_by_name(n).is_none() && p.udt_by_name(n).is_none()).unwrap();
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None, opcua: None }));
                     b.instance = format!("\"{name}\"");
                 }
             }
