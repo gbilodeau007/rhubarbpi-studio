@@ -413,6 +413,21 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some((rt.id, x))
     }
 
+    /// The Modbus server and clients of the loaded program, with the image's checksum
+    /// (it changes with every download).
+    pub fn modbus(&self) -> Option<(u32, Option<&plc_vm::modbus::ModbusServer>, &[plc_vm::modbus::ModbusClient])> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, rt.modbus_server.as_ref(), &rt.modbus_clients))
+    }
+
+    /// Runs `f` on the PLC memory (between two cycles), with whether the PLC is in
+    /// RUN, if the program with checksum `id` is loaded.
+    pub fn with_memory<R>(&mut self, id: u32, f: impl FnOnce(&mut [u8], bool) -> R) -> Option<R> {
+        let rt = self.rt.as_mut().filter(|rt| rt.id == id)?;
+        let running = rt.running();
+        Some(f(&mut rt.plc.vm.mem, running))
+    }
+
     /// Tells the program's OPC UA block whether the server listens, and the IPv4 address.
     pub fn set_opcua_network(&mut self, up: bool, ip: u32) {
         if let Some(rt) = self.rt.as_mut() {

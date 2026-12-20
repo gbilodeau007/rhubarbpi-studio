@@ -58,6 +58,14 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             ui.add_space(10.0);
             opcua_page(ui, &pal, p, id, &name, ctx);
         }
+        if t == TpoType::ModbusServer {
+            ui.add_space(10.0);
+            modbus_server_page(ui, &pal, p, id, &name, ctx);
+        }
+        if t == TpoType::ModbusClient {
+            ui.add_space(10.0);
+            modbus_client_page(ui, &pal, p, id, &name, ctx);
+        }
         let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
             linked_pin(ui, &pal, p, id, t, &name, ctx);
@@ -279,6 +287,25 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 painter.line_segment([plc.right_center(), c.left_center()], stroke);
             }
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "opc.tcp://…:4840", FontId::proportional(8.0), pal.muted);
+        }
+        TpoType::ModbusServer | TpoType::ModbusClient => {
+            // The PLC and two devices on the network; the arrow shows who asks.
+            let server = t == TpoType::ModbusServer;
+            let plc = Rect::from_center_size(Pos2::new(pic.left() + pic.width() * 0.18, pic.center().y), Vec2::new(pic.width() * 0.26, pic.height() * 0.7));
+            painter.rect_stroke(plc, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            painter.text(plc.center(), Align2::CENTER_CENTER, "PLC", FontId::proportional(10.0), pal.text);
+            let others = if server { [("SCADA", 0.25), ("HMI", 0.75)] } else { [("Drive", 0.25), ("Meter", 0.75)] };
+            for (name, f) in others {
+                let c = Rect::from_center_size(Pos2::new(pic.right() - pic.width() * 0.15, pic.top() + f * pic.height()), Vec2::new(pic.width() * 0.28, pic.height() * 0.38));
+                painter.rect_stroke(c, 2.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+                painter.text(c.center(), Align2::CENTER_CENTER, name, FontId::proportional(9.0), pal.muted);
+                let (from, to) = if server { (c.left_center(), plc.right_center()) } else { (plc.right_center(), c.left_center()) };
+                painter.line_segment([from, to], stroke);
+                let dir = (to - from).normalized() * 7.0;
+                painter.arrow(to - dir, dir, stroke);
+            }
+            let note = if server { "requests in · port 502" } else { "requests out · port 502" };
+            painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, note, FontId::proportional(8.0), pal.muted);
         }
         TpoType::NeoPixel => {
             // A strip of LEDs in rainbow colours, with the data line in.
@@ -505,6 +532,172 @@ fn opcua_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &
     ui.heading("Tags");
     ui.label("Each tag is an OPC UA variable ns=2;s=Tags.<name>, in the folder Objects ▸ <project> ▸ Tags. Values follow the PLC every 50 ms; writable tags can be changed by clients while the PLC is in RUN and Enable is TRUE, and are taken between two cycles.");
     tag_grid(ui, pal, &mut cfg.tags, ("opcua_tags", name), &choices, plc_core::validate::MAX_OPCUA_TAGS, "OPC UA name", "OPC UA clients", ctx);
+}
+
+/// The live IPv4 address output of an object, if it has one.
+fn live_address(ctx: &EditCtx, name: &str) -> Option<u32> {
+    let v = ctx.live?.watch(&format!("\"{name}\".Address")).ok()?;
+    let v = v.trim().replace('_', "");
+    match v.strip_prefix("16#") {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => v.parse().ok(),
+    }
+    .filter(|a| *a != 0)
+}
+
+/// What the Modbus server's addresses are in the PLC.
+fn modbus_server_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    let device = p.device;
+    let b = p.block(id);
+    let port = b.and_then(|b| Project::start_value(b, "Port")).unwrap_or_else(|| "502".into());
+    let hold_db: i64 = b.and_then(|b| Project::start_value(b, "HoldDB")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let high_first = b.and_then(|b| Project::start_value(b, "WordOrder")).is_none_or(|v| v.trim() == "0");
+    let host = p.connection.host.trim().to_string();
+    ui.heading("Network");
+    if device.family() == plc_core::io::Family::RaspberryPi {
+        let at = if host.is_empty() { "<pi-address>".to_string() } else { host };
+        ui.label(format!("The Raspberry Pi answers on its own network connection. Clients connect to {at}, port {}; any unit identifier is answered.", port.trim()));
+    } else {
+        ui.label(RichText::new(format!("⚠ The {} cannot run a Modbus server. Pick a Raspberry Pi in the device configuration; it still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    if let Some(live) = ctx.live {
+        if live.source() == "simulation" {
+            ui.label(RichText::new("In the simulation, the server runs on this computer: see its address in the simulation panel.").weak());
+        } else if let Some(a) = live_address(ctx, name) {
+            ui.label(format!("Listening at {}:{}", std::net::Ipv4Addr::from(a), port.trim()));
+        } else {
+            ui.label(RichText::new("Not listening yet (Address is 0), or the program doesn't call the object.").weak());
+        }
+    }
+    ui.add_space(8.0);
+    ui.heading("Addresses");
+    let hold = match p.db_by_number(hold_db) {
+        _ if hold_db == 0 => "%MW0, %MW2 … %MW2046".to_string(),
+        Some(d) => format!("the words of DB{hold_db} \"{}\": register n is its bytes 2n and 2n+1", d.name),
+        None => format!("DB{hold_db} (missing)"),
+    };
+    let rows = [
+        ("Coils", "0 – 2047", "00001 – 02048", "%Q0.0 – %Q255.7", "read, write"),
+        ("Discrete inputs", "0 – 2047", "10001 – 12048", "%I0.0 – %I255.7", "read"),
+        ("Input registers", "0 – 127", "30001 – 30128", "%IW0, %IW2 … %IW254", "read"),
+        ("Holding registers", "0 – …", "40001 – …", hold.as_str(), "read, write"),
+    ];
+    egui::Grid::new(("mb_map", name)).num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+        for h in ["Table", "Address", "Number", "PLC", "Clients"] {
+            ui.label(RichText::new(h).weak());
+        }
+        ui.end_row();
+        for (table, addr, number, plc, access) in rows {
+            ui.label(table);
+            ui.label(RichText::new(addr).monospace());
+            ui.label(RichText::new(number).monospace().color(pal.muted));
+            ui.label(RichText::new(plc).monospace());
+            ui.label(access);
+            ui.end_row();
+        }
+    });
+    ui.label(
+        RichText::new(format!(
+            "Address: as sent in requests, from 0. Number: as many device manuals write it (holding register 40001 is address 0). Coil 8 is %Q1.0. {}",
+            if high_first {
+                "DInt, Real, DWord and Time values span two registers, high word first; LReal and LInt four."
+            } else {
+                "DInt, Real, DWord and Time values span two registers, low word first (WordOrder 1); LReal and LInt four."
+            }
+        ))
+        .weak()
+        .small(),
+    );
+    ui.label(
+        RichText::new("Writes are taken in RUN while Enable is TRUE, between two cycles; otherwise clients get exception 6 (busy). Coils written by a client are outputs: the program may overwrite them in its next cycle.")
+            .weak()
+            .small(),
+    );
+}
+
+/// The Modbus client's server and jobs.
+fn modbus_client_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    use plc_core::project::{ModbusClientSettings, ModbusFunction, ModbusJob};
+    let device = p.device;
+    let choices = super::tools::trendable_operands(p);
+    let port = p.block(id).and_then(|b| Project::start_value(b, "Port")).unwrap_or_else(|| "502".into());
+    let Some(BlockKind::Db(DataBlock::Instance { modbus, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let cfg = modbus.get_or_insert_with(ModbusClientSettings::default);
+
+    ui.heading("Server");
+    if device.family() != plc_core::io::Family::RaspberryPi {
+        ui.label(RichText::new(format!("⚠ The {} cannot run a Modbus client. Pick a Raspberry Pi in the device configuration; it still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    ui.horizontal(|ui| {
+        ui.label("IP address or host name");
+        ui.add(TextEdit::singleline(&mut cfg.host).desired_width(180.0).hint_text("192.168.1.20"));
+        ui.label(RichText::new(format!("port {} (Port above)", port.trim())).weak());
+    });
+    if ctx.live.is_some_and(|l| l.source() == "simulation") {
+        ui.label(RichText::new("In the simulation the client connects from this computer, so the server must be reachable from here.").weak());
+    }
+
+    ui.add_space(8.0);
+    ui.heading("Jobs");
+    ui.label("Each round runs the jobs one after the other, every Interval ms (or once per rising edge of Req with Interval 0). A round stops at a failed job: Error and Status say why. Reads land in the PLC between two cycles.");
+    let mut remove = None;
+    let mut structural = false;
+    egui::Grid::new(("mb_jobs", name)).num_columns(7).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+        for h in ["Function", "Address", "Count", "PLC operand", "Online", "", ""] {
+            ui.label(RichText::new(h).weak());
+        }
+        ui.end_row();
+        for (i, j) in cfg.jobs.iter_mut().enumerate() {
+            let before = j.function;
+            egui::ComboBox::from_id_salt(("mb_fn", name, i)).width(200.0).selected_text(j.function.label()).show_ui(ui, |ui| {
+                for f in ModbusFunction::ALL {
+                    ui.selectable_value(&mut j.function, f, f.label());
+                }
+            });
+            if j.function != before {
+                j.count = j.count.min(j.function.max_count());
+                structural = true;
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut j.address).range(0..=65535)).on_hover_text("The first coil or register on the server, counted from 0");
+                ui.label(RichText::new(format!("{:05}", j.function.first_number() + j.address as u32)).monospace().color(pal.muted))
+                    .on_hover_text("The same, numbered as in many device manuals");
+            });
+            ui.add(egui::DragValue::new(&mut j.count).range(1..=j.function.max_count()))
+                .on_hover_text(if j.function.bits() { "Coils or inputs: one Bool each" } else { "Registers: 16 bits each; a DInt or Real takes 2" });
+            ui.horizontal(|ui| {
+                let hint = if j.function.bits() { "%M10.0, \"DB\".flags[0]" } else { "\"DB\".values, %MW100" };
+                ui.add(TextEdit::singleline(&mut j.operand).font(FontId::monospace(13.0)).hint_text(hint).desired_width(200.0));
+                if super::tools::pick_operand(ui, ("mb_operand", i), &mut j.operand, &choices) {
+                    structural = true;
+                }
+            });
+            let v = if j.operand.trim().is_empty() { None } else { ctx.live.map(|o| o.watch(j.operand.trim())) };
+            live_text(ui, pal, v);
+            ui.label(RichText::new(if j.function.writes() { "→ server" } else { "← server" }).color(pal.muted));
+            if ui.small_button("×").on_hover_text("Remove the job").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        cfg.jobs.remove(i);
+        structural = true;
+    }
+    let full = cfg.jobs.len() >= plc_core::validate::MAX_MODBUS_JOBS;
+    if ui.add_enabled(!full, egui::Button::new("➕ Add job")).clicked() {
+        cfg.jobs.push(ModbusJob::default());
+        structural = true;
+    }
+    if structural {
+        ctx.discrete = true;
+    }
+    ui.label(
+        RichText::new("Coils and discrete inputs go to Bools: consecutive bits from an I, Q or M address, or consecutive Bools of a DB (an Array of Bool). Registers go to words: from the operand on, through the following members of its DB. DInt, Real and the like span two registers, ordered as WordOrder says.")
+            .weak()
+            .small(),
+    );
 }
 
 /// Picks the channel this object works on (its Pin start value): a NeoPixel string,
@@ -897,4 +1090,45 @@ fn used_in(ui: &mut egui::Ui, pal: &Palette, p: &Project, name: &str, ctx: &mut 
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plc_core::project::{ModbusFunction, ModbusJob};
+
+    /// Every object's page draws without panicking, offline, on a Raspberry Pi and a Pico.
+    #[test]
+    fn every_page_draws() {
+        for device in [plc_core::io::Device::RaspberryPi4, plc_core::io::Device::Pico] {
+            for t in TpoType::ALL {
+                let mut p = Project::new("t", device);
+                p.add_block("Data", 1, BlockKind::Db(DataBlock::Global { vars: vec![plc_core::project::VarDecl::new("v", "Int")] }));
+                let id = p.add_block("Obj", 2, BlockKind::Db(DataBlock::instance(t.fb_name())));
+                if t == TpoType::ModbusClient
+                    && let Some(BlockKind::Db(DataBlock::Instance { modbus: Some(m), .. })) = p.block_mut(id).map(|b| &mut b.kind)
+                {
+                    m.host = "192.168.1.20".into();
+                    m.jobs.push(ModbusJob { function: ModbusFunction::ReadCoils, address: 3, count: 8, operand: "%M0.0".into() });
+                    m.jobs.push(ModbusJob::default());
+                }
+                let ctx = egui::Context::default();
+                for _ in 0..2 {
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        let mut ectx = EditCtx::new(&[]);
+                        show(ui, &mut p, id, t, &mut ectx);
+                        assert!(!ectx.discrete, "{t:?}: drawing changed nothing");
+                    });
+                    // No renderer here: the font textures are dropped unused.
+                    out.textures_delta.clear();
+                }
+                if t == TpoType::ModbusClient {
+                    assert_eq!(p.block(id).and_then(|b| match &b.kind {
+                        BlockKind::Db(db) => db.modbus().map(|m| m.jobs.len()),
+                        _ => None,
+                    }), Some(2));
+                }
+            }
+        }
+    }
 }

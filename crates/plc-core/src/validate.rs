@@ -40,8 +40,11 @@ pub struct Diagnostic {
 pub const MAX_WEB_TAGS: usize = 64;
 /// Most tags one OPC UA server shows.
 pub const MAX_OPCUA_TAGS: usize = 1000;
+/// Most Modbus client objects in a program, and jobs in one.
+pub const MAX_MODBUS_CLIENTS: usize = 8;
+pub const MAX_MODBUS_JOBS: usize = 32;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -280,6 +283,100 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The device a Modbus object needs, and its WordOrder.
+    fn modbus_common(&mut self, b: &Block, loc: &Location, what: &str) {
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot run a Modbus TCP {what}; it needs a Raspberry Pi", dev.label()));
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        if !matches!(int("WordOrder"), Some(0 | 1)) {
+            self.err(loc.clone(), "WordOrder", "must be 0 (high word first) or 1 (low word first)");
+        }
+    }
+
+    /// The settings of a TPO_ModbusServer.
+    fn modbus_server_object(&mut self, b: &Block, loc: &Location) {
+        self.modbus_common(b, loc, "server");
+        if self.p.modbus_servers().len() > 1 {
+            self.err(loc.clone(), "", "a program can have only one Modbus server");
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        let port = int("Port");
+        match port {
+            Some(v) if !(1..=65535).contains(&v) => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            None => self.err(loc.clone(), "Port", "must be 1 to 65535"),
+            Some(v) if v as u16 == self.p.connection.port => self.err(loc.clone(), "Port", format!("port {v} is the one the IDE connects to")),
+            _ => {}
+        }
+        let others = [("web server", self.p.web_servers()), ("OPC UA server", self.p.opcua_servers())];
+        for (what, blocks) in others {
+            let theirs = blocks.first().and_then(|w| Project::start_value(w, "Port")).and_then(|v| v.parse::<i64>().ok());
+            if let (Some(v), Some(w)) = (port, theirs)
+                && v == w
+            {
+                self.err(loc.clone(), "Port", format!("port {v} is the {what}'s"));
+            }
+        }
+        match int("HoldDB") {
+            None => self.err(loc.clone(), "HoldDB", "must be a DB number, or 0 for %MW"),
+            Some(0) => {}
+            Some(n) => {
+                if !self.p.db_by_number(n).is_some_and(|d| matches!(d.kind, BlockKind::Db(DataBlock::Global { .. }))) {
+                    self.err(loc.clone(), "HoldDB", format!("DB{n} is not a global DB"));
+                }
+            }
+        }
+    }
+
+    /// The settings and jobs of a TPO_ModbusClient.
+    fn modbus_client_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::ModbusClientSettings>) {
+        self.modbus_common(b, loc, "client");
+        let clients = self.p.modbus_clients();
+        if clients.len() > MAX_MODBUS_CLIENTS && clients.iter().position(|c| c.id == b.id) == Some(MAX_MODBUS_CLIENTS) {
+            self.err(loc.clone(), "", format!("a program can have at most {MAX_MODBUS_CLIENTS} Modbus clients"));
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        type Rule = (&'static str, fn(i64) -> bool, &'static str);
+        let checks: [Rule; 4] = [
+            ("Port", |v| (1..=65535).contains(&v), "must be 1 to 65535"),
+            ("UnitId", |v| (0..=255).contains(&v), "must be 0 to 255"),
+            ("Interval", |v| (0..=3_600_000).contains(&v), "must be 0 (on Req) to 3600000 ms"),
+            ("Timeout", |v| (10..=60_000).contains(&v), "must be 10 to 60000 ms"),
+        ];
+        for (name, ok, msg) in checks {
+            if !int(name).is_some_and(ok) {
+                self.err(loc.clone(), name, msg);
+            }
+        }
+        let empty = crate::project::ModbusClientSettings::default();
+        let cfg = cfg.unwrap_or(&empty);
+        let host = cfg.host.trim();
+        if host.is_empty() {
+            self.err(loc.clone(), "Server", "set the server's IP address or host name on the object's page");
+        } else if host.contains(|c: char| c.is_whitespace() || c == '/' || c == ':') {
+            self.err(loc.clone(), "Server", format!("\"{host}\" is not an IP address or host name (set the port in Port)"));
+        }
+        if cfg.jobs.is_empty() {
+            self.warn(loc.clone(), "", "no jobs yet; add them on the object's page");
+        }
+        if cfg.jobs.len() > MAX_MODBUS_JOBS {
+            self.err(loc.clone(), "", format!("{} jobs; a client runs at most {MAX_MODBUS_JOBS}", cfg.jobs.len()));
+        }
+        for (i, j) in cfg.jobs.iter().enumerate() {
+            let detail = format!("job {}", i + 1);
+            let max = j.function.max_count();
+            if j.operand.trim().is_empty() {
+                self.err(loc.clone(), &detail, "no operand");
+            }
+            if j.count == 0 || j.count > max {
+                self.err(loc.clone(), &detail, format!("count must be 1 to {max} for {}", j.function.label()));
+            } else if j.address as u32 + j.count as u32 > 0x1_0000 {
+                self.err(loc.clone(), &detail, "goes past address 65535");
+            }
+        }
+    }
+
     /// The settings of a TPO_Serial.
     fn serial_object(&mut self, b: &Block, loc: &Location) {
         let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
@@ -497,7 +594,7 @@ impl<'a> Checker<'a> {
         let ty = b.block_type();
         match &b.kind {
             BlockKind::Db(DataBlock::Global { vars }) => self.var_list(&loc, "", vars, false),
-            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -537,6 +634,14 @@ impl<'a> Checker<'a> {
                     self.opcua_object(b, &loc, opcua.as_ref());
                 } else if opcua.is_some() {
                     self.err(loc.clone(), "", "only an OPC UA server has OPC UA tags");
+                }
+                if tpo == Some(crate::tpo::TpoType::ModbusServer) {
+                    self.modbus_server_object(b, &loc);
+                }
+                if tpo == Some(crate::tpo::TpoType::ModbusClient) {
+                    self.modbus_client_object(b, &loc, modbus.as_ref());
+                } else if modbus.is_some() {
+                    self.err(loc.clone(), "", "only a Modbus client has Modbus jobs");
                 }
             }
             BlockKind::Ob { event, code } => {

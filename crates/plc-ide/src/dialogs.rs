@@ -217,7 +217,7 @@ impl NewBlock {
             BlockType::Fc => BlockKind::Fc { code: CodeBlock { interface: Interface { return_type: "Void".into(), ..Default::default() }, ..code() } },
             BlockType::Db => BlockKind::Db(match &self.instance_of {
                 None => DataBlock::Global { vars: Vec::new() },
-                Some(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None },
+                Some(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None },
             }),
         };
         p.add_block(&self.name, self.number, kind)

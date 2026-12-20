@@ -13,4 +13,5 @@ path = "src/main.rs"
 plc-link = { path = "../../crates/plc-link" }
 plc-vm = { path = "../../crates/plc-vm" }
 plc-opcua = { path = "../../crates/plc-opcua" }
+plc-modbus = { path = "../../crates/plc-modbus" }
 rppal = "0.22"

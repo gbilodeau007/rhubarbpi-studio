@@ -645,6 +645,12 @@ impl App {
                                 self.status = problem;
                                 return;
                             }
+                            if (img.modbus_server.is_some() || !img.modbus_clients.is_empty())
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::modbus_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
                             d.download(img.encode(), start);
                             self.status = "Download sent to the device; see the Device panel.".into();
                         }

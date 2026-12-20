@@ -548,6 +548,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         let (server, bind, pki) = (server.clone(), args.bind.clone(), args.data.join("opcua-pki"));
         std::thread::Builder::new().name("opcua".into()).spawn(move || opcua_server(server, bind, pki))?;
     }
+    {
+        let (server, bind) = (server.clone(), args.bind.clone());
+        std::thread::Builder::new().name("modbus".into()).spawn(move || modbus(server, bind))?;
+    }
 
     {
         let server = server.clone();
@@ -847,6 +851,93 @@ fn opcua_server<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, 
             };
             let ip = local_ipv4();
             server.lock().unwrap().set_opcua_network(up && ip.is_some(), ip.map_or(0, u32::from));
+        }
+    }
+}
+
+// ---- Modbus TCP (TPO_ModbusServer, TPO_ModbusClient) -----------------------------
+
+/// The PLC as the Modbus threads reach it: the memory of one program, between cycles.
+struct PiPlc<G: Gpio> {
+    server: Arc<Mutex<Server<G, Files>>>,
+    /// The program's image checksum: once it is replaced, requests get no PLC.
+    id: u32,
+}
+
+impl<G: Gpio> Clone for PiPlc<G> {
+    fn clone(&self) -> Self {
+        PiPlc { server: self.server.clone(), id: self.id }
+    }
+}
+
+impl<G: Gpio + Send + 'static> plc_modbus::Plc for PiPlc<G> {
+    fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut [u8], bool) -> R + Send + 'static) -> Option<R> {
+        // Taken between two cycles: the scan loop holds the lock while it runs one.
+        self.server.lock().ok()?.with_memory(self.id, f)
+    }
+}
+
+/// Runs the Modbus server and clients of the loaded program, restarted for each new
+/// program, and tells the server block whether it listens.
+fn modbus<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: String) {
+    use plc_vm::modbus::ModbusServer;
+    // The program the objects run for (image checksum).
+    let mut current: Option<u32> = None;
+    let mut wanted: Option<ModbusServer> = None;
+    let mut listening: Option<plc_modbus::Server> = None;
+    let mut failed: Option<Instant> = None;
+    let mut clients: Vec<plc_modbus::Client> = Vec::new();
+    let mut next_net = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let (id, srv, cls) = match server.lock().unwrap().modbus() {
+            Some((id, s, c)) => (Some(id), s.cloned(), c.to_vec()),
+            None => (None, None, Vec::new()),
+        };
+        if id != current {
+            if listening.take().is_some() {
+                log("Modbus server stopped (program replaced)");
+            }
+            if !clients.is_empty() {
+                clients.clear();
+                log("Modbus clients stopped (program replaced)");
+            }
+            current = id;
+            wanted = srv;
+            failed = None;
+            if let Some(id) = id {
+                for (i, c) in cls.into_iter().enumerate() {
+                    let what = format!("Modbus client {} ({}, {} jobs)", i + 1, c.host, c.jobs.len());
+                    log(&format!("{what} started"));
+                    let line: plc_modbus::Log = Arc::new(move |m: &str| log(&format!("{what}: {m}")));
+                    clients.push(plc_modbus::Client::start(c, PiPlc { server: server.clone(), id }, line));
+                }
+            }
+        }
+        let (Some(id), Some(cfg)) = (current, &wanted) else { continue };
+        if listening.is_none() && failed.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            match plc_modbus::Server::start(&bind, cfg.port, cfg.clone(), PiPlc { server: server.clone(), id }) {
+                Ok(s) => {
+                    log(&format!("Modbus server listening on {bind}:{} ({} holding registers)", cfg.port, cfg.holding_registers()));
+                    listening = Some(s);
+                    failed = None;
+                    next_net = Instant::now();
+                }
+                Err(e) => {
+                    if failed.is_none() {
+                        let hint = if cfg.port < 1024 && !is_root() { " (ports below 1024 need root)" } else { "" };
+                        log(&format!("Modbus server: {e}{hint}"));
+                    }
+                    failed = Some(Instant::now());
+                }
+            }
+        }
+        if Instant::now() >= next_net {
+            next_net = Instant::now() + Duration::from_secs(1);
+            let ip = local_ipv4();
+            let up = listening.is_some() && ip.is_some();
+            let cfg = cfg.clone();
+            server.lock().unwrap().with_memory(id, |mem, _| plc_vm::modbus::server_network(mem, &cfg, up, ip.map_or(0, u32::from)));
         }
     }
 }

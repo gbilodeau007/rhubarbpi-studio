@@ -216,7 +216,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
-  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET, Modbus TCP and EtherNet/IP, are listed greyed out).
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET and EtherNet/IP, are listed greyed out).
   - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
   - Operands are edited in place, with suggestions.
   - Inserting a timer creates its instance DB, or a static multi-instance when the timer is inside an FB.
@@ -347,12 +347,33 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     Pi's name and addresses and is made again when they change. Outputs: Active (listening), Written, Writes and
     Address. One OPC UA server per program, on a Raspberry Pi only (runtime v0.5.0 or newer); the Pico can't run
     it.
+  - **Modbus TCP server (`TPO_ModbusServer`, slave):** lets Modbus TCP clients (SCADA, HMIs, other PLCs,
+    gateways) read and write the PLC, laid out as a Siemens MB_SERVER does: coils are the outputs (coil 0 =
+    `%Q0.0`, 2048 coils), discrete inputs the inputs `%I`, input registers the input words `%IW`, and holding
+    registers the words of the DB chosen in HoldDB (register *n* is its bytes 2*n* and 2*n*+1), or `%MW0`… with
+    no DB. DInt, Real, DWord and Time members take two registers, high word first (WordOrder 1: low word first);
+    LReal and LInt four. Function codes 1–6, 15 and 16; any unit identifier is answered. Requests are answered
+    between two cycles; writes are taken in RUN while Enable is TRUE, otherwise clients get exception 6 (busy).
+    Port 502 by default (the runtime runs as root as a service). Outputs: Active, Written, Requests, Writes and
+    Address. Modbus has no login: use it on a network you trust. One per program.
+  - **Modbus TCP client (`TPO_ModbusClient`, master):** reads and writes another Modbus TCP device (a drive, a
+    meter, remote I/O, another PLC), like MB_CLIENT. On its page you set the server's address and list up to 32
+    jobs: read coils, discrete inputs, holding or input registers, or write coils or holding registers (FC 5/6
+    for one item, 15/16 for more), each from or to a PLC operand: consecutive bits from an I/Q/M address or
+    consecutive Bools of a DB for coils, and words for registers (through the following members of the DB, with
+    32- and 64-bit members ordered as WordOrder says). The jobs run one after the other every Interval ms (or
+    once per rising edge of Req with Interval 0) while the PLC is in RUN and Enable is TRUE. Outputs: Connected,
+    Done, Error, Status (0 OK, 1–255 the server's exception, 16#8001 cannot connect, 16#8002 timeout, 16#8003
+    connection closed, 16#8004 bad answer, 16#8005 host not found), Rounds and Errors. The client reconnects by
+    itself. Up to 8 clients per program. Both Modbus objects need a Raspberry Pi with runtime v0.6.0 or newer;
+    the Pico can't run them.
   - In the simulator, encoders get ◀ ▶ buttons (one click of a knob), a count to drag, and a spin rate; steppers
     move towards their target at the commanded speed; LED strings are drawn as they would light; a serial port
     loops its telegrams back to itself (TX → RX, on by default) and shows how many were sent, good and bad; the web
     server's page is served on this computer (http://127.0.0.1, on port 8080 if the object's port can't be used),
     with a link in the simulation panel; so is the OPC UA server (opc.tcp://127.0.0.1:4840/, or 4841–4849), whose
-    address the panel shows.
+    address the panel shows, and the Modbus server (127.0.0.1:502, or 5020–5029 when 502 needs administrator
+    rights). Modbus clients connect from this computer, so a simulated client can already talk to the real device.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
@@ -410,7 +431,9 @@ crates/
     stdfb.rs     TON/TOF/TP, CTU/CTD/CTUD, R_TRIG/F_TRIG
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
+    modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
+  plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
   plc-compiler/  project → VM program
     parser.rs    ST parser
     compile.rs   types, memory layout, block signatures, debug info

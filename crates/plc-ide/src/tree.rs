@@ -82,7 +82,7 @@ fn program_blocks(ui: &mut egui::Ui, app: &mut App) {
                         let fb = b.name.clone();
                         let name = app.project.free_name(&format!("{fb}_DB"));
                         let num = app.project.free_number(BlockType::Db, 1);
-                        let new = app.project.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb, start: Vec::new(), web: None, opcua: None }));
+                        let new = app.project.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb, start: Vec::new(), web: None, opcua: None, modbus: None }));
                         app.mark_discrete();
                         app.open_tab(Tab::Block(new));
                     }

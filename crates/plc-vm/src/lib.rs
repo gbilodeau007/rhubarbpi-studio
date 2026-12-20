@@ -18,6 +18,7 @@ pub mod stdfb;
 pub mod vm;
 pub mod web;
 pub mod opcua;
+pub mod modbus;
 
 pub use ops::*;
 pub use plc::{Mode, Plc, PlcFault};

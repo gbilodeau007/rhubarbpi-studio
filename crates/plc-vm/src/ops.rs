@@ -167,6 +167,10 @@ pub enum StdFb {
     Clock,
     /// Technology object: OPC UA server (Raspberry Pi).
     OpcUa,
+    /// Technology object: Modbus TCP server (Raspberry Pi).
+    ModbusServer,
+    /// Technology object: Modbus TCP client (Raspberry Pi).
+    ModbusClient,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

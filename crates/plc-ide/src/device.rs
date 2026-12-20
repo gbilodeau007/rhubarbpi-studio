@@ -38,6 +38,16 @@ pub fn opcua_problem(info: &DeviceInfo) -> Option<String> {
     })
 }
 
+/// Why a device can't run a program's Modbus server or clients, if it can't: a Pico.
+pub fn modbus_problem(info: &DeviceInfo) -> Option<String> {
+    (info.family == 1).then(|| {
+        format!(
+            "This program has a Modbus TCP server or client (TPO_ModbusServer, TPO_ModbusClient), which run only on a Raspberry Pi; the device is a Pico ({}).",
+            info.runtime
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tcp { host: String, port: u16 },
@@ -730,5 +740,7 @@ mod web_tests {
         assert!(web_server_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi", 0)).is_none());
         assert!(opcua_problem(&info("RhubarbPi Studio runtime 0.3.0 for Raspberry Pi Pico W (RP2040)", 1)).is_some());
         assert!(opcua_problem(&info("RhubarbPi Studio runtime 0.5.0 for Raspberry Pi", 0)).is_none());
+        assert!(modbus_problem(&info("RhubarbPi Studio runtime 0.5.0 for Raspberry Pi Pico (RP2040)", 1)).is_some());
+        assert!(modbus_problem(&info("RhubarbPi Studio runtime 0.6.0 for Raspberry Pi", 0)).is_none());
     }
 }

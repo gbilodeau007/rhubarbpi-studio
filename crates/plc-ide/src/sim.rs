@@ -41,6 +41,8 @@ pub struct Sim {
     pub web: Option<crate::sim_web::SimWeb>,
     /// The OPC UA server, served on this computer.
     pub opcua: Option<crate::sim_opcua::SimOpcUa>,
+    /// The Modbus server (on this computer) and clients (from this computer).
+    pub modbus: Option<crate::sim_modbus::SimModbus>,
 }
 
 /// A serial port in the simulation. With loopback on, its telegrams come back to it,
@@ -125,6 +127,7 @@ impl Sim {
             serial: Vec::new(),
             web: None,
             opcua: None,
+            modbus: None,
         };
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
             s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
@@ -136,6 +139,9 @@ impl Sim {
                 .collect();
             s.web = image.web.map(crate::sim_web::SimWeb::start);
             s.opcua = image.opcua.map(|o| crate::sim_opcua::SimOpcUa::start(o, &project.name));
+            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() {
+                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients));
+            }
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
@@ -163,9 +169,10 @@ impl Sim {
         let period = self.period_ms;
         let inputs = self.plc.vm.mem[I_START as usize..(I_START + I_SIZE) as usize].to_vec();
         let loopback: Vec<(u8, bool)> = self.serial.iter().map(|p| (p.point.gpio, p.loopback)).collect();
-        // Frees the web and OPC UA servers' ports for the new program.
+        // Frees the web, OPC UA and Modbus servers' ports for the new program.
         self.web = None;
         self.opcua = None;
+        self.modbus = None;
         *self = Sim::with_inputs(compiled, project, Some(inputs));
         self.period_ms = period;
         for p in &mut self.serial {
@@ -279,6 +286,9 @@ impl Sim {
         if let Some(o) = &self.opcua {
             o.exchange(&mut self.plc.vm.mem, running);
         }
+        if let Some(m) = &self.modbus {
+            m.serve(ctx, &mut self.plc.vm.mem, running);
+        }
         if !running {
             return;
         }
@@ -291,6 +301,10 @@ impl Sim {
             }
             if let Some(o) = &self.opcua {
                 plc_vm::opcua::network(&mut self.plc.vm.mem, &o.server, o.up(), 0x7F00_0001);
+            }
+            if let Some((cfg, _)) = self.modbus.as_ref().and_then(|m| m.server.as_ref()) {
+                let up = self.modbus.as_ref().is_some_and(|m| m.server_up());
+                plc_vm::modbus::server_network(&mut self.plc.vm.mem, cfg, up, 0x7F00_0001);
             }
             self.serial_inputs(self.next_cycle);
             let t = Instant::now();
@@ -446,6 +460,34 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                 }
             }
         });
+    }
+    if let Some(m) = &sim.modbus {
+        if let Some(addr) = m.server_address() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("🔗 Modbus server:");
+                match addr {
+                    Ok(a) => {
+                        let mut text = a.clone();
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0)).on_hover_text(
+                            "Connect a Modbus TCP client (a SCADA, mbpoll, QModMaster…) to this address. Served on this computer only; port 502 needs administrator rights, so the simulation may use 5020 or the next free port.",
+                        );
+                        if ui.small_button("📋").on_hover_text("Copy").clicked() {
+                            ui.ctx().copy_text(a);
+                        }
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(format!("not served: {e}")).color(pal.warning));
+                    }
+                }
+            });
+        }
+        for (i, c) in m.clients.iter().enumerate() {
+            let last = c.last.lock().map(|s| s.clone()).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("🔗 Modbus client {} → {}:", i + 1, c.host)).on_hover_text("The simulation connects from this computer, so the server must be reachable from here.");
+                ui.label(RichText::new(last).weak());
+            });
+        }
     }
     if let Some(w) = &sim.web {
         ui.horizontal_wrapped(|ui| {

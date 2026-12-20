@@ -12,6 +12,7 @@ plc-link = { path = "../plc-link", features = ["std"] }
 plc-core = { version = "0.5.0", path = "../plc-core" }
 plc-vm = { version = "0.5.0", path = "../plc-vm" }
 plc-opcua = { path = "../plc-opcua" }
+plc-modbus = { path = "../plc-modbus" }
 rfd = "0.18.0"
 serde_json = "1.0.157"
 serialport = { version = "4.10", default-features = false }

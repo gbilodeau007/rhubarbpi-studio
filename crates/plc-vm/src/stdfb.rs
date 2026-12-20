@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 19] = [
+    pub const ALL: [StdFb; 21] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -208,6 +208,8 @@ impl StdFb {
         StdFb::WebServer,
         StdFb::Clock,
         StdFb::OpcUa,
+        StdFb::ModbusServer,
+        StdFb::ModbusClient,
     ];
 
     pub fn name(self) -> &'static str {
@@ -232,6 +234,8 @@ impl StdFb {
             StdFb::WebServer => "TPO_WebServer",
             StdFb::Clock => "SYS$CLOCK",
             StdFb::OpcUa => "TPO_OPCUA",
+            StdFb::ModbusServer => "TPO_ModbusServer",
+            StdFb::ModbusClient => "TPO_ModbusClient",
         }
     }
 
@@ -256,6 +260,8 @@ impl StdFb {
             StdFb::WebServer => crate::web::SIZE,
             StdFb::Clock => 16,
             StdFb::OpcUa => crate::opcua::SIZE,
+            StdFb::ModbusServer => crate::modbus::SERVER_SIZE,
+            StdFb::ModbusClient => crate::modbus::CLIENT_SIZE,
         }
     }
 
@@ -277,6 +283,8 @@ impl StdFb {
             StdFb::Serial => crate::serial::FIELDS,
             StdFb::WebServer => crate::web::FIELDS,
             StdFb::OpcUa => crate::opcua::FIELDS,
+            StdFb::ModbusServer => crate::modbus::SERVER_FIELDS,
+            StdFb::ModbusClient => crate::modbus::CLIENT_FIELDS,
         }
     }
 
@@ -293,7 +301,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient => "Enable",
             StdFb::System | StdFb::Clock => "",
         }
     }
@@ -308,7 +316,8 @@ impl StdFb {
             StdFb::EncPos => "Homed",
             StdFb::NeoPixel => "Active",
             StdFb::Serial => "Valid",
-            StdFb::WebServer | StdFb::OpcUa => "Active",
+            StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer => "Active",
+            StdFb::ModbusClient => "Connected",
             _ => "Q",
         }
     }
@@ -367,6 +376,8 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::WebServer => crate::web::execute(m, at, now),
         StdFb::Clock => clock(m, at, now),
         StdFb::OpcUa => crate::opcua::execute(m, at, now),
+        StdFb::ModbusServer => crate::modbus::server_execute(m, at, now),
+        StdFb::ModbusClient => crate::modbus::client_execute(m, at, now),
     }
 }
 

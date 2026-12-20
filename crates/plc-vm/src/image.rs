@@ -20,6 +20,10 @@ const SECTION_WEB: u8 = 0x57;
 const SECTION_FIXED_IP: u8 = 0x49;
 /// Tag of the optional OPC UA server section (runtimes before 0.5 stop reading at it).
 const SECTION_OPCUA: u8 = 0x4F;
+/// Tag of the optional Modbus server section (runtimes before 0.6 stop reading at it).
+const SECTION_MODBUS_SERVER: u8 = 0x4D;
+/// Tag of a Modbus client section, one per client.
+const SECTION_MODBUS_CLIENT: u8 = 0x43;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +97,10 @@ pub struct Image {
     pub web: Option<crate::web::WebServer>,
     /// The program's OPC UA server (TPO_OPCUA), if it has one.
     pub opcua: Option<crate::opcua::OpcUaServer>,
+    /// The program's Modbus server (TPO_ModbusServer), if it has one.
+    pub modbus_server: Option<crate::modbus::ModbusServer>,
+    /// The program's Modbus clients (TPO_ModbusClient).
+    pub modbus_clients: Vec<crate::modbus::ModbusClient>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -572,6 +580,29 @@ impl Image {
                 w.u8(t.writable as u8);
             }
         }
+        if let Some(s) = &self.modbus_server {
+            w.u8(SECTION_MODBUS_SERVER);
+            w.u32(s.addr);
+            w.u16(s.port);
+            w.u32(s.hold.0);
+            w.u32(s.hold.1);
+            w.u8(s.high_first as u8);
+            put_spans(&mut w, &s.spans);
+        }
+        for c in &self.modbus_clients {
+            w.u8(SECTION_MODBUS_CLIENT);
+            w.u32(c.addr);
+            w.str(&c.host);
+            w.u8(c.high_first as u8);
+            w.u32(c.jobs.len() as u32);
+            for j in &c.jobs {
+                w.u8(j.kind.code());
+                w.u16(j.remote);
+                w.u16(j.count);
+                w.u32(j.local);
+                put_spans(&mut w, &j.spans);
+            }
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -699,6 +730,8 @@ impl Image {
         }
         let mut web = None;
         let mut opcua = None;
+        let mut modbus_server = None;
+        let mut modbus_clients = Vec::new();
         while r.remaining() > 0 {
             match r.u8()? {
                 SECTION_WEB => {
@@ -754,13 +787,71 @@ impl Image {
                     }
                     opcua = Some(crate::opcua::OpcUaServer { addr, port, security, user, password, tags });
                 }
+                SECTION_MODBUS_SERVER => {
+                    let addr = r.u32()?;
+                    let port = r.u16()?;
+                    let hold = (r.u32()?, r.u32()?);
+                    let high_first = r.u8()? != 0;
+                    let spans = get_spans(&mut r)?;
+                    if addr / 8 + crate::modbus::SERVER_SIZE > stack_base || hold.0.saturating_add(hold.1) > stack_base {
+                        return Err(ImageError::BadValue("Modbus server address"));
+                    }
+                    modbus_server = Some(crate::modbus::ModbusServer { addr, port, hold, high_first, spans });
+                }
+                SECTION_MODBUS_CLIENT => {
+                    use crate::modbus::{Job, JobKind};
+                    let addr = r.u32()?;
+                    let host = r.str()?;
+                    let high_first = r.u8()? != 0;
+                    let n = r.u32()? as usize;
+                    let mut jobs = Vec::with_capacity(n.min(crate::modbus::MAX_JOBS));
+                    for _ in 0..n {
+                        let kind = JobKind::from_code(r.u8()?).ok_or(ImageError::BadValue("Modbus job"))?;
+                        let (remote, count, local) = (r.u16()?, r.u16()?, r.u32()?);
+                        let spans = get_spans(&mut r)?;
+                        let end = match () {
+                            _ if !kind.bits() => local as u64 + 16 * count as u64,
+                            _ if local / 8 >= crate::layout::DB_START => local as u64 + 8 * count as u64,
+                            _ => local as u64 + count as u64,
+                        };
+                        if count == 0 || count > kind.max_count() || end > 8 * stack_base as u64 || (!kind.bits() && local % 8 != 0) {
+                            return Err(ImageError::BadValue("Modbus job"));
+                        }
+                        jobs.push(Job { kind, remote, count, local, spans });
+                    }
+                    if addr / 8 + crate::modbus::CLIENT_SIZE > stack_base || modbus_clients.len() >= crate::modbus::MAX_CLIENTS {
+                        return Err(ImageError::BadValue("Modbus client"));
+                    }
+                    modbus_clients.push(crate::modbus::ModbusClient { addr, host, high_first, jobs });
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients })
     }
+}
+
+fn put_spans(w: &mut Writer, spans: &[crate::modbus::Span]) {
+    w.u32(spans.len() as u32);
+    for &(start, n) in spans {
+        w.u16(start);
+        w.u8(n);
+    }
+}
+
+fn get_spans(r: &mut Reader) -> Result<Vec<crate::modbus::Span>, ImageError> {
+    let n = r.u32()? as usize;
+    let mut spans = Vec::with_capacity(n.min(r.remaining() / 3));
+    for _ in 0..n {
+        let s = (r.u16()?, r.u8()?);
+        if !matches!(s.1, 2 | 4) || spans.last().is_some_and(|l: &crate::modbus::Span| l.0 as u32 + l.1 as u32 > s.0 as u32) {
+            return Err(ImageError::BadValue("Modbus word order"));
+        }
+        spans.push(s);
+    }
+    Ok(spans)
 }
 
 /// The checksum stored at the end of an encoded image; identifies the program.

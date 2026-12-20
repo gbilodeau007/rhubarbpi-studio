@@ -818,6 +818,189 @@ fn opcua_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::opcua::OpcUa
     }))
 }
 
+/// One value in memory, for Modbus word order: its byte address, its size, and
+/// whether it is a Bool (a byte, bit 0, outside the I/Q/M areas).
+#[derive(Debug, Clone, Copy)]
+struct Leaf {
+    at: u32,
+    size: u32,
+    bool: bool,
+}
+
+/// The elementary values of a type placed at byte `base`.
+fn leaves(ty: &CType, layouts: &[Layout], base: u32, out: &mut Vec<Leaf>) {
+    match ty {
+        CType::Elem(_) => {
+            if let Some(t) = ty.vm_ty() {
+                out.push(Leaf { at: base, size: t.bytes(), bool: t == Ty::Bool });
+            }
+        }
+        CType::Array { lo, hi, elem } => {
+            let st = stride(elem, layouts);
+            for i in 0..=(hi - lo) as u32 {
+                leaves(elem, layouts, base + i * st, out);
+            }
+        }
+        CType::Struct(id) | CType::Fb(FbKind::User(id)) => {
+            for f in &layouts[*id].fields {
+                if f.is_ptr {
+                    out.push(Leaf { at: base + f.offset, size: 4, bool: false });
+                } else {
+                    leaves(&f.ty, layouts, base + f.offset, out);
+                }
+            }
+        }
+        CType::Fb(FbKind::Std(fb)) => {
+            for &(_, t, off, _) in fb.fields() {
+                out.push(Leaf { at: base + off, size: t.bytes(), bool: t == Ty::Bool });
+            }
+        }
+        CType::AnyInt | CType::AnyReal => {}
+    }
+}
+
+/// The memory area holding byte `byte`, as (first byte, end byte), with its values:
+/// the PLC tags placed in an I/Q/M area, or the members of a DB.
+fn area_of(p: &Project, c: &Compiled, byte: u32) -> Option<(u32, u32, Vec<Leaf>)> {
+    let mut out = Vec::new();
+    for (start, size) in [(I_START, I_SIZE), (Q_START, Q_SIZE), (M_START, M_SIZE)] {
+        if (start..start + size).contains(&byte) {
+            for t in &p.tags {
+                if let Some(g) = c.globals.get(&t.name.to_ascii_lowercase())
+                    && g.addr % 8 == 0
+                    && (start..start + size).contains(&(g.addr / 8))
+                {
+                    leaves(&g.ty, &c.layouts, g.addr / 8, &mut out);
+                }
+            }
+            return Some((start, start + size, out));
+        }
+    }
+    let g = c.globals.values().filter(|g| g.addr >= bits(DB_START) && g.addr % 8 == 0).find(|g| {
+        let at = g.addr / 8;
+        (at..at + size_align(&g.ty, &c.layouts).0).contains(&byte)
+    })?;
+    let at = g.addr / 8;
+    leaves(&g.ty, &c.layouts, at, &mut out);
+    Some((at, at + size_align(&g.ty, &c.layouts).0, out))
+}
+
+/// The 32- and 64-bit values lying wholly in the bytes `lo..hi`, as register spans
+/// counted from `lo` (overlapping ones, from tags that share memory, left out).
+fn spans_in(values: &[Leaf], lo: u32, hi: u32) -> Vec<plc_vm::modbus::Span> {
+    let mut v: Vec<&Leaf> = values.iter().filter(|l| matches!(l.size, 4 | 8) && l.at >= lo && l.at + l.size <= hi && (l.at - lo).is_multiple_of(2)).collect();
+    v.sort_by_key(|l| l.at);
+    let mut out: Vec<plc_vm::modbus::Span> = Vec::new();
+    for l in v {
+        let reg = (l.at - lo) / 2;
+        if reg + l.size / 2 > 0x1_0000 {
+            break;
+        }
+        if out.last().is_none_or(|s| s.0 as u32 + s.1 as u32 <= reg) {
+            out.push((reg as u16, (l.size / 2) as u8));
+        }
+    }
+    out
+}
+
+/// The program's Modbus server: its port and holding registers, resolved.
+fn modbus_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::modbus::ModbusServer>, String> {
+    let Some(b) = p.modbus_servers().into_iter().next() else { return Ok(None) };
+    let err = |m: String| format!("\"{}\": {m}", b.name);
+    let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+    let fb = StdFb::ModbusServer;
+    let port = start_int(c, fb, base, "Port");
+    let hold_db = start_int(c, fb, base, "HoldDB");
+    let hold = if hold_db == 0 {
+        (M_START, M_SIZE)
+    } else {
+        let d = p.db_by_number(hold_db).filter(|d| matches!(d.kind, BlockKind::Db(DataBlock::Global { .. })));
+        let d = d.ok_or_else(|| err(format!("HoldDB: DB{hold_db} is not a global DB")))?;
+        let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{hold_db} is not compiled")))?;
+        (g.addr / 8, size_align(&g.ty, &c.layouts).0)
+    };
+    let (_, _, values) = area_of(p, c, hold.0).unwrap_or((0, 0, Vec::new()));
+    Ok(Some(plc_vm::modbus::ModbusServer {
+        addr: base,
+        port: u16::try_from(port).ok().filter(|p| *p != 0).ok_or_else(|| err(format!("Port {port} must be 1 to 65535")))?,
+        hold,
+        high_first: start_int(c, fb, base, "WordOrder") == 0,
+        spans: spans_in(&values, hold.0, hold.0 + hold.1),
+    }))
+}
+
+/// The program's Modbus clients: their servers and jobs, resolved.
+fn modbus_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::modbus::ModbusClient>, String> {
+    use plc_core::project::ModbusFunction as F;
+    use plc_vm::modbus::{Job, JobKind};
+    let mut out = Vec::new();
+    for b in p.modbus_clients() {
+        let err = |m: String| format!("\"{}\": {m}", b.name);
+        let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let empty = plc_core::project::ModbusClientSettings::default();
+        let cfg = db.modbus().unwrap_or(&empty);
+        let host = cfg.host.trim().to_string();
+        if host.is_empty() {
+            return Err(err("no server set".into()));
+        }
+        let mut jobs = Vec::new();
+        for (i, j) in cfg.jobs.iter().enumerate() {
+            let err = |m: String| err(format!("job {}: {m}", i + 1));
+            let kind = match j.function {
+                F::ReadCoils => JobKind::ReadCoils,
+                F::ReadDiscreteInputs => JobKind::ReadDiscreteInputs,
+                F::ReadHoldingRegisters => JobKind::ReadHoldingRegisters,
+                F::ReadInputRegisters => JobKind::ReadInputRegisters,
+                F::WriteCoils => JobKind::WriteCoils,
+                F::WriteHoldingRegisters => JobKind::WriteHoldingRegisters,
+            };
+            if j.count == 0 || j.count > kind.max_count() {
+                return Err(err(format!("count {} must be 1 to {}", j.count, kind.max_count())));
+            }
+            if j.address as u32 + j.count as u32 > 0x1_0000 {
+                return Err(err("goes past address 65535".into()));
+            }
+            let operand = j.operand.trim();
+            let (addr, ty) = c.resolve(operand, None).map_err(|e| err(format!("{operand}: {e}")))?;
+            let (lo, hi, values) = area_of(p, c, addr / 8).ok_or_else(|| err(format!("{operand} is not in the I, Q, M area or a DB")))?;
+            let n = j.count as u32;
+            let job = if kind.bits() {
+                if ty != CType::BOOL {
+                    return Err(err(format!("{operand} is a {}; coils and discrete inputs go to Bools", ty.name(&c.layouts))));
+                }
+                if addr / 8 < DB_START {
+                    // Bit-addressed: consecutive bits.
+                    if addr + n > bits(hi) {
+                        return Err(err(format!("{n} bits from {operand} go past the end of its area")));
+                    }
+                    Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
+                } else {
+                    // In a DB a Bool takes a byte: consecutive Bool members or array elements.
+                    let at = addr / 8;
+                    let all_bools = (at..at + n).all(|b| values.iter().any(|l| l.bool && l.at == b));
+                    if !all_bools {
+                        return Err(err(format!("the {n} bytes from {operand} are not all Bools of its DB")));
+                    }
+                    Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
+                }
+            } else {
+                if ty == CType::BOOL {
+                    return Err(err(format!("{operand} is a Bool; registers go to words or larger values")));
+                }
+                let at = addr / 8;
+                if at + 2 * n > hi {
+                    return Err(err(format!("{n} registers ({} bytes) from {operand} go past the end of its {}", 2 * n, if lo >= DB_START { "DB" } else { "area" })));
+                }
+                Job { kind, remote: j.address, count: j.count, local: addr, spans: spans_in(&values, at, at + 2 * n) }
+            };
+            jobs.push(job);
+        }
+        out.push(plc_vm::modbus::ModbusClient { addr: base, host, high_first: start_int(c, StdFb::ModbusClient, base, "WordOrder") == 0, jobs });
+    }
+    Ok(out)
+}
+
 /// Builds the image sent to a device: the compiled program and the GPIO mapping.
 pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, String> {
     use plc_core::io::{Family, IoMode, Pull};
@@ -862,6 +1045,8 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
     Ok(plc_vm::image::Image {
         web: web_server(p, c)?,
         opcua: opcua_server(p, c)?,
+        modbus_server: modbus_server(p, c)?,
+        modbus_clients: modbus_clients(p, c)?,
         name: p.name.clone(),
         family: match p.device.family() {
             Family::RaspberryPi => img::Family::RaspberryPi,

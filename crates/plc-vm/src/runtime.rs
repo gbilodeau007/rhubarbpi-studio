@@ -183,6 +183,9 @@ pub struct Runtime {
     pub web: Option<crate::web::WebServer>,
     /// The program's OPC UA server, if it has one.
     pub opcua: Option<crate::opcua::OpcUaServer>,
+    /// The program's Modbus server and clients, if it has them.
+    pub modbus_server: Option<crate::modbus::ModbusServer>,
+    pub modbus_clients: alloc::vec::Vec<crate::modbus::ModbusClient>,
     /// Whether the OPC UA server listens, and the IPv4 address, as last reported.
     opcua_net: (bool, u32),
     /// Whether the device is on the network, and its IPv4 address (0 = unknown), as
@@ -196,8 +199,21 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, web, opcua, .. } = image;
-        Ok(Runtime { plc: Plc::new(program), io, name, id, period_ms: 10, next_cycle: 0, web, opcua, net: (false, 0), opcua_net: (false, 0) })
+        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, .. } = image;
+        Ok(Runtime {
+            plc: Plc::new(program),
+            io,
+            name,
+            id,
+            period_ms: 10,
+            next_cycle: 0,
+            web,
+            opcua,
+            modbus_server,
+            modbus_clients,
+            net: (false, 0),
+            opcua_net: (false, 0),
+        })
     }
 
     pub fn program(&self) -> &Program {

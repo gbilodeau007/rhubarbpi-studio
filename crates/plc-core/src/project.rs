@@ -449,7 +449,104 @@ pub enum DataBlock {
         /// A TPO_OPCUA's tags and login.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opcua: Option<OpcUaSettings>,
+        /// A TPO_ModbusClient's server and jobs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modbus: Option<ModbusClientSettings>,
     },
+}
+
+/// What a TPO_ModbusClient connects to, and what it reads and writes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ModbusClientSettings {
+    /// The server's IPv4 address or host name.
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub jobs: Vec<ModbusJob>,
+}
+
+/// One request of a Modbus client, run every round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModbusJob {
+    pub function: ModbusFunction,
+    /// The first coil or register on the server, counted from 0 (register 40001 is 0).
+    #[serde(default)]
+    pub address: u16,
+    /// Coils or registers.
+    pub count: u16,
+    /// Where the values come from or go: a tag, address or DB member, as in watch
+    /// tables. Bool for coils and discrete inputs; a word or larger for registers.
+    #[serde(default)]
+    pub operand: String,
+}
+
+impl Default for ModbusJob {
+    fn default() -> Self {
+        ModbusJob { function: ModbusFunction::ReadHoldingRegisters, address: 0, count: 1, operand: String::new() }
+    }
+}
+
+/// What a Modbus job does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModbusFunction {
+    ReadCoils,
+    ReadDiscreteInputs,
+    ReadHoldingRegisters,
+    ReadInputRegisters,
+    WriteCoils,
+    WriteHoldingRegisters,
+}
+
+impl ModbusFunction {
+    pub const ALL: [ModbusFunction; 6] = [
+        ModbusFunction::ReadCoils,
+        ModbusFunction::ReadDiscreteInputs,
+        ModbusFunction::ReadHoldingRegisters,
+        ModbusFunction::ReadInputRegisters,
+        ModbusFunction::WriteCoils,
+        ModbusFunction::WriteHoldingRegisters,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ModbusFunction::ReadCoils => "Read coils (FC 1)",
+            ModbusFunction::ReadDiscreteInputs => "Read discrete inputs (FC 2)",
+            ModbusFunction::ReadHoldingRegisters => "Read holding registers (FC 3)",
+            ModbusFunction::ReadInputRegisters => "Read input registers (FC 4)",
+            ModbusFunction::WriteCoils => "Write coils (FC 15, 5)",
+            ModbusFunction::WriteHoldingRegisters => "Write holding registers (FC 16, 6)",
+        }
+    }
+
+    /// Coils or discrete inputs (bits), rather than registers.
+    pub fn bits(self) -> bool {
+        matches!(self, ModbusFunction::ReadCoils | ModbusFunction::ReadDiscreteInputs | ModbusFunction::WriteCoils)
+    }
+
+    pub fn writes(self) -> bool {
+        matches!(self, ModbusFunction::WriteCoils | ModbusFunction::WriteHoldingRegisters)
+    }
+
+    /// Most coils or registers one request moves.
+    pub fn max_count(self) -> u16 {
+        match self {
+            ModbusFunction::ReadCoils | ModbusFunction::ReadDiscreteInputs => 2000,
+            ModbusFunction::ReadHoldingRegisters | ModbusFunction::ReadInputRegisters => 125,
+            ModbusFunction::WriteCoils => 1968,
+            ModbusFunction::WriteHoldingRegisters => 123,
+        }
+    }
+
+    /// The conventional number of item 0 in documentation: coil 00001, discrete input
+    /// 10001, input register 30001, holding register 40001.
+    pub fn first_number(self) -> u32 {
+        match self {
+            ModbusFunction::ReadCoils | ModbusFunction::WriteCoils => 1,
+            ModbusFunction::ReadDiscreteInputs => 10_001,
+            ModbusFunction::ReadInputRegisters => 30_001,
+            ModbusFunction::ReadHoldingRegisters | ModbusFunction::WriteHoldingRegisters => 40_001,
+        }
+    }
 }
 
 /// What a TPO_OPCUA shows, and the login clients need.
@@ -555,7 +652,16 @@ impl DataBlock {
         let tpo = crate::tpo::TpoType::from_fb(fb);
         let web = (tpo == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
         let opcua = (tpo == Some(crate::tpo::TpoType::OpcUa)).then(OpcUaSettings::default);
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua }
+        let modbus = (tpo == Some(crate::tpo::TpoType::ModbusClient)).then(ModbusClientSettings::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus }
+    }
+
+    /// The server and jobs of a TPO_ModbusClient.
+    pub fn modbus(&self) -> Option<&ModbusClientSettings> {
+        match self {
+            DataBlock::Instance { modbus, .. } => modbus.as_ref(),
+            _ => None,
+        }
     }
 
     /// The tags and login of a TPO_OPCUA.
@@ -800,12 +906,15 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb, web, opcua, .. }) => {
+                BlockKind::Db(DataBlock::Instance { fb, web, opcua, modbus, .. }) => {
                     if fb == old {
                         *fb = new.to_string();
                     }
                     for t in web.iter_mut().flat_map(|w| w.tags.iter_mut()).chain(opcua.iter_mut().flat_map(|o| o.tags.iter_mut())) {
                         fix_text(&mut t.operand);
+                    }
+                    for j in modbus.iter_mut().flat_map(|m| m.jobs.iter_mut()) {
+                        fix_text(&mut j.operand);
                     }
                 }
                 BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
@@ -920,6 +1029,16 @@ impl Project {
     /// The TPO_OPCUA instance DBs.
     pub fn opcua_servers(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::OpcUa))).collect()
+    }
+
+    /// The TPO_ModbusServer instance DBs.
+    pub fn modbus_servers(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::ModbusServer))).collect()
+    }
+
+    /// The TPO_ModbusClient instance DBs.
+    pub fn modbus_clients(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::ModbusClient))).collect()
     }
 
     /// The DB with this number.

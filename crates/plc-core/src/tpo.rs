@@ -28,6 +28,10 @@ pub enum TpoType {
     WebServer,
     /// OPC UA server: tags for SCADA, HMIs and other PLCs (Raspberry Pi).
     OpcUa,
+    /// Modbus TCP server (slave): other devices read and write the PLC's areas (Raspberry Pi).
+    ModbusServer,
+    /// Modbus TCP client (master): reads and writes another device (Raspberry Pi).
+    ModbusClient,
 }
 
 /// One configuration value of a TPO.
@@ -260,6 +264,46 @@ const OPCUA_OUTPUTS: &[TpoPin] = &[
     pin("Writes", "DInt", "Values changed by clients."),
     pin("Address", "DWord", "The device's IPv4 address, e.g. 16#C0A80105 = 192.168.1.5; 0 while not on the network."),
 ];
+const WORD_ORDER: TpoParam = TpoParam {
+    name: "WordOrder",
+    data_type: "Int",
+    default: "0",
+    unit: "",
+    help: "How 32- and 64-bit values (DInt, Real, DWord, Time, LReal…) are split into registers: high word first, as most devices expect, or low word first.",
+    options: &["High word first", "Low word first"],
+};
+const MBSERVER_PARAMS: &[TpoParam] = &[
+    param("Port", "Int", "502", "TCP", "TCP port of the server: 502 is the Modbus default (the runtime needs to run as root for it, which it does as a service)."),
+    param("HoldDB", "Int", "0", "DB", "Global DB whose words are the holding registers: register 0 is its first word, register 1 the next. None: the memory words %MW0, %MW2…"),
+    WORD_ORDER,
+];
+const MBSERVER_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: clients can write coils and holding registers. FALSE: they can still read; writes get exception 6 (busy).")];
+const MBSERVER_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the server listens on the network."),
+    pin("Written", "Bool", "TRUE for one call after a client wrote coils or registers."),
+    pin("Requests", "DInt", "Requests answered."),
+    pin("Writes", "DInt", "Write requests carried out."),
+    pin("Address", "DWord", "The device's IPv4 address, e.g. 16#C0A80105 = 192.168.1.5; 0 while not listening."),
+];
+const MBCLIENT_PARAMS: &[TpoParam] = &[
+    param("Port", "Int", "502", "TCP", "TCP port of the server (the other device): 502 is the Modbus default."),
+    param("UnitId", "Int", "1", "", "Unit identifier sent with each request, 0 to 255. Most devices ignore it; gateways to Modbus RTU use it as the slave address."),
+    param("Interval", "DInt", "100", "ms", "Time between rounds of jobs. 0: one round for each rising edge of Req."),
+    param("Timeout", "DInt", "1000", "ms", "How long to wait for each answer (10 to 60000)."),
+    WORD_ORDER,
+];
+const MBCLIENT_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: connect and run the jobs (in RUN). FALSE: disconnect."),
+    pin("Req", "Bool", "With Interval 0: a rising edge runs the jobs once."),
+];
+const MBCLIENT_OUTPUTS: &[TpoPin] = &[
+    pin("Connected", "Bool", "TRUE when enabled and connected to the server."),
+    pin("Done", "Bool", "TRUE for one call after a round of jobs succeeded."),
+    pin("Error", "Bool", "TRUE while the last round failed: see Status."),
+    pin("Status", "DWord", "0 OK. 1 to 255: exception from the server (1 illegal function, 2 illegal data address, 3 illegal data value, 6 busy). 16#8001 cannot connect, 16#8002 no answer within Timeout, 16#8003 connection closed, 16#8004 bad answer, 16#8005 host name not found."),
+    pin("Rounds", "DInt", "Rounds of jobs that succeeded."),
+    pin("Errors", "DInt", "Rounds that failed."),
+];
 const WEB_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the page works. FALSE: it says the server is off, and refuses changes.")];
 const WEB_OUTPUTS: &[TpoPin] = &[
     pin("Active", "Bool", "TRUE when enabled and the device is on the network."),
@@ -270,7 +314,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 9] = [
+    pub const ALL: [TpoType; 11] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -280,6 +324,8 @@ impl TpoType {
         TpoType::Serial,
         TpoType::WebServer,
         TpoType::OpcUa,
+        TpoType::ModbusServer,
+        TpoType::ModbusClient,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -287,7 +333,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -309,6 +355,8 @@ impl TpoType {
             TpoType::Serial => "TPO_Serial",
             TpoType::WebServer => "TPO_WebServer",
             TpoType::OpcUa => "TPO_OPCUA",
+            TpoType::ModbusServer => "TPO_ModbusServer",
+            TpoType::ModbusClient => "TPO_ModbusClient",
         }
     }
 
@@ -327,6 +375,8 @@ impl TpoType {
             TpoType::Serial => "Serial communication (RS232)",
             TpoType::WebServer => "Web server",
             TpoType::OpcUa => "OPC UA server",
+            TpoType::ModbusServer => "Modbus TCP server (slave)",
+            TpoType::ModbusClient => "Modbus TCP client (master)",
         }
     }
 
@@ -342,6 +392,8 @@ impl TpoType {
             TpoType::Serial => "Serial",
             TpoType::WebServer => "Web",
             TpoType::OpcUa => "OPCUA",
+            TpoType::ModbusServer => "MBServer",
+            TpoType::ModbusClient => "MBClient",
         }
     }
 
@@ -389,6 +441,20 @@ impl TpoType {
                  read and subscribe to; writable ones can be changed while the PLC is in RUN and Enable is TRUE. \
                  Values follow the PLC every 50 ms. Raspberry Pi only (and the simulator)."
             }
+            TpoType::ModbusServer => {
+                "Lets Modbus TCP clients (SCADA, HMIs, other PLCs, gateways) read and write the PLC, as a Siemens \
+                 MB_SERVER does: coils are the outputs %Q (coil 0 = %Q0.0), discrete inputs the inputs %I, input \
+                 registers the input words %IW, and holding registers the words of HoldDB (or %MW). Requests are \
+                 answered between two cycles; writes are taken in RUN while Enable is TRUE. Modbus has no login: use it \
+                 on a network you trust. Raspberry Pi only (and the simulator)."
+            }
+            TpoType::ModbusClient => {
+                "Reads and writes another Modbus TCP device (a drive, a meter, a remote I/O, another PLC), as a Siemens \
+                 MB_CLIENT does. List the jobs below: each reads or writes coils or registers of the server to or from \
+                 a tag or DB member. All jobs run one after the other every Interval ms (or once per rising edge of Req), \
+                 while the PLC is in RUN and Enable is TRUE. Raspberry Pi only (and the simulator, which connects from \
+                 this computer)."
+            }
         }
     }
 
@@ -403,6 +469,8 @@ impl TpoType {
             TpoType::Serial => SERIAL_PARAMS,
             TpoType::WebServer => WEB_PARAMS,
             TpoType::OpcUa => OPCUA_PARAMS,
+            TpoType::ModbusServer => MBSERVER_PARAMS,
+            TpoType::ModbusClient => MBCLIENT_PARAMS,
         }
     }
 
@@ -421,6 +489,8 @@ impl TpoType {
             TpoType::Serial => SERIAL_INPUTS,
             TpoType::WebServer => WEB_INPUTS,
             TpoType::OpcUa => OPCUA_INPUTS,
+            TpoType::ModbusServer => MBSERVER_INPUTS,
+            TpoType::ModbusClient => MBCLIENT_INPUTS,
         }
     }
 
@@ -435,6 +505,8 @@ impl TpoType {
             TpoType::Serial => SERIAL_OUTPUTS,
             TpoType::WebServer => WEB_OUTPUTS,
             TpoType::OpcUa => OPCUA_OUTPUTS,
+            TpoType::ModbusServer => MBSERVER_OUTPUTS,
+            TpoType::ModbusClient => MBCLIENT_OUTPUTS,
         }
     }
 
@@ -443,7 +515,14 @@ impl TpoType {
         match self {
             TpoType::Rfg => "Run",
             TpoType::RcServo | TpoType::Stepper => "Move",
-            TpoType::EncDial | TpoType::EncPos | TpoType::NeoPixel | TpoType::Serial | TpoType::WebServer | TpoType::OpcUa => "Enable",
+            TpoType::EncDial
+            | TpoType::EncPos
+            | TpoType::NeoPixel
+            | TpoType::Serial
+            | TpoType::WebServer
+            | TpoType::OpcUa
+            | TpoType::ModbusServer
+            | TpoType::ModbusClient => "Enable",
         }
     }
 
@@ -456,7 +535,8 @@ impl TpoType {
             TpoType::EncPos => "Homed",
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
-            TpoType::WebServer | TpoType::OpcUa => "Active",
+            TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer => "Active",
+            TpoType::ModbusClient => "Connected",
         }
     }
 
@@ -482,6 +562,10 @@ impl TpoType {
             ),
             TpoType::WebServer => format!("\"{instance}\"(Enable := TRUE, Active => \"Web_OK\");"),
             TpoType::OpcUa => format!("\"{instance}\"(Enable := TRUE, Active => \"OPCUA_OK\");"),
+            TpoType::ModbusServer => format!("\"{instance}\"(Enable := TRUE, Active => \"Modbus_OK\", Written => \"New_Setpoints\");"),
+            TpoType::ModbusClient => format!(
+                "// Runs the jobs every Interval ms; Error and Status say why a round failed:\n\"{instance}\"(Enable := TRUE, Connected => \"Drive_Online\",\n    Error => \"Drive_Comm_Error\", Status => \"Drive_Comm_Status\");"
+            ),
         }
     }
 }
@@ -490,7 +574,6 @@ impl TpoType {
 /// (block name, label). The fieldbus ones are for the Raspberry Pi.
 pub const PLANNED: &[(&str, &str)] = &[
     ("TPO_Profinet", "PROFINET device (Raspberry Pi)"),
-    ("TPO_ModbusTCP", "Modbus TCP server/client (Raspberry Pi)"),
     ("TPO_EtherNetIP", "EtherNet/IP adapter (Raspberry Pi)"),
 ];
 

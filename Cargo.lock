@@ -3356,6 +3356,7 @@ dependencies = [
  "plc-compiler",
  "plc-core",
  "plc-link",
+ "plc-modbus",
  "plc-opcua",
  "plc-vm",
  "rfd",
@@ -3367,6 +3368,13 @@ dependencies = [
 
 [[package]]
 name = "plc-link"
+version = "0.5.0"
+dependencies = [
+ "plc-vm",
+]
+
+[[package]]
+name = "plc-modbus"
 version = "0.5.0"
 dependencies = [
  "plc-vm",
@@ -3386,6 +3394,7 @@ name = "plc-runtime-pi"
 version = "0.5.0"
 dependencies = [
  "plc-link",
+ "plc-modbus",
  "plc-opcua",
  "plc-vm",
  "rppal",

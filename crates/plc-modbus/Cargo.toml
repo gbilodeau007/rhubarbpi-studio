@@ -1,0 +1,9 @@
+[package]
+name = "plc-modbus"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+description = "RhubarbPi Studio: Modbus TCP server and clients of a program (TPO_ModbusServer, TPO_ModbusClient)"
+
+[dependencies]
+plc-vm = { path = "../plc-vm" }
