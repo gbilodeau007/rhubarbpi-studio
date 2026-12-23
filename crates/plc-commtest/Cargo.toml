@@ -19,6 +19,6 @@ chrono = "0.4"
 anyhow = "1"
 plc-vm = { path = "../plc-vm" }
 plc-modbus = { path = "../plc-modbus" }
-fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.3" }
+fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.4" }
 pi_opcua = { git = "https://github.com/gbilodeau007/pi_opcua", tag = "v0.2.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

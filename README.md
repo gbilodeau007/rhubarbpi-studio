@@ -404,8 +404,11 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     default; set on the page) after the program is downloaded: name resolution, IP address, connect,
     parameter records, then cyclic data. Inputs are copied into `%I` before each cycle and `%Q` sent after it;
     numbers are converted from Profinet's big-endian byte order, so `%IW4` holds an Unsigned16 as the device
-    sends it. Inputs read 0 while a device is not connected or marks its data bad, and devices get zero outputs
-    while the PLC is in STOP. A lost device is connected again every 5 s; state changes are in the runtime's
+    sends it. Inputs read 0 while a device is not connected or marks its data bad. While the PLC is in STOP,
+    devices get zero outputs marked invalid (IOPS bad; runtimes up to v0.10.0 marked them valid), so a drive
+    faults and stops, and needs its fault acknowledged afterwards. In RUN, stop a PROFIdrive drive by clearing
+    ON with "control by PLC" (control word bit 10) still set: an all-zero control word makes it keep its last
+    command. A lost device is connected again every 5 s; state changes are in the runtime's
     log. Online, with the Pi running this project's program, the page shows each device's state (running,
     connecting, error or offline, with the error, and the frames exchanged), and the device panel how many
     devices exchange data and which don't (runtime v0.9.1 or newer). Up to 32 devices. Built on [FieldLink](https://github.com/gbilodeau007/fieldlink_ProfiNet) (a git

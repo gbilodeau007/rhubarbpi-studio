@@ -14,6 +14,6 @@ plc-link = { path = "../../crates/plc-link" }
 plc-vm = { path = "../../crates/plc-vm" }
 plc-opcua = { path = "../../crates/plc-opcua" }
 plc-modbus = { path = "../../crates/plc-modbus" }
-fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.3" }
+fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.4" }
 rppal = "0.22"
 libc = "0.2"

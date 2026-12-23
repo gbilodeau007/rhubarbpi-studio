@@ -3,7 +3,8 @@
 //! A [`Bridge`] runs FieldLink's controller for the program's devices: it connects
 //! them, tries again every few seconds while one is not exchanging data, and between
 //! two cycles copies their input data into the inputs (`%I`) and the outputs (`%Q`)
-//! into their output data ([`Bridge::exchange`]). In STOP the devices get zeros.
+//! into their output data ([`Bridge::exchange`]). In STOP the devices get zeros marked
+//! invalid, so that a drive stops instead of keeping its last command.
 
 use fieldlink_core::config::{DeviceConfig, SlotCfg, SubslotCfg};
 use fieldlink_core::controller::{Controller, DeviceState, Network};
@@ -111,7 +112,10 @@ impl Bridge {
     }
 
     /// Between two cycles: inputs of the devices that exchange data (zeros for the
-    /// others) into `mem`, and the outputs to the devices (zeros when not `running`).
+    /// others) into `mem`, and the outputs to the devices. When not `running` they get
+    /// zeros marked bad (IOPS), as from a PLC in STOP. Zeros alone would not stop a
+    /// PROFIdrive drive: they clear "control by PLC" (control word bit 10), and it then
+    /// ignores the control word and keeps its last command.
     /// Gives the bytes that have no good data.
     pub fn exchange(&self, mem: &mut [u8], running: bool) -> pn::IoFaults {
         let mut faults = pn::IoFaults::default();
@@ -136,6 +140,8 @@ impl Bridge {
                     }
                 }
             }
+            // After the data, so that going to RUN never marks old data good.
+            rt.set_outputs_valid(running);
         }
         faults
     }
@@ -361,10 +367,21 @@ mod tests {
         assert_eq!((st.len(), st[0].station_name.as_str(), st[0].state, st[0].inputs_good), (1, "sim-dev-1", pn_state::RUNNING, true), "{st:?}");
         assert!(st[0].rx_frames > 0 && st[0].tx_frames > 0 && st[0].detail.is_empty(), "{st:?}");
 
-        // STOP: zeros go out (and come back).
+        // STOP: zeros go out (and come back), marked bad; the inputs stay good.
+        let iops = {
+            let o = b.ctrl.devices()[0].layout.output.object(1, out.subslot).unwrap();
+            o.offset + o.len
+        };
+        assert_eq!(sim.outputs()[iops], GOOD);
         assert!(wait(|| {
             b.exchange(&mut mem, false);
-            mem[i..i + 2] == [0, 0]
+            mem[i..i + 2] == [0, 0] && sim.outputs()[iops] == 0
+        }));
+        assert!(b.status()[0].inputs_good);
+        // Back to RUN: good again, with the program's outputs.
+        assert!(wait(|| {
+            b.exchange(&mut mem, true);
+            sim.outputs()[iops] == GOOD && mem[i..i + 2] == [0xA5, 0x3C]
         }));
 
         // The device goes away: inputs read 0, and the bridge connects it again.

@@ -34,7 +34,9 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
 - [ ] Modbus TCP on the armv7 runtime.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
-- [ ] COM_Read / COM_Write with a real Profinet device: telegram contents both ways, and RET_VAL with the device unplugged.
+- [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
+- [ ] Profinet with the cable pulled and put back, and a run of an hour or more.
+- [ ] G210 motor run (ON and a speed setpoint): waiting for the drive to be set up for a motor. Include PLC STOP and a pulled cable while it turns, with a stop at hand that doesn't depend on the Pi.
 - [ ] Pico W: the 2-hour network time window (after Wi-Fi is lost, SET_CLOCK takes over).
 
 ### Updates
@@ -89,6 +91,14 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   - with NTP synced, RET_VAL 1 (network time kept);
   - with NTP off and the clock unsynced, RET_VAL 0 and the clock runs on;
   - with NTP back on, network time takes over again.
+- [x] COM_Read / COM_Write RET_VAL with a Profinet device configured but never connected: 16#80A0 and 16#80A1 (runtime 0.10.0, 2026-12-23).
+- [x] Profinet IO with a real drive, SINAMICS G210 (6SL4313-0CA08-0AA0, V6.7, `joeg210`, telegram 1, 8 ms, runtime 0.10.0), no motor run (2026-12-23):
+  - found by name, connected and running in about 0.3 s;
+  - COM_Read / COM_Write RET_VAL 0; status word read; PLC control, OFF2 and OFF3 bits each answered by the drive's status word;
+  - 45 s without a drop;
+  - connection released and made again in about 0.5 s; the drive reports a fault after losing the connection;
+  - fault acknowledge;
+  - PLC STOP: with 0.10.0 the drive kept its last command (all-zero control word, bit 10 off); with outputs marked invalid in STOP (after 0.10.0) it faults and inhibits switching on within 0.3 s.
 
 ### IDE and installers
 - [x] Linux .deb installed on the development VM (file types, icon, launching, files opening in the running window); 0.7.0 code on 2026-12-20.
