@@ -804,7 +804,7 @@ fn config_table(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, t: Tp
     let dbs: Vec<(u16, String)> = p
         .blocks
         .iter()
-        .filter(|b| matches!(b.kind, BlockKind::Db(DataBlock::Global { .. })))
+        .filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.is_global()))
         .map(|b| (b.number, b.name.clone()))
         .collect();
     let Some(start) = start_value(p, id) else { return };

@@ -198,6 +198,15 @@ impl PnSubslot {
         (self.input_len > 0).then(|| self.i_addr.map(|a| a..a + self.input_len as u32)).flatten()
     }
 
+    /// The numeric items of its input data (`outputs` false) or output data, whose bytes
+    /// the runtime turns around: (offset, length). Only when the items add up to the
+    /// data length; otherwise the bytes go as they are.
+    pub fn swaps(&self, outputs: bool) -> Vec<(u16, u8)> {
+        let (items, len) = if outputs { (&self.outputs, self.output_len) } else { (&self.inputs, self.input_len) };
+        let total: u32 = items.iter().map(|i| i.length as u32).sum();
+        if total == len as u32 { PnItem::swap_spans(items) } else { Vec::new() }
+    }
+
     pub fn output_range(&self) -> Option<Range<u32>> {
         (self.output_len > 0).then(|| self.q_addr.map(|a| a..a + self.output_len as u32)).flatten()
     }

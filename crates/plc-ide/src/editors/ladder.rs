@@ -411,8 +411,7 @@ fn operand_errors(p: &Project, code: &CodeBlock) -> Vec<HashMap<(Path, Field), S
                             chk(Field::Instance, &b.instance, true, false);
                         }
                         for (k, pin) in b.pins.iter().enumerate() {
-                            let optional = pin.dir == PinDir::Out || matches!(pin.name.as_str(), "R" | "LD");
-                            chk(Field::Pin(k), &pin.operand, pin.dir == PinDir::Out, optional);
+                            chk(Field::Pin(k), &pin.operand, pin.dir == PinDir::Out, b.pin_optional(pin));
                         }
                     }
                     LadElem::Parallel(_) => {}
@@ -437,7 +436,11 @@ fn suggestions(p: &Project, iface: &Interface) -> Vec<(String, String)> {
     for b in &p.blocks {
         if let BlockKind::Db(db) = &b.kind {
             match db {
-                DataBlock::Global { vars } => v.extend(vars.iter().map(|d| (format!("\"{}\".{}", b.name, d.name), d.data_type.clone()))),
+                DataBlock::Global { .. } | DataBlock::OfType { .. } => {
+                    let what = if let DataBlock::OfType { udt, .. } = db { format!("DB of {udt}") } else { "global DB".into() };
+                    v.push((format!("\"{}\"", b.name), what));
+                    v.extend(p.global_vars(db).unwrap_or_default().iter().map(|d| (format!("\"{}\".{}", b.name, d.name), d.data_type.clone())));
+                }
                 DataBlock::Instance { fb, .. } => v.push((format!("\"{}\"", b.name), format!("instance of {fb}"))),
             }
         }
@@ -632,6 +635,13 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
             let k = BoxKind::SetClock;
             if ui.button(k.title()).on_hover_text(k.help()).clicked() {
                 boxed = Some(Action::Insert(Template::Box(k)));
+            }
+            ui.separator();
+            ui.label(RichText::new("Communication").weak());
+            for k in [BoxKind::ComRead, BoxKind::ComWrite] {
+                if ui.button(k.title()).on_hover_text(k.help()).clicked() {
+                    boxed = Some(Action::Insert(Template::Box(k)));
+                }
             }
         });
         ui.menu_button("📞 Call block ⏷", |ui| {

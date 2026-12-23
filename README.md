@@ -217,6 +217,9 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 - **Project tree:** device, program blocks, technology objects, PLC tags and PLC data types. Right-click to rename, delete or create an instance DB.
 - **More room to work:** the arrows beside the project tree and the right-hand panels (simulation, device, libraries) fold them into a thin strip and back; folded panels keep running.
 - **Blocks:** OB (program cycle, startup, up to 3 cyclic interrupts with interval and phase), FB, FC, DB (global or instance) and UDT.
+- **DB from a data type:** right-click a PLC data type › Create DB (or the button on its page, or Add new block › DB ›
+  Type). The DB has the type's members and follows later changes of the type; each simple member can have its own start
+  value in the DB, and Retain keeps the whole DB over a warm restart.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
   - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET and EtherNet/IP, are listed greyed out).
@@ -266,6 +269,18 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   same time again and again, so the clock stands still. The IDE also sends the PC's time when it connects to a
   device without network time. A time set this way runs on until a power cycle (no battery clock). Needs firmware
   or a Pi runtime v0.7.0 or newer.
+- **Block transfer, `COM_Read` and `COM_Write`:** copy a number of bytes between IO addresses and a DB, like DPRD_DAT and
+  DPWR_DAT in TIA Portal, for Profinet telegrams and any other data in the inputs and outputs.
+  Ladder: Box › Communication. ST: `#status := COM_Read(LADDR := %IB4, LEN := 12, RECORD => "Drive_DB");` and
+  `#status := COM_Write(LADDR := %QB4, LEN := 12, RECORD := "Drive_DB");`.
+  - LADDR is the first byte, a constant: `%IB4` / `%QB4`, or just `4`. LEN is a constant number of bytes; leave it out
+    for the whole record. RECORD is a DB, or a structure or array in one (a DB made from a data type fits well).
+  - The record is laid out as in a Siemens DB with standard access, so device manuals can be followed as they are: Bools
+    are packed eight to a byte, larger values, structures and arrays start at an even byte, and Profinet numbers are
+    turned around from high byte first. IO that isn't Profinet is read the way a tag at the same address is.
+  - RET_VAL (Int) is 0 when all is well, 16#80A0 (-32608) when a Profinet device read from has no valid inputs, and
+    16#80A1 (-32607) when a device written to isn't connected. Other IO always gives 0, and so does the simulator.
+    Using RET_VAL needs a runtime v0.10.0 or newer; without it the blocks run on older ones too.
 - **Pico W network address:** the web server's page sets whether the Pico W gets its address by DHCP or uses a fixed
   address (subnet mask, gateway and DNS server). A Raspberry Pi uses the network settings of Raspberry Pi OS.
 - **Live checking:** an inspector lists errors and warnings; click one to jump to it.

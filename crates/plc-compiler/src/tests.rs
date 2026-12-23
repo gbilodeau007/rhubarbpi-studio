@@ -1995,3 +1995,252 @@ fn profinet_section() {
     assert!(validate(&pico).iter().any(|d| d.severity == Severity::Error && d.message.contains("Raspberry Pi")));
     assert!(build_image(&pico, &Sim::new(&pico).c).is_err());
 }
+
+fn decl(n: &str, t: &str, initial: &str) -> VarDecl {
+    VarDecl { initial: initial.into(), ..VarDecl::new(n, t) }
+}
+
+#[test]
+fn db_of_a_data_type() {
+    use plc_core::validate::{check as validate, Severity};
+    let mut p = st_project(&[], r#""Pump_DB".speed := "Pump_DB".speed + 1; "Pump_DB".sub[2].on := TRUE; "Fill"(p := "Other");"#);
+    let sub = p.add_udt("Sub");
+    p.udt_mut(sub).unwrap().members = vec![decl("on", "Bool", ""), decl("lvl", "Real", "1.5")];
+    let u = p.add_udt("Pump");
+    p.udt_mut(u).unwrap().members = vec![decl("speed", "Int", "10"), decl("sub", "Array[1..2] of \"Sub\"", ""), decl("limit", "DInt", "7")];
+    let db = p.add_db_of_type("Pump");
+    assert_eq!((p.block(db).unwrap().name.as_str(), p.block(db).unwrap().number), ("Pump_DB", 1));
+    let other = p.add_db_of_type("Pump");
+    p.block_mut(other).unwrap().name = "Other".into();
+    let BlockKind::Db(DataBlock::OfType { start, retain, .. }) = &mut p.block_mut(db).unwrap().kind else { panic!() };
+    start.push(StartValue { name: "limit".into(), value: "99".into() });
+    *retain = true;
+    // The whole DB can be handed to an in/out parameter of the type.
+    let f = CodeBlock {
+        interface: Interface { in_out: vec![VarDecl::new("p", "\"Pump\"")], return_type: "Void".into(), ..Default::default() },
+        body: Body::St("#p.speed := 77;".into()),
+    };
+    p.add_block("Fill", 1, BlockKind::Fc { code: f });
+
+    let check = |p: &Project| validate(p).into_iter().map(|d| (d.severity, d.message)).collect::<Vec<_>>();
+    assert_eq!(check(&p), vec![]);
+    let mut s = Sim::new(&p);
+    assert_eq!((s.get("\"Pump_DB\".limit"), s.get("\"Other\".limit"), s.get("\"Pump_DB\".sub[1].lvl")), (99.0, 7.0, 1.5));
+    s.run(20);
+    assert_eq!((s.get("\"Pump_DB\".speed"), s.get("\"Other\".speed")), (12.0, 77.0));
+    assert!(s.on("\"Pump_DB\".sub[2].on") && !s.on("\"Other\".sub[2].on"));
+    s.plc.start(s.now, true).unwrap();
+    assert_eq!((s.get("\"Pump_DB\".speed"), s.get("\"Other\".speed")), (12.0, 10.0), "retentive DB, not the other");
+
+    // It is saved with the project, and follows the type: a new member, and a rename.
+    let mut p: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    p.udt_mut(u).unwrap().members.insert(0, decl("name_no", "DInt", "5"));
+    p.rename("Pump", "PumpData");
+    assert_eq!(check(&p), vec![]);
+    assert_eq!(Sim::new(&p).get("\"Pump_DB\".name_no"), 5.0);
+    // A start value of a member that is gone is a warning; a missing type is an error.
+    p.udt_mut(u).unwrap().members.pop();
+    assert!(check(&p).iter().all(|d| d.0 == Severity::Warning && d.1.contains("'limit'")) && check(&p).len() == 1);
+    Sim::new(&p);
+    p.udts.retain(|x| x.id != u);
+    assert!(check(&p).iter().any(|d| d.0 == Severity::Error && d.1.contains("does not exist")));
+    assert!(errors(&p).iter().any(|e| e.message.contains("not a data type")));
+}
+
+/// A Pi project with one device: 12 input bytes at %IB4 and 12 output bytes at %QB4, as
+/// a status word, a Real, a DWord and two plain bytes; and a DB "Tel" that matches.
+fn com_project(src: &str) -> Project {
+    use plc_core::profinet::*;
+    let mut p = st_project(&[("i", "Int"), ("ret", "Int")], src);
+    p.device = plc_core::io::Device::RaspberryPi5;
+    let items = || {
+        [("w", "Unsigned16", 2u16), ("r", "Float32", 4), ("d", "Unsigned32", 4), ("raw", "OctetString", 2)]
+            .map(|(n, t, length)| PnItem { name: n.into(), data_type: t.into(), length, bits: vec![] })
+            .to_vec()
+    };
+    let sub = PnSubslot {
+        subslot: 1,
+        api: 0,
+        ident: 1,
+        name: "tel".into(),
+        input_len: 12,
+        output_len: 12,
+        i_addr: Some(4),
+        q_addr: Some(4),
+        records: vec![],
+        inputs: items(),
+        outputs: items(),
+    };
+    p.profinet = Some(ProfinetConfig {
+        devices: vec![PnDevice {
+            station_name: "dev".into(),
+            ip: "192.168.0.20".parse().unwrap(),
+            netmask: "255.255.255.0".parse().unwrap(),
+            gateway: "0.0.0.0".parse().unwrap(),
+            gsd: "x.xml".into(),
+            dap_id: "D".into(),
+            type_name: "D".into(),
+            vendor_id: 1,
+            device_id: 1,
+            send_clock_factor: 32,
+            reduction_ratio: 4,
+            watchdog_factor: 3,
+            rt_class: 2,
+            entry: Default::default(),
+            slots: vec![PnSlot { slot: 1, module_ident: 1, module_id: "M".into(), name: "M".into(), subslots: vec![sub] }],
+        }],
+        ..Default::default()
+    });
+    let u = p.add_udt("Telegram");
+    let mut m: Vec<VarDecl> = (0..16).map(|i| VarDecl::new(&format!("b{i}"), "Bool")).collect();
+    m.extend([
+        VarDecl::new("r", "Real"),
+        VarDecl::new("hi", "Int"),
+        VarDecl::new("lo", "Word"),
+        VarDecl::new("num", "Int"),
+    ]);
+    p.udt_mut(u).unwrap().members = m;
+    p.add_block("Tel", 1, BlockKind::Db(DataBlock::of_type("Telegram")));
+    p.add_block("Out", 2, BlockKind::Db(DataBlock::of_type("Telegram")));
+    tag(&mut p, "Ret", "Int", "%MW0");
+    p
+}
+
+#[test]
+fn com_read_and_write_move_a_telegram() {
+    use plc_core::validate::{check as validate, Severity};
+    use plc_vm::profinet::{outputs, put_inputs, IoFaults, COM_READ_FAULT, COM_WRITE_FAULT};
+    use plc_vm::runtime::Runtime;
+    let p = com_project(
+        r#"
+        "Ret" := COM_Read(LADDR := 4, LEN := 12, RECORD => "Tel");
+        COM_Write(LADDR := %QB4, RECORD := "Tel");
+        "#,
+    );
+    let diags = validate(&p);
+    assert!(diags.iter().all(|d| d.severity != Severity::Error), "{diags:?}");
+    let c = compile(&p).unwrap();
+    let image = build_image(&p, &c).unwrap();
+    let image = plc_vm::image::Image::decode(&image.encode()).unwrap();
+    let mut rt = Runtime::load(image, 1, 1 << 20).unwrap();
+    let ss = rt.profinet.clone().unwrap().devices[0].slots[0].subslots[0].clone();
+    // On the wire: 16#8001, 1.5, 16#FFFE1234 (seen as two words), 16#0102 (plain bytes).
+    let wire = [0x80, 0x01, 0x3F, 0xC0, 0, 0, 0xFF, 0xFE, 0x12, 0x34, 0x01, 0x02];
+    put_inputs(&mut rt.plc.vm.mem, &ss, Some(&wire));
+    rt.plc.start(0, false).unwrap();
+    put_inputs(&mut rt.plc.vm.mem, &ss, Some(&wire));
+    rt.plc.cycle(10).unwrap();
+    let get = |rt: &Runtime, op: &str| {
+        let (a, ty) = c.resolve(op, None).unwrap();
+        let v = rt.plc.vm.read(ty.vm_ty().unwrap(), a).unwrap();
+        if ty == CType::REAL { f64::from_bits(v) } else { v as i64 as f64 }
+    };
+    // Bools as in a Siemens DB: the first byte (the word's high byte) is DBX0.0..0.7.
+    let bools: Vec<f64> = (0..16).map(|i| get(&rt, &format!("\"Tel\".b{i}"))).collect();
+    assert_eq!(bools.iter().enumerate().filter(|b| *b.1 != 0.0).map(|b| b.0).collect::<Vec<_>>(), vec![7, 8]);
+    assert_eq!(
+        (get(&rt, "\"Tel\".r"), get(&rt, "\"Tel\".hi"), get(&rt, "\"Tel\".lo"), get(&rt, "\"Tel\".num")),
+        (1.5, -2.0, 0x1234 as f64, 0x0102 as f64)
+    );
+    // Written back out unchanged.
+    assert_eq!(outputs(&rt.plc.vm.mem, &ss), Some(wire.to_vec()));
+
+    // RET_VAL: not connected yet at the start, then good, then one device byte bad.
+    assert_eq!(get(&rt, "\"Ret\""), COM_READ_FAULT as f64);
+    rt.plc.vm.io_faults = IoFaults::default();
+    rt.plc.cycle(20).unwrap();
+    assert_eq!(get(&rt, "\"Ret\""), 0.0);
+    let mut f = IoFaults::default();
+    f.set_outputs(&ss);
+    assert_eq!((f.status(4, 12), f.status(256 + 15, 1), f.status(256 + 16, 9)), (0, COM_WRITE_FAULT, 0));
+    // Without RET_VAL nothing new is asked of the runtime.
+    let q = com_project(r#"COM_Read(LADDR := 4, RECORD => "Tel");"#);
+    assert!(!compile(&q).unwrap().program.code.iter().any(|o| matches!(o, plc_vm::Op::IoStatus)));
+    assert!(c.program.code.iter().any(|o| matches!(o, plc_vm::Op::IoStatus)));
+}
+
+#[test]
+fn com_lengths_places_and_plain_io() {
+    // LEN shorter than the record leaves the rest alone; IO that isn't Profinet reads as
+    // tags at the same addresses; records reached through an index or an in/out.
+    let mut p = com_project(
+        r#"
+        COM_Read(LADDR := %IB4, LEN := 6, RECORD => "Tel");
+        #i := 2;
+        COM_Read(LADDR := 100, RECORD => "Arr".v[#i]);
+        "Copy"(t := "Arr".v[#i]);
+        "#,
+    );
+    let u = p.add_udt("Pair");
+    p.udt_mut(u).unwrap().members =
+        vec![VarDecl::new("flag", "Bool"), VarDecl::new("byte", "Byte"), VarDecl::new("n", "Int"), VarDecl::new("r", "Real")];
+    p.add_block("Arr", 3, BlockKind::Db(DataBlock::Global { vars: vec![VarDecl::new("v", "Array[1..2] of \"Pair\"")] }));
+    let f = CodeBlock {
+        interface: Interface { in_out: vec![VarDecl::new("t", "\"Pair\"")], return_type: "Void".into(), ..Default::default() },
+        body: Body::St("COM_Write(LADDR := 200, RECORD := #t);".into()),
+    };
+    p.add_block("Copy", 1, BlockKind::Fc { code: f });
+    let mut s = Sim::new(&p);
+    s.set("\"Tel\".hi", 55.0);
+    s.set("%ID6", 1.0f32.to_bits() as f64);
+    s.set("%I100.0", 1.0);
+    s.set("%IB101", 200.0);
+    s.set("%IW102", 1234.0);
+    s.set("%ID104", (-2.5f32).to_bits() as f64);
+    s.run(10);
+    assert_eq!((s.get("\"Tel\".r"), s.get("\"Tel\".hi")), (1.0, 55.0));
+    assert_eq!((s.get("\"Arr\".v[2].flag"), s.get("\"Arr\".v[2].byte"), s.get("\"Arr\".v[2].n"), s.get("\"Arr\".v[2].r")), (1.0, 200.0, 1234.0, -2.5));
+    assert_eq!(s.get("\"Arr\".v[1].n"), 0.0);
+    assert_eq!((s.get("%Q200.0"), s.get("%QB201"), s.get("%QW202"), s.get("%QD204")), (1.0, 200.0, 1234.0, (-2.5f32).to_bits() as f64));
+
+    for (src, want) in [
+        (r#"COM_Read(LADDR := 4, LEN := 13, RECORD => "Tel");"#, "holds 12 byte(s)"),
+        (r#"COM_Read(LADDR := 4, LEN := 0, RECORD => "Tel");"#, "holds 12 byte(s)"),
+        (r#"COM_Read(LADDR := 4, LEN := 4, RECORD => "Tel");"#, "ends in the middle of r (bytes 2 to 5)"),
+        (r#"COM_Read(LADDR := 250, RECORD => "Tel");"#, "past the end"),
+        (r#"COM_Read(LADDR := 256, RECORD => "Tel");"#, "LADDR must be"),
+        (r#"COM_Read(LADDR := %QB4, RECORD => "Tel");"#, "like %IB4"),
+        (r#"COM_Write(LADDR := "Ret", RECORD := "Tel");"#, "like %QB4"),
+        (r#"COM_Read(LADDR := 4);"#, "needs LADDR and RECORD"),
+        (r#"COM_Read(4, "Tel");"#, "named parameters"),
+        (r#"COM_Read(LADDR := 4, LEN := #i, RECORD => "Tel");"#, "LEN must be a constant"),
+        (r#"COM_Read(LADDR := 4, RECORD => "_Always_On");"#, "read-only"),
+    ] {
+        let e = errors(&com_project(src));
+        assert!(e.iter().any(|e| e.message.contains(want)), "{src}: {e:?}");
+    }
+}
+
+#[test]
+fn com_ladder_boxes() {
+    use plc_core::ladder::*;
+    use plc_core::validate::{check as validate, Severity};
+    let mk = |kind, pins: &[(&str, &str)]| {
+        let mut b = FuncBox::new(kind);
+        for (pin, op) in pins {
+            b.pins.iter_mut().find(|p| p.name == *pin).unwrap().operand = (*op).into();
+        }
+        Network { elements: vec![LadElem::contact(ContactKind::No, "%M10.0"), LadElem::Box(b)], ..Default::default() }
+    };
+    let mut p = com_project("");
+    let set = |p: &mut Project, n| p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(n);
+    set(&mut p, vec![
+        mk(BoxKind::ComRead, &[("LADDR", "%IB4"), ("LEN", "12"), ("RECORD", "\"Tel\""), ("RET_VAL", "\"Ret\"")]),
+        mk(BoxKind::ComWrite, &[("LADDR", "4"), ("RECORD", "\"Tel\"")]),
+    ]);
+    assert!(validate(&p).iter().all(|d| d.severity != Severity::Error), "{:?}", validate(&p));
+    let mut s = Sim::new(&p);
+    s.set("\"Ret\"", 9.0);
+    s.set("%IW4", 0x0102 as f64);
+    s.run(10);
+    assert_eq!((s.get("\"Ret\""), s.get("%QW4")), (9.0, 0.0), "not enabled");
+    s.set("%M10.0", 1.0);
+    s.run(10);
+    assert_eq!((s.get("\"Ret\""), s.get("%QW4")), (0.0, 0x0102 as f64));
+    // RECORD is required, on either side.
+    for kind in [BoxKind::ComRead, BoxKind::ComWrite] {
+        set(&mut p, vec![mk(kind, &[("LADDR", "4")])]);
+        assert!(validate(&p).iter().any(|d| d.severity == Severity::Error && d.message.contains("RECORD") && d.message.contains("not connected")));
+        assert!(!errors(&p).is_empty());
+    }
+}

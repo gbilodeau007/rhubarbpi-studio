@@ -260,6 +260,11 @@ pub enum Op {
     /// the clock area (for the time zone); set the device's clock unless it has network
     /// time, and push the status (see `stdfb::SET_CLOCK_*`).
     SetClock,
+    /// Status of COM_Read and COM_Write: pop a number of bytes, then the first byte (as
+    /// a memory address in the I or Q area), and push 0, or `profinet::COM_READ_FAULT` /
+    /// `COM_WRITE_FAULT` when one of the bytes belongs to a Profinet device that isn't
+    /// exchanging good data.
+    IoStatus,
 
     Jmp(u32),
     /// Pop a bool; jump if it is false.

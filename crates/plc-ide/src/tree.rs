@@ -57,6 +57,7 @@ fn program_blocks(ui: &mut egui::Ui, app: &mut App) {
                 };
                 let lang = match &b.kind {
                     BlockKind::Db(DataBlock::Global { .. }) => "DB".to_string(),
+                    BlockKind::Db(DataBlock::OfType { udt, .. }) => format!("DB {udt}"),
                     BlockKind::Db(DataBlock::Instance { fb, .. }) => format!("iDB {fb}"),
                     _ => b.code().map_or(String::new(), |c| c.body.language().label().to_string()),
                 };
@@ -117,6 +118,11 @@ fn data_types(ui: &mut egui::Ui, app: &mut App) {
                     app.dialog = Some(Dialog::rename(&app.project, tab));
                 }
                 add_to_library_menu(ui, app, id_name(app, tab));
+                if ui.button("Create DB").on_hover_text("A global DB with this type's members").clicked() {
+                    let new = app.project.add_db_of_type(&name);
+                    app.mark_discrete();
+                    app.open_tab(Tab::Block(new));
+                }
                 ui.separator();
                 if ui.button("Delete").clicked() {
                     app.dialog = Some(Dialog::ConfirmDelete(tab));

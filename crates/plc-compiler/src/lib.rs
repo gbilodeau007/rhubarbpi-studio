@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod codegen;
+mod com;
 pub mod compile;
 pub mod ctypes;
 pub mod parser;

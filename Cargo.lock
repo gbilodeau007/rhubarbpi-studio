@@ -3410,6 +3410,7 @@ version = "0.9.1"
 dependencies = [
  "plc-core",
  "plc-vm",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

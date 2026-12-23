@@ -247,6 +247,13 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
                     }
                 }
             }
+            DataBlock::OfType { udt, .. } => match cx.udts.get(&udt.to_ascii_lowercase()) {
+                Some(id) => CType::Struct(*id),
+                None => {
+                    errors.push(err(format!("\"{udt}\" is not a data type")));
+                    continue;
+                }
+            },
             DataBlock::Instance { fb, .. } => match cx.resolve(&DataType::Named(fb.clone())) {
                 Ok(t @ CType::Fb(_)) => t,
                 _ => {
@@ -298,7 +305,8 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     for (b, at, ty) in &dbs {
         write_init(&cx, &mut image, *at, ty, "", &mut errors);
         write_start_values(&cx, &mut image, b, *at, ty, &mut errors);
-        collect_retain(&cx, *at, ty, false, &mut retain);
+        let whole = matches!(&b.kind, BlockKind::Db(DataBlock::OfType { retain: true, .. }));
+        collect_retain(&cx, *at, ty, whole, &mut retain);
     }
 
     // ---- 4. Block signatures (locals, frames). -------------------------------------
@@ -581,13 +589,22 @@ fn write_value(image: &mut [u8], at: u32, ty: &CType, text: &str) -> Result<(), 
     Ok(())
 }
 
-/// Applies an instance DB's start values over the FB's initial values.
+/// Applies the start values of an instance DB, or a DB of a data type, over the initial
+/// values of its FB or type.
 fn write_start_values(cx: &Cx, image: &mut [u8], b: &Block, at: u32, ty: &CType, errors: &mut Vec<CompileError>) {
-    let BlockKind::Db(DataBlock::Instance { start, .. }) = &b.kind else { return };
+    let start = match &b.kind {
+        BlockKind::Db(DataBlock::Instance { start, .. } | DataBlock::OfType { start, .. }) => start,
+        _ => return,
+    };
     for sv in start {
         let field = match ty {
             CType::Fb(FbKind::Std(s)) => s.field(&sv.name).map(|(_, t, off, _)| (crate::ctypes::std_field_type(*s, t), off)),
             CType::Fb(FbKind::User(id)) => cx.layouts[*id].field(&sv.name).filter(|f| !f.is_ptr).map(|f| (f.ty.clone(), f.offset)),
+            CType::Struct(id) => match cx.layouts[*id].field(&sv.name) {
+                Some(f) => Some((f.ty.clone(), f.offset)),
+                // Left over from a member the type no longer has (the checker warns).
+                None => continue,
+            },
             _ => None,
         };
         let err = |m: String| CompileError { block: Some(b.id), detail: format!("start value of {}", sv.name), message: m };
@@ -722,7 +739,7 @@ fn serial_point(p: &Project, c: &Compiled, gpio: u8, rx: u8) -> Result<plc_vm::i
         if n == 0 {
             return Ok(NO_DB);
         }
-        let b = p.db_by_number(n).filter(|b| matches!(b.kind, BlockKind::Db(DataBlock::Global { .. })));
+        let b = p.db_by_number(n).filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.is_global()));
         let b = b.ok_or_else(|| err(format!("\"{}\".{setting}: DB{n} is not a global DB", obj.name)))?;
         let g = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{n} is not compiled")))?;
         let (size, _) = size_align(&g.ty, &c.layouts);
@@ -914,7 +931,7 @@ fn modbus_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::modbus::Mod
     let hold = if hold_db == 0 {
         (M_START, M_SIZE)
     } else {
-        let d = p.db_by_number(hold_db).filter(|d| matches!(d.kind, BlockKind::Db(DataBlock::Global { .. })));
+        let d = p.db_by_number(hold_db).filter(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global()));
         let d = d.ok_or_else(|| err(format!("HoldDB: DB{hold_db} is not a global DB")))?;
         let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{hold_db} is not compiled")))?;
         (g.addr / 8, size_align(&g.ty, &c.layouts).0)
@@ -1014,11 +1031,6 @@ fn profinet(p: &Project) -> Result<Option<plc_vm::profinet::Profinet>, String> {
     if let Some((at, what)) = cfg.check(&p.io).into_iter().next() {
         return Err(format!("{at}: {what}"));
     }
-    // Only when the items add up to the data length: otherwise the bytes go as they are.
-    let swaps = |items: &[plc_core::profinet::PnItem], len: u16| {
-        let total: u32 = items.iter().map(|i| i.length as u32).sum();
-        if total == len as u32 { plc_core::profinet::PnItem::swap_spans(items) } else { Vec::new() }
-    };
     let addr = |len: u16, a: Option<u32>| if len == 0 { pn::NO_ADDR } else { a.map_or(pn::NO_ADDR, |a| a as u16) };
     let devices = cfg
         .devices
@@ -1055,8 +1067,8 @@ fn profinet(p: &Project) -> Result<Option<plc_vm::profinet::Profinet>, String> {
                             i_addr: addr(ss.input_len, ss.i_addr),
                             q_addr: addr(ss.output_len, ss.q_addr),
                             records: ss.records.iter().map(|r| (r.index, r.data.clone())).collect(),
-                            in_swap: swaps(&ss.inputs, ss.input_len),
-                            out_swap: swaps(&ss.outputs, ss.output_len),
+                            in_swap: ss.swaps(false),
+                            out_swap: ss.swaps(true),
                         })
                         .collect(),
                 })

@@ -168,6 +168,10 @@ pub enum BoxKind {
     Swap,
     /// SET_CLOCK: sets the device's date and time (local) when it has no network time.
     SetClock,
+    /// COM_Read: copies LEN bytes of the inputs from LADDR on into RECORD (a DB).
+    ComRead,
+    /// COM_Write: copies LEN bytes of RECORD (a DB) to the outputs from LADDR on.
+    ComWrite,
     /// A call of an FC or FB of the project, by name.
     Call(String),
     /// A technology object (its instance is the object's DB).
@@ -180,7 +184,7 @@ impl BoxKind {
         let mut v = vec![BoxKind::Ton, BoxKind::Tof, BoxKind::Tp, BoxKind::Ctu, BoxKind::Ctd];
         v.extend(CmpOp::ALL.into_iter().map(BoxKind::Cmp));
         v.extend([BoxKind::Move, BoxKind::Conv, BoxKind::Add, BoxKind::Sub, BoxKind::Mul, BoxKind::Div, BoxKind::Limit, BoxKind::NormX, BoxKind::ScaleX]);
-        v.extend([BoxKind::Shl, BoxKind::Shr, BoxKind::Swap, BoxKind::SetClock]);
+        v.extend([BoxKind::Shl, BoxKind::Shr, BoxKind::Swap, BoxKind::SetClock, BoxKind::ComRead, BoxKind::ComWrite]);
         v.extend(crate::tpo::TpoType::ALL.map(BoxKind::Tpo));
         v
     }
@@ -206,6 +210,8 @@ impl BoxKind {
             BoxKind::Shr => "SHR".into(),
             BoxKind::Swap => "SWAP".into(),
             BoxKind::SetClock => "SET_CLOCK".into(),
+            BoxKind::ComRead => "COM_Read".into(),
+            BoxKind::ComWrite => "COM_Write".into(),
             BoxKind::Call(name) => format!("\"{name}\""),
             BoxKind::Tpo(t) => t.fb_name().into(),
         }
@@ -218,6 +224,8 @@ impl BoxKind {
             BoxKind::Shr => "Shift right: OUT = IN shifted N bits to the right; Int and DInt keep their sign, unsigned types get zeros",
             BoxKind::Swap => "Swap bytes: OUT = IN with its bytes reversed, to turn high-byte-first data into low-byte-first and back (Word, DWord, Int, DInt…)",
             BoxKind::SetClock => "Set the device's clock to DATE and TOD (local time, project time zone). Only when the device has no network time; RET_VAL 0 = set, 1 = network time in use, 2 = invalid. Use a one-shot (P contact): a rung that stays on sets the clock every scan and stops it",
+            BoxKind::ComRead => "Read a block of input bytes (Profinet or other IO) into a DB, like DPRD_DAT. LADDR: first input byte, a constant (%IB4 or 4). LEN: number of bytes, a constant; empty = the whole RECORD. RECORD: a DB, or part of one. RET_VAL (optional): 0 = OK, 16#80A0 = the Profinet device's inputs are not valid",
+            BoxKind::ComWrite => "Write a DB to a block of output bytes (Profinet or other IO), like DPWR_DAT. LADDR: first output byte, a constant (%QB4 or 4). LEN: number of bytes, a constant; empty = the whole RECORD. RECORD: a DB, or part of one. RET_VAL (optional): 0 = OK, 16#80A1 = the Profinet device is not connected",
             _ => "",
         }
     }
@@ -247,6 +255,8 @@ impl BoxKind {
             BoxKind::Shl | BoxKind::Shr => vec![pin("IN", In), pin("N", In), pin("OUT", Out)],
             BoxKind::Swap => vec![pin("IN", In), pin("OUT", Out)],
             BoxKind::SetClock => vec![pin("DATE", In), pin("TOD", In), pin("RET_VAL", Out)],
+            BoxKind::ComRead => vec![pin("LADDR", In), pin("LEN", In), pin("RET_VAL", Out), pin("RECORD", Out)],
+            BoxKind::ComWrite => vec![pin("LADDR", In), pin("LEN", In), pin("RECORD", In), pin("RET_VAL", Out)],
             BoxKind::Call(_) => vec![],
             // Every parameter but the power-flow input, which is the rung.
             BoxKind::Tpo(t) => t
@@ -264,6 +274,15 @@ impl FuncBox {
     pub fn new(kind: BoxKind) -> Self {
         let pins = kind.default_pins();
         FuncBox { kind, instance: String::new(), pins }
+    }
+
+    /// Whether a pin of this box may be left unconnected.
+    pub fn pin_optional(&self, pin: &BoxPin) -> bool {
+        let com = matches!(self.kind, BoxKind::ComRead | BoxKind::ComWrite);
+        match pin.dir {
+            PinDir::In => matches!(pin.name.as_str(), "R" | "LD") || (com && pin.name == "LEN"),
+            PinDir::Out => !(com && pin.name == "RECORD"),
+        }
     }
 }
 

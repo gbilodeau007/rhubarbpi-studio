@@ -106,7 +106,27 @@ pub struct NewBlock {
     ob: ObChoice,
     interval_ms: u32,
     phase_ms: u32,
-    instance_of: Option<String>,
+    db: DbChoice,
+}
+
+/// What a new DB holds.
+#[derive(Clone, PartialEq, Eq)]
+enum DbChoice {
+    Global,
+    /// The members of a PLC data type.
+    OfType(String),
+    /// The instance data of an FB.
+    Instance(String),
+}
+
+impl DbChoice {
+    fn label(&self) -> String {
+        match self {
+            DbChoice::Global => "Global DB".into(),
+            DbChoice::OfType(u) => format!("DB of data type \"{u}\""),
+            DbChoice::Instance(f) => format!("Instance DB of \"{f}\""),
+        }
+    }
 }
 
 impl Dialog {
@@ -125,7 +145,7 @@ impl Dialog {
             ob: ObChoice::Cyclic,
             interval_ms: 100,
             phase_ms: 0,
-            instance_of: None,
+            db: DbChoice::Global,
         };
         nb.refresh(p);
         Dialog::NewBlock(nb)
@@ -151,23 +171,26 @@ impl Dialog {
 }
 
 impl NewBlock {
-    fn default_name(&self) -> &'static str {
+    fn default_name(&self) -> String {
         match self.ty {
             BlockType::Ob => match self.ob {
-                ObChoice::Cycle => "Main",
-                ObChoice::Startup => "Startup",
-                ObChoice::Cyclic => "Cyclic_interrupt",
+                ObChoice::Cycle => "Main".into(),
+                ObChoice::Startup => "Startup".into(),
+                ObChoice::Cyclic => "Cyclic_interrupt".into(),
             },
-            BlockType::Fb => "Block",
-            BlockType::Fc => "Function",
-            BlockType::Db => "Data_block",
+            BlockType::Fb => "Block".into(),
+            BlockType::Fc => "Function".into(),
+            BlockType::Db => match &self.db {
+                DbChoice::OfType(u) => format!("{u}_DB"),
+                _ => "Data_block".into(),
+            },
         }
     }
 
     /// Fills in the default name and number for the current choices.
     fn refresh(&mut self, p: &Project) {
         if !self.name_edited {
-            self.name = p.free_name(self.default_name());
+            self.name = p.free_name(&self.default_name());
         }
         if self.auto_number {
             let start = match (self.ty, self.ob) {
@@ -215,22 +238,23 @@ impl NewBlock {
             },
             BlockType::Fb => BlockKind::Fb { code: code() },
             BlockType::Fc => BlockKind::Fc { code: CodeBlock { interface: Interface { return_type: "Void".into(), ..Default::default() }, ..code() } },
-            BlockType::Db => BlockKind::Db(match &self.instance_of {
-                None => DataBlock::Global { vars: Vec::new() },
-                Some(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None },
+            BlockType::Db => BlockKind::Db(match &self.db {
+                DbChoice::OfType(udt) => DataBlock::of_type(udt),
+                DbChoice::Global => DataBlock::Global { vars: Vec::new() },
+                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None },
             }),
         };
         p.add_block(&self.name, self.number, kind)
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, p: &Project) {
-        let before = (self.ty, self.ob);
+        let before = (self.ty, self.ob, self.db.clone());
         ui.horizontal(|ui| {
             for (ty, label, hint) in [
                 (BlockType::Ob, "Organization block (OB)", "Called by the operating system: main cycle, startup, cyclic interrupts."),
                 (BlockType::Fb, "Function block (FB)", "Code with its own memory (an instance DB)."),
                 (BlockType::Fc, "Function (FC)", "Code without memory of its own."),
-                (BlockType::Db, "Data block (DB)", "Global data, or the instance data of an FB."),
+                (BlockType::Db, "Data block (DB)", "Global data, with its own variables or those of a data type, or the instance data of an FB."),
             ] {
                 ui.selectable_value(&mut self.ty, ty, label).on_hover_text(hint);
             }
@@ -263,14 +287,13 @@ impl NewBlock {
                 }
                 BlockType::Db => {
                     ui.label("Type:");
-                    let label = self.instance_of.as_ref().map_or("Global DB".to_string(), |f| format!("Instance DB of \"{f}\""));
-                    egui::ComboBox::from_id_salt("db_type").selected_text(label).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.instance_of, None, "Global DB");
+                    egui::ComboBox::from_id_salt("db_type").selected_text(self.db.label()).show_ui(ui, |ui| {
+                        let types = p.udts.iter().map(|u| DbChoice::OfType(u.name.clone()));
                         let fbs = p.blocks.iter().filter(|b| b.block_type() == BlockType::Fb).map(|b| b.name.clone());
-                        let std = validate_std_fbs();
-                        for fb in fbs.chain(std) {
-                            let text = format!("Instance DB of \"{fb}\"");
-                            ui.selectable_value(&mut self.instance_of, Some(fb), text);
+                        let fbs = fbs.chain(validate_std_fbs()).map(DbChoice::Instance);
+                        for c in std::iter::once(DbChoice::Global).chain(types).chain(fbs) {
+                            let text = c.label();
+                            ui.selectable_value(&mut self.db, c, text);
                         }
                     });
                     ui.end_row();
@@ -294,7 +317,7 @@ impl NewBlock {
             });
             ui.end_row();
         });
-        if (self.ty, self.ob) != before {
+        if (self.ty, self.ob, self.db.clone()) != before {
             self.refresh(p);
         }
     }

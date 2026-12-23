@@ -439,6 +439,16 @@ impl VarDecl {
 pub enum DataBlock {
     /// A global DB with its own variables.
     Global { vars: Vec<VarDecl> },
+    /// A global DB made from a PLC data type: its variables are the type's members, and
+    /// follow it when it changes. Start values override the type's default values.
+    OfType {
+        udt: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        start: Vec<StartValue>,
+        /// The whole DB keeps its values over a warm restart.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retain: bool,
+    },
     /// The instance data of a function block: its variables are the FB's interface.
     /// Start values override the FB's initial values for this instance; technology
     /// objects keep their configuration in them.
@@ -651,6 +661,17 @@ impl WebTag {
 }
 
 impl DataBlock {
+    /// A global DB with the members of data type `udt`.
+    pub fn of_type(udt: &str) -> Self {
+        DataBlock::OfType { udt: udt.to_string(), start: Vec::new(), retain: false }
+    }
+
+    /// Whether this is a global DB (with its own variables or of a data type), not an
+    /// instance DB.
+    pub fn is_global(&self) -> bool {
+        matches!(self, DataBlock::Global { .. } | DataBlock::OfType { .. })
+    }
+
     pub fn instance(fb: &str) -> Self {
         let tpo = crate::tpo::TpoType::from_fb(fb);
         let web = (tpo == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
@@ -924,6 +945,7 @@ impl Project {
                     }
                 }
                 BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
+                BlockKind::Db(DataBlock::OfType { udt, .. }) if udt == old => *udt = new.to_string(),
                 _ => {}
             }
             if let Some(code) = b.code_mut() {
@@ -1050,6 +1072,23 @@ impl Project {
     /// The DB with this number.
     pub fn db_by_number(&self, number: i64) -> Option<&Block> {
         self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Db(_)) && b.number as i64 == number)
+    }
+
+    /// The variables of a global DB: its own, or the members of its data type (none
+    /// when the type doesn't exist). `None` for an instance DB.
+    pub fn global_vars<'a>(&'a self, db: &'a DataBlock) -> Option<&'a [VarDecl]> {
+        match db {
+            DataBlock::Global { vars } => Some(vars),
+            DataBlock::OfType { udt, .. } => Some(self.udt_by_name(udt).map_or(&[], |u| &u.members)),
+            DataBlock::Instance { .. } => None,
+        }
+    }
+
+    /// Adds a global DB with the members of data type `udt`, named after it.
+    pub fn add_db_of_type(&mut self, udt: &str) -> Id {
+        let name = self.free_name(&format!("{udt}_DB"));
+        let number = self.free_number(BlockType::Db, 1);
+        self.add_block(&name, number, BlockKind::Db(DataBlock::of_type(udt)))
     }
 
     /// The PLC tag mapped to exactly `address`, if any.

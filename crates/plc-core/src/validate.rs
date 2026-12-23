@@ -324,7 +324,7 @@ impl<'a> Checker<'a> {
             None => self.err(loc.clone(), "HoldDB", "must be a DB number, or 0 for %MW"),
             Some(0) => {}
             Some(n) => {
-                if !self.p.db_by_number(n).is_some_and(|d| matches!(d.kind, BlockKind::Db(DataBlock::Global { .. }))) {
+                if !self.p.db_by_number(n).is_some_and(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global())) {
                     self.err(loc.clone(), "HoldDB", format!("DB{n} is not a global DB"));
                 }
             }
@@ -410,7 +410,7 @@ impl<'a> Checker<'a> {
             }
             match self.p.db_by_number(n).map(|d| &d.kind) {
                 None => self.err(loc.clone(), name, format!("there is no DB{n}")),
-                Some(BlockKind::Db(DataBlock::Global { .. })) => {}
+                Some(BlockKind::Db(db)) if db.is_global() => {}
                 Some(_) => self.err(loc.clone(), name, format!("DB{n} is an instance DB; use a global DB")),
             }
         }
@@ -611,6 +611,16 @@ impl<'a> Checker<'a> {
         let ty = b.block_type();
         match &b.kind {
             BlockKind::Db(DataBlock::Global { vars }) => self.var_list(&loc, "", vars, false),
+            BlockKind::Db(DataBlock::OfType { udt, start, .. }) => match self.p.udt_by_name(udt) {
+                None => self.err(loc.clone(), "", format!("DB of data type \"{udt}\", which does not exist")),
+                Some(u) => {
+                    for sv in start {
+                        if !u.members.iter().any(|m| m.name.eq_ignore_ascii_case(&sv.name)) {
+                            self.warn(loc.clone(), "", format!("start value for '{}', which \"{udt}\" no longer has, is not used", sv.name));
+                        }
+                    }
+                }
+            },
             BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
@@ -838,8 +848,9 @@ impl<'a> Checker<'a> {
                     }
                 for pin in &fb.pins {
                     if pin.operand.trim().is_empty() {
-                        if pin.dir == PinDir::In && !matches!(pin.name.as_str(), "R" | "LD") {
-                            problems.push(format!("{title}.{}: input is not connected", pin.name));
+                        if !fb.pin_optional(pin) {
+                            let what = if pin.dir == PinDir::In { "input" } else { "output" };
+                            problems.push(format!("{title}.{}: {what} is not connected", pin.name));
                         }
                         continue;
                     }

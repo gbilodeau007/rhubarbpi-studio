@@ -445,6 +445,15 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some(f(&mut rt.plc.vm.mem, running))
     }
 
+    /// Like [`Server::with_memory`], for the Profinet controller: `f` also says which IO
+    /// bytes have no good data, for COM_Read and COM_Write in the program.
+    pub fn profinet_exchange(&mut self, id: u32, f: impl FnOnce(&mut [u8], bool) -> plc_vm::profinet::IoFaults) {
+        if let Some(rt) = self.rt.as_mut().filter(|rt| rt.id == id) {
+            let running = rt.running();
+            rt.plc.vm.io_faults = f(&mut rt.plc.vm.mem, running);
+        }
+    }
+
     /// Tells the program's OPC UA block whether the server listens, and the IPv4 address.
     pub fn set_opcua_network(&mut self, up: bool, ip: u32) {
         if let Some(rt) = self.rt.as_mut() {

@@ -230,6 +230,7 @@ fn type_refs(data_type: &str, out: &mut Vec<String>) {
 fn block_refs(b: &Block, out: &mut Vec<String>) {
     match &b.kind {
         BlockKind::Db(DataBlock::Global { vars }) => vars.iter().for_each(|v| type_refs(&v.data_type, out)),
+        BlockKind::Db(DataBlock::OfType { udt, .. }) => out.push(udt.clone()),
         BlockKind::Db(DataBlock::Instance { fb, .. }) => out.push(fb.clone()),
         _ => {}
     }

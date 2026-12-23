@@ -1,6 +1,7 @@
 //! The interpreter.
 
 use crate::ops::*;
+use crate::profinet::IoFaults;
 use crate::stdfb::{self, InstanceMem};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -124,6 +125,8 @@ pub struct Vm {
     pub network_time: bool,
     /// Set when SET_CLOCK changed `wall_offset`, for the owner to take it over.
     pub clock_set_by_program: bool,
+    /// The input and output bytes of Profinet devices that aren't exchanging good data.
+    pub io_faults: IoFaults,
 }
 
 impl InstanceMem for Vm {
@@ -179,6 +182,7 @@ impl Vm {
             wall_offset: None,
             network_time: false,
             clock_set_by_program: false,
+            io_faults: IoFaults::default(),
         };
         vm.reset_memory(p, false);
         vm
@@ -571,6 +575,12 @@ impl Vm {
                     return Err(Fault::BadAddress(a));
                 }
                 let status = self.set_clock(a / 8, date, tod);
+                self.push(status as i64 as u64)?;
+            }
+            Op::IoStatus => {
+                let len = self.pop()? as u32;
+                let first = self.pop()? as u32;
+                let status = self.io_faults.status(first, len);
                 self.push(status as i64 as u64)?;
             }
             Op::Trace(slot) => {

@@ -23,6 +23,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState,
         BlockKind::Fc { code } => format!("Function · {}", code.body.language().label()),
         BlockKind::Fb { code } => format!("Function block · {}", code.body.language().label()),
         BlockKind::Db(DataBlock::Global { .. }) => "Global data block".into(),
+        BlockKind::Db(DataBlock::OfType { udt, .. }) => format!("Global data block of data type \"{udt}\""),
         BlockKind::Db(DataBlock::Instance { fb, .. }) => format!("Instance data block of \"{fb}\""),
     };
     ui.horizontal(|ui| {
@@ -120,6 +121,15 @@ fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
         BlockKind::Db(DataBlock::Instance { fb, .. }) => Some((fb.clone(), p.block_by_name(fb).and_then(|b| b.code()).map(|c| c.interface.clone()))),
         _ => None,
     };
+    let udts: Vec<String> = p.udts.iter().map(|u| u.name.clone()).collect();
+    let members: Vec<VarDecl> = match &p.block(id).unwrap().kind {
+        BlockKind::Db(db) => p.global_vars(db).unwrap_or_default().to_vec(),
+        _ => Vec::new(),
+    };
+    let type_tab = match &p.block(id).unwrap().kind {
+        BlockKind::Db(DataBlock::OfType { udt, .. }) => p.udt_by_name(udt).map(|u| Tab::Udt(u.id)),
+        _ => None,
+    };
     ui.separator();
     egui::ScrollArea::vertical().id_salt(("db", id)).auto_shrink([false, false]).show(ui, |ui| {
         diag_list(ui, ctx.diags);
@@ -129,6 +139,23 @@ fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
             DataBlock::Global { vars } => {
                 let table = VarTable { id: &format!("db_{id}"), show_retain: true, read_only: false, allow_fb: false };
                 ctx.discrete |= table.show(ui, vars, &choices);
+            }
+            DataBlock::OfType { udt, start, retain } => {
+                ui.horizontal(|ui| {
+                    ui.label("Data type:");
+                    egui::ComboBox::from_id_salt(("tdb", id)).selected_text(format!("\"{udt}\"")).show_ui(ui, |ui| {
+                        for u in &udts {
+                            ctx.discrete |= ui.selectable_value(udt, u.clone(), format!("\"{u}\"")).changed();
+                        }
+                    });
+                    if ui.add_enabled(type_tab.is_some(), egui::Button::new("Open type")).clicked() {
+                        ctx.open = type_tab;
+                    }
+                    ctx.discrete |= ui.checkbox(retain, "Retain").on_hover_text("The whole DB keeps its values over a warm restart").changed();
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("The members are the data type's: edit them there. Start values set here apply to this DB only.").weak());
+                ctx.discrete |= start_values(ui, id, &members, start);
             }
             DataBlock::Instance { fb, .. } => {
                 ui.horizontal(|ui| {
@@ -170,4 +197,56 @@ fn data_block(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
             }
         }
     });
+}
+
+/// The members of a DB of a data type, with a start value to set for each simple one.
+/// Returns whether a leftover start value was removed.
+fn start_values(ui: &mut egui::Ui, id: Id, members: &[VarDecl], start: &mut Vec<StartValue>) -> bool {
+    let pal = crate::style::palette(ui);
+    egui::Grid::new(("tdb_grid", id)).striped(true).num_columns(5).spacing([12.0, 3.0]).show(ui, |ui| {
+        for h in ["Name", "Data type", "Default value", "Start value", "Comment"] {
+            ui.label(RichText::new(h).strong());
+        }
+        ui.end_row();
+        for m in members {
+            ui.label(&m.name);
+            ui.label(&m.data_type);
+            let ty = m.data_type.parse::<DataType>();
+            let default = if m.initial.trim().is_empty() { ty.as_ref().map(|t| t.default_value()).unwrap_or_default() } else { m.initial.clone() };
+            ui.label(RichText::new(&default).weak());
+            if matches!(ty, Ok(DataType::Elementary(_))) {
+                let at = start.iter().position(|s| s.name.eq_ignore_ascii_case(&m.name));
+                let mut text = at.map_or(String::new(), |i| start[i].value.clone());
+                let edit = TextEdit::singleline(&mut text).id_salt(("tdb_start", id, &m.name)).desired_width(110.0).hint_text(default);
+                if ui.add(edit).changed() {
+                    match (at, text.trim().is_empty()) {
+                        (Some(i), true) => {
+                            start.remove(i);
+                        }
+                        (Some(i), false) => start[i].value = text,
+                        (None, true) => {}
+                        (None, false) => start.push(StartValue { name: m.name.clone(), value: text }),
+                    }
+                }
+            } else {
+                ui.label(RichText::new("from the type").weak());
+            }
+            ui.label(&m.comment);
+            ui.end_row();
+        }
+    });
+    // Start values of members the type no longer has.
+    let mut remove = None;
+    for (i, s) in start.iter().enumerate().filter(|(_, s)| !members.iter().any(|m| m.name.eq_ignore_ascii_case(&s.name))) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Not used: start value {} for '{}', which the type no longer has.", s.value, s.name)).color(pal.warning));
+            if ui.small_button("🗑").on_hover_text("Remove it").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        start.remove(i);
+    }
+    remove.is_some()
 }

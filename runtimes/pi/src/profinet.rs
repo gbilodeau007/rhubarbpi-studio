@@ -112,16 +112,24 @@ impl Bridge {
 
     /// Between two cycles: inputs of the devices that exchange data (zeros for the
     /// others) into `mem`, and the outputs to the devices (zeros when not `running`).
-    pub fn exchange(&self, mem: &mut [u8], running: bool) {
+    /// Gives the bytes that have no good data.
+    pub fn exchange(&self, mem: &mut [u8], running: bool) -> pn::IoFaults {
+        let mut faults = pn::IoFaults::default();
         for (d, rt) in self.cfg.devices.iter().zip(self.ctrl.devices()) {
             let live = rt.state() == DeviceState::Running;
             for s in d.slots.iter() {
                 for ss in &s.subslots {
                     if ss.input_len > 0 {
                         let data = live.then(|| rt.input(s.slot, ss.subslot)).flatten().filter(|(_, iops)| iops & GOOD != 0);
+                        if data.is_none() {
+                            faults.set_inputs(ss);
+                        }
                         pn::put_inputs(mem, ss, data.as_ref().map(|(v, _)| v.as_slice()));
                     }
                     if ss.output_len > 0 {
+                        if !live {
+                            faults.set_outputs(ss);
+                        }
                         let out = if running { pn::outputs(mem, ss) } else { None };
                         let out = out.unwrap_or_else(|| vec![0; ss.output_len as usize]);
                         let _ = rt.set_output(s.slot, ss.subslot, 0, &out);
@@ -129,6 +137,7 @@ impl Bridge {
                 }
             }
         }
+        faults
     }
 
     /// Reconnects devices that stopped exchanging data, and reports what happened:
@@ -344,6 +353,8 @@ mod tests {
             b.exchange(&mut mem, true);
             mem[i..i + 2] == [0xA5, 0x3C]
         }), "inputs {:02x?}", &mem[i..i + 2]);
+        // COM_Read and COM_Write see good data.
+        assert_eq!(b.exchange(&mut mem, true), pn::IoFaults::default());
 
         // The IDE's view: running, inputs good, frames flowing.
         let st = b.status();
@@ -363,7 +374,9 @@ mod tests {
             b.supervise(|_| {});
             b.states()[0] != DeviceState::Running
         }));
-        b.exchange(&mut mem, true);
+        let faults = b.exchange(&mut mem, true);
+        assert_eq!(faults.status(i as u32, 2), pn::COM_READ_FAULT);
+        assert_eq!(faults.status(q as u32, 2), pn::COM_WRITE_FAULT);
         assert_eq!(mem[i..i + 2], [0, 0]);
         // While it tries again, the IDE sees that it isn't running, and why.
         assert!(wait(|| {

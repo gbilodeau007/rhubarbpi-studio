@@ -34,6 +34,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
 - [ ] Modbus TCP on the armv7 runtime.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
+- [ ] COM_Read / COM_Write with a real Profinet device: telegram contents both ways, and RET_VAL with the device unplugged.
 - [ ] Pico W: the 2-hour network time window (after Wi-Fi is lost, SET_CLOCK takes over).
 
 ### Updates

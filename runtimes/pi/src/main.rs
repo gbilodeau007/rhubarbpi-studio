@@ -912,7 +912,7 @@ fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Fil
         match &mut bridge {
             Some(b) => {
                 // Taken between two cycles: the scan loop holds the lock while it runs one.
-                server.lock().unwrap().with_memory(b.id, |mem, running| b.exchange(mem, running));
+                server.lock().unwrap().profinet_exchange(b.id, |mem, running| b.exchange(mem, running));
                 b.supervise(|m| log(&m));
                 if reported.elapsed() >= Duration::from_millis(250) {
                     reported = Instant::now();

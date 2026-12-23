@@ -162,8 +162,8 @@ pub(super) fn trendable_operands(p: &Project) -> Vec<(String, String, String)> {
         let BlockKind::Db(db) = &b.kind else { continue };
         let group = format!("\"{}\"", b.name);
         match db {
-            DataBlock::Global { vars } => {
-                for d in vars {
+            DataBlock::Global { .. } | DataBlock::OfType { .. } => {
+                for d in p.global_vars(db).unwrap_or_default() {
                     add(&mut v, &group, &group, d);
                 }
             }

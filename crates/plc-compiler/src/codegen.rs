@@ -8,7 +8,7 @@ use plc_core::ladder::{BoxKind, CmpOp, CoilKind, ContactKind, FuncBox, LadElem, 
 use plc_core::st_lexer::line_col;
 use plc_core::types::Elementary as E;
 use plc_core::{BlockType, Section};
-use plc_vm::layout::{align_up, bits};
+use plc_vm::layout::{align_up, bits, I_SIZE, I_START, Q_SIZE, Q_START};
 use plc_vm::stdfb::Param;
 use plc_vm::{Base, Cmp, MathFn, Op, StdFb, Ty};
 
@@ -46,6 +46,15 @@ pub fn const_value(text: &str, ty: &CType) -> Result<ConstVal, String> {
         ExprKind::Date(d) if *e == E::Date => Ok(ConstVal::Int(d)),
         ExprKind::Tod(ms) if *e == E::Tod => Ok(ConstVal::Int(ms)),
         _ => Err(bad()),
+    }
+}
+
+/// Whether `n` is COM_Read (`Some(false)`) or COM_Write (`Some(true)`).
+fn com_call(n: &str) -> Option<bool> {
+    match n.to_ascii_uppercase().as_str() {
+        "COM_READ" => Some(false),
+        "COM_WRITE" => Some(true),
+        _ => None,
     }
 }
 
@@ -933,7 +942,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             u.as_str(),
             "ABS" | "SQRT" | "LN" | "LOG" | "EXP" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "MIN" | "MAX" | "LIMIT"
                 | "SEL" | "SHL" | "SHR" | "ROL" | "ROR" | "TRUNC" | "ROUND" | "EXPT" | "MUX" | "LEN" | "CONCAT" | "LEFT"
-                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP" | "SET_CLOCK"
+                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP" | "SET_CLOCK" | "COM_READ" | "COM_WRITE"
         )
     }
 
@@ -1097,6 +1106,10 @@ impl<'a, 'p> Gen<'a, 'p> {
                 let args = self.in_args(c, &["IN1", "IN2"])?;
                 self.binary(BinOp::Pow, args[0], args[1], c.span)
             }
+            "COM_READ" | "COM_WRITE" => {
+                self.com(c, u == "COM_WRITE", true)?;
+                Ok(CType::INT)
+            }
             "NORM_X" => self.norm_x(c),
             "SCALE_X" => self.scale_x(c, None),
             "SET_CLOCK" => {
@@ -1112,6 +1125,119 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(CType::INT)
             }
             _ => self.err(c.span, format!("{u} is not supported yet")),
+        }
+    }
+
+    /// `COM_Read(LADDR := …, LEN := …, RECORD => …)` and `COM_Write(LADDR := …, LEN := …,
+    /// RECORD := …)`: copies between the process image and a record, laid out as Siemens
+    /// PLCs do (see [`crate::com`]). LADDR and LEN are constants, so the whole transfer is
+    /// planned here and made of plain loads and stores, which every runtime has. With
+    /// `status`, pushes RET_VAL.
+    fn com(&mut self, c: &Call, write: bool, status: bool) -> R<()> {
+        use crate::com;
+        let (fname, area) = if write { ("COM_Write", "Q") } else { ("COM_Read", "I") };
+        let (mut laddr, mut len, mut record) = (None, None, None);
+        for a in &c.args {
+            let Some(n) = &a.name else {
+                return self.err(a.span, format!("{fname} needs named parameters: LADDR, LEN (optional), RECORD"));
+            };
+            match (n.to_ascii_uppercase().as_str(), &a.value) {
+                ("LADDR", ArgValue::In(e)) => laddr = Some(e),
+                ("LEN", ArgValue::In(e)) => len = Some(e),
+                ("RECORD", _) => record = Some(self.arg_var(a)?),
+                ("LADDR" | "LEN", _) => return self.err(a.span, format!("{n} is an input: use :=")),
+                _ => return self.err(a.span, format!("{fname} has no parameter {n}; it has LADDR, LEN (optional) and RECORD")),
+            }
+        }
+        let (Some(laddr), Some(record)) = (laddr, record) else {
+            return self.err(c.span, format!("{fname} needs LADDR and RECORD"));
+        };
+
+        // The first byte: a constant, or an address or tag in the area.
+        let (start, size) = if write { (Q_START, Q_SIZE) } else { (I_START, I_SIZE) };
+        let bad_addr = format!("LADDR must be a constant byte number (0..{}) or an address like %{area}B4", size - 1);
+        let first = if let Some(v) = self.const_int(laddr) {
+            v
+        } else if let ExprKind::Var(v) = &laddr.kind {
+            match self.dry(|g| g.var(v))?.place {
+                Place::Direct(Base::Abs, a) if a % 8 == 0 && (start..start + size).contains(&(a / 8)) => (a / 8 - start) as i64,
+                _ => return self.err(laddr.span, bad_addr),
+            }
+        } else {
+            return self.err(laddr.span, bad_addr);
+        };
+        if !(0..size as i64).contains(&first) {
+            return self.err(laddr.span, bad_addr);
+        }
+        let first = first as u32;
+
+        // The record's values and how many bytes to transfer.
+        let ty = self.var_type(record)?;
+        let (fields, total) = match com::wire_layout(&ty, &self.cx.layouts) {
+            Ok(l) => l,
+            Err(m) => return self.err(record.span, format!("RECORD: {m}")),
+        };
+        let n = match len {
+            None => total,
+            Some(e) => match self.const_int(e) {
+                Some(n) if (1..=total as i64).contains(&n) => n as u32,
+                Some(n) => return self.err(e.span, format!("LEN is {n}, but RECORD ({}) holds {total} byte(s)", self.tname(&ty))),
+                None => return self.err(e.span, "LEN must be a constant number of bytes"),
+            },
+        };
+        if first + n > size {
+            return self.err(laddr.span, format!("{n} byte(s) from %{area}B{first} go past the end of the process image (%{area}B{})", size - 1));
+        }
+        let steps = match com::plan(self.cx.project, write, first, n, &fields) {
+            Ok(s) => s,
+            Err(m) => return self.err(len.map_or(c.span, |e| e.span), m),
+        };
+
+        let rec = self.var(record)?;
+        if !write
+            && let Place::Direct(Base::Abs, o) = rec.place
+            && self.cx.system.is_some_and(|at| (bits(at)..bits(at + 8)).contains(&o))
+        {
+            return self.err(record.span, "system tags are read-only");
+        }
+        if let Place::Const(_) = rec.place {
+            return self.err(record.span, "RECORD must be a DB or another variable, not a constant");
+        }
+        let rec = self.spill(rec);
+        for s in steps {
+            let image = Lv { place: Place::Direct(Base::Abs, bits(start) + s.image), ty: CType::INT };
+            let place = self.offset(rec.place.clone(), s.record);
+            let mem = Lv { place, ty: CType::INT };
+            let (from, to) = if write { (mem, image) } else { (image, mem) };
+            self.load_as(&from, s.ty);
+            self.store_as(&to, s.ty);
+        }
+        if status {
+            self.emit(Op::PushI((start + first) as i64));
+            self.emit(Op::PushI(n as i64));
+            self.emit(Op::IoStatus);
+        }
+        Ok(())
+    }
+
+    /// Pushes the value at a (not stacked) place, read as `ty`.
+    fn load_as(&mut self, lv: &Lv, ty: Ty) {
+        if let Place::Direct(b, o) = lv.place {
+            self.emit(Op::Load(ty, b, o));
+        } else {
+            self.materialize(&lv.place);
+            self.emit(Op::LoadInd(ty));
+        }
+    }
+
+    /// Pops a value into a (not stacked) place, written as `ty`.
+    fn store_as(&mut self, lv: &Lv, ty: Ty) {
+        if let Place::Direct(b, o) = lv.place {
+            self.emit(Op::Store(ty, b, o));
+        } else {
+            self.materialize(&lv.place);
+            self.emit(Op::Swap);
+            self.emit(Op::StoreInd(ty));
         }
     }
 
@@ -1397,6 +1523,11 @@ impl<'a, 'p> Gen<'a, 'p> {
         match &s.kind {
             StmtKind::Assign(v, e) => self.assign(v, e),
             StmtKind::Call(c) => {
+                if let CallTarget::Name(n) = &c.target
+                    && let Some(write) = com_call(n)
+                {
+                    return self.com(c, write, false);
+                }
                 if self.call(c)?.is_some() {
                     self.emit(Op::Pop);
                 }
@@ -1843,6 +1974,37 @@ impl<'a, 'p> Gen<'a, 'p> {
                     } else {
                         let dst = self.operand_ref(Self::pin(b, "RET_VAL"))?;
                         self.assign(&dst, &call)
+                    }
+                })();
+                self.patch_here(skip);
+                r
+            }
+            BoxKind::ComRead | BoxKind::ComWrite => {
+                let write = b.kind == BoxKind::ComWrite;
+                self.emit(Op::Dup);
+                let skip = self.emit(Op::Jz(0));
+                let r = (|| {
+                    let mut args = Vec::new();
+                    for name in ["LADDR", "LEN"] {
+                        let op = Self::pin(b, name);
+                        if name == "LEN" && op.is_empty() {
+                            continue;
+                        }
+                        let e = self.operand_expr(op)?;
+                        args.push(Arg { name: Some(name.into()), span: e.span, value: ArgValue::In(e) });
+                    }
+                    let v = self.operand_ref(Self::pin(b, "RECORD"))?;
+                    args.push(Arg { name: Some("RECORD".into()), span: v.span, value: ArgValue::Out(v) });
+                    let span = Span::default();
+                    let call = Call { target: CallTarget::Name(b.kind.title()), args, span };
+                    self.operand = Some(b.kind.title());
+                    let ret = Self::pin(b, "RET_VAL");
+                    if ret.is_empty() {
+                        self.com(&call, write, false)
+                    } else {
+                        let dst = self.operand_ref(ret)?;
+                        self.operand = Some(b.kind.title());
+                        self.assign(&dst, &Expr { kind: ExprKind::Call(call), span })
                     }
                 })();
                 self.patch_here(skip);

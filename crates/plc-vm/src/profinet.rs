@@ -83,6 +83,59 @@ impl Subslot {
     }
 }
 
+/// Results of COM_Read and COM_Write when a device doesn't exchange good data: 16#80A0
+/// and 16#80A1, as DPRD_DAT and DPWR_DAT.
+pub const COM_READ_FAULT: i16 = 0x80A0u16 as i16;
+pub const COM_WRITE_FAULT: i16 = 0x80A1u16 as i16;
+
+/// One bit per byte of the inputs and outputs, set while the byte belongs to a device
+/// that isn't exchanging good data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IoFaults([u32; ((I_SIZE + Q_SIZE) / 32) as usize]);
+
+impl IoFaults {
+    /// Every byte of the devices faulty: how a program starts, until they are connected.
+    pub fn all(cfg: &Profinet) -> Self {
+        let mut f = IoFaults::default();
+        for s in cfg.devices.iter().flat_map(|d| &d.slots).flat_map(|s| &s.subslots) {
+            f.set_inputs(s);
+            f.set_outputs(s);
+        }
+        f
+    }
+
+    pub fn set_inputs(&mut self, s: &Subslot) {
+        if s.input_len > 0 && s.i_addr != NO_ADDR {
+            self.set(I_START + s.i_addr as u32, s.input_len);
+        }
+    }
+
+    pub fn set_outputs(&mut self, s: &Subslot) {
+        if s.output_len > 0 && s.q_addr != NO_ADDR {
+            self.set(Q_START + s.q_addr as u32, s.output_len);
+        }
+    }
+
+    fn set(&mut self, at: u32, len: u16) {
+        for b in at..at + len as u32 {
+            if let Some(w) = self.0.get_mut(b as usize / 32) {
+                *w |= 1 << (b % 32);
+            }
+        }
+    }
+
+    /// The status of `len` bytes from memory address `first` on.
+    pub fn status(&self, first: u32, len: u32) -> i16 {
+        let end = first.saturating_add(len).min(I_SIZE + Q_SIZE);
+        let bad = (first..end).any(|b| self.0[b as usize / 32] & (1 << (b % 32)) != 0);
+        match (bad, first < Q_START) {
+            (false, _) => 0,
+            (true, true) => COM_READ_FAULT,
+            (true, false) => COM_WRITE_FAULT,
+        }
+    }
+}
+
 fn swap(data: &mut [u8], spans: &[(u16, u8)]) {
     for &(o, n) in spans {
         if let Some(b) = data.get_mut(o as usize..o as usize + n as usize) {

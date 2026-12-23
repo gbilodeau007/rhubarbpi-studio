@@ -319,9 +319,9 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                     });
                     r.map_err(|e| {
                         // A runtime older than the IDE doesn't know newer instructions
-                        // (SET_CLOCK needs 0.7).
+                        // (SET_CLOCK needs 0.7, COM_Read's RET_VAL 0.10).
                         let hint = if e.to_string().contains("unknown instruction") {
-                            ". The program uses an instruction this runtime is too old for (SET_CLOCK needs runtime 0.7 or later): update it with ⬆ Update runtime…"
+                            ". The program uses an instruction this runtime is too old for (SET_CLOCK needs runtime 0.7 or later, RET_VAL of COM_Read and COM_Write 0.10): update it with ⬆ Update runtime…"
                         } else {
                             ""
                         };

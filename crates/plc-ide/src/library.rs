@@ -62,6 +62,7 @@ fn kind_label(b: &plc_core::Block) -> String {
     match &b.kind {
         BlockKind::Db(db) => match db {
             DataBlock::Global { .. } => "DB".into(),
+            DataBlock::OfType { udt, .. } => format!("DB of {udt}"),
             DataBlock::Instance { fb, .. } => match db.tpo() {
                 Some(t) => format!("TPO {}", t.short_name()),
                 None => format!("iDB {fb}"),

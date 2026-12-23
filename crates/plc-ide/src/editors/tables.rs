@@ -10,12 +10,14 @@ use plc_core::{Id, Project, Tag};
 
 pub fn udt(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
     let choices = type_choices(p, false);
+    let mut create = false;
     let Some(u) = p.udt_mut(id) else { return };
     ui.horizontal(|ui| {
         editor_header(ui, &u.name, "PLC data type");
         if ui.small_button("Rename…").clicked() {
             ctx.dialog = Some(crate::dialogs::Dialog::Rename { tab: crate::app::Tab::Udt(id), old: u.name.clone(), name: u.name.clone() });
         }
+        create = ui.small_button("Create DB").on_hover_text("Add a global DB with this type's members; it follows later changes of the type").clicked();
     });
     ui.horizontal(|ui| {
         ui.label("Comment:");
@@ -27,6 +29,11 @@ pub fn udt(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx) {
         let table = VarTable { id: &format!("udt_{id}"), show_retain: false, read_only: false, allow_fb: false };
         ctx.discrete |= table.show(ui, &mut u.members, &choices);
     });
+    if create {
+        let name = u.name.clone();
+        ctx.open = Some(crate::app::Tab::Block(p.add_db_of_type(&name)));
+        ctx.discrete = true;
+    }
 }
 
 /// The next free bit-memory address for a tag of type `ty`.

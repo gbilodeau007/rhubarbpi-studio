@@ -202,8 +202,10 @@ impl Runtime {
             return Err("the program needs more memory than this device has");
         }
         let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, .. } = image;
+        let mut plc = Plc::new(program);
+        plc.vm.io_faults = profinet.as_ref().map(crate::profinet::IoFaults::all).unwrap_or_default();
         Ok(Runtime {
-            plc: Plc::new(program),
+            plc,
             io,
             name,
             id,

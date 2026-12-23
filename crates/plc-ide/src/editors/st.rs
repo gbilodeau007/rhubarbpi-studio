@@ -28,6 +28,8 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("SHL/SHR", " := SHL(IN := , N := 1);\n"),
     ("SWAP", " := SWAP();\n"),
     ("SET_CLOCK", "IF  THEN // a one-shot: setting it every scan stops the clock\n    #status := SET_CLOCK(DATE := D#2026-01-01, TOD := TOD#08:00:00);\nEND_IF;\n"),
+    ("COM_Read", "#status := COM_Read(LADDR := %IB4, LEN := 12, RECORD => \"\"); // LEN is optional: the whole DB\n"),
+    ("COM_Write", "#status := COM_Write(LADDR := %QB4, LEN := 12, RECORD := \"\"); // LEN is optional: the whole DB\n"),
 ];
 
 pub fn show(
