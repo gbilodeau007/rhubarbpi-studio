@@ -1,0 +1,662 @@
+{
+  "format_version": 1,
+  "name": "G210 test",
+  "comment": "",
+  "device": "RaspberryPi4",
+  "io": [],
+  "tags": [],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Block"
+                        },
+                        "instance": "\"Block_DB\"",
+                        "pins": []
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Block",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [
+                {
+                  "name": "Ret_Val_Read",
+                  "data_type": "Int",
+                  "initial": "0",
+                  "retain": false,
+                  "comment": "Result of COM_Read: 0 = OK"
+                },
+                {
+                  "name": "Ret_Val_Write",
+                  "data_type": "Int",
+                  "initial": "0",
+                  "retain": false,
+                  "comment": "Result of COM_Write: 0 = OK"
+                }
+              ],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "ComRead",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "LADDR",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "LEN",
+                            "dir": "In",
+                            "operand": "4"
+                          },
+                          {
+                            "name": "RET_VAL",
+                            "dir": "Out",
+                            "operand": "#Ret_Val_Read"
+                          },
+                          {
+                            "name": "RECORD",
+                            "dir": "Out",
+                            "operand": "\"Drive1_Status\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "ComWrite",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "LADDR",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "LEN",
+                            "dir": "In",
+                            "operand": "4"
+                          },
+                          {
+                            "name": "RECORD",
+                            "dir": "In",
+                            "operand": "\"Drive1_CMD\""
+                          },
+                          {
+                            "name": "RET_VAL",
+                            "dir": "Out",
+                            "operand": "#Ret_Val_Write"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Drive1_CMD",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "OfType": {
+            "udt": "Drive_CMD_UDT"
+          }
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Drive1_Status",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "OfType": {
+            "udt": "Drive_Status_UDT"
+          }
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Block_DB",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Block"
+          }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "RFG_1",
+      "number": 4,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_RFG"
+          }
+        }
+      }
+    }
+  ],
+  "udts": [
+    {
+      "id": 3,
+      "name": "CMD_Word_UDT",
+      "comment": "",
+      "members": [
+        {
+          "name": "Reserved1",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "8"
+        },
+        {
+          "name": "Reserved2",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "9"
+        },
+        {
+          "name": "PLC_Control",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "10"
+        },
+        {
+          "name": "Rev",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "11"
+        },
+        {
+          "name": "Brake_Release",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "12"
+        },
+        {
+          "name": "Reserved3",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "13"
+        },
+        {
+          "name": "Torque_Control",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "14"
+        },
+        {
+          "name": "Reserved4",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "15"
+        },
+        {
+          "name": "ON",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "0"
+        },
+        {
+          "name": "EStop",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "1"
+        },
+        {
+          "name": "QuickStop",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "2"
+        },
+        {
+          "name": "Enable_Op",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "3"
+        },
+        {
+          "name": "Enable_RFG",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "4"
+        },
+        {
+          "name": "Enable_RFG_Out",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "5"
+        },
+        {
+          "name": "Enable_Setpoint",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "6"
+        },
+        {
+          "name": "Ack_Faults",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "7"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Status_Word_UDT",
+      "comment": "",
+      "members": [
+        {
+          "name": "At_Speed",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "PLC_Control_On",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Comparison_n",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Torque_Limit",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Brake_open",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Motor_Temp_Alarm",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Torque_Control",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "CDS",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Ready_on",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Ready",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "OP_Enabled",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Faulted",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "No_Off2",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "No_Off3",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Inhibited",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Alarm",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Drive_CMD_UDT",
+      "comment": "",
+      "members": [
+        {
+          "name": "CMD",
+          "data_type": "\"CMD_Word_UDT\"",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Speed_SP",
+          "data_type": "Word",
+          "initial": "0",
+          "retain": false,
+          "comment": ""
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Drive_Status_UDT",
+      "comment": "",
+      "members": [
+        {
+          "name": "Status",
+          "data_type": "\"Status_Word_UDT\"",
+          "initial": "",
+          "retain": false,
+          "comment": ""
+        },
+        {
+          "name": "Speed_SP",
+          "data_type": "Word",
+          "initial": "0",
+          "retain": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "next_id": 12,
+  "connection": {
+    "host": "10.0.0.94",
+    "port": 7878,
+    "serial": ""
+  },
+  "watch_tables": [],
+  "trends": [],
+  "profinet": {
+    "interface": "eth0",
+    "station_name": "rhubarbpi-controller",
+    "devices": [
+      {
+        "station_name": "joeg210",
+        "ip": "10.0.0.200",
+        "netmask": "255.255.255.0",
+        "gateway": "0.0.0.0",
+        "gsd": "GSDML-V2.44-Siemens-Sinamics_G210-20260618.xml",
+        "dap_id": "IDD_G210-V6.7",
+        "type_name": "SINAMICS G210 PN V6.7",
+        "vendor_id": 42,
+        "device_id": 1311,
+        "send_clock_factor": 32,
+        "reduction_ratio": 8,
+        "watchdog_factor": 3,
+        "rt_class": 2,
+        "entry": {
+          "dap_id": "IDD_G210-V6.7",
+          "gateway": "0.0.0.0",
+          "gsd": "GSDML-V2.44-Siemens-Sinamics_G210-20260618.xml",
+          "ip": "10.0.0.200",
+          "netmask": "255.255.255.0",
+          "records": [],
+          "reduction_ratio": 8,
+          "rt_class": 2,
+          "send_clock_factor": 32,
+          "slots": [
+            {
+              "module_id": "IDM_DRVSPD",
+              "slot": 1,
+              "subslots": [
+                {
+                  "submodule_id": "IDS_TEL1",
+                  "subslot": 3
+                }
+              ]
+            }
+          ],
+          "station_name": "joeg210",
+          "watchdog_factor": 3
+        },
+        "slots": [
+          {
+            "slot": 0,
+            "module_ident": 131847,
+            "module_id": "IDD_G210-V6.7",
+            "name": "SINAMICS G210 PN V6.7",
+            "subslots": [
+              {
+                "subslot": 1,
+                "api": 0,
+                "ident": 2,
+                "name": "SINAMICS G210 PN V6.7",
+                "input_len": 0,
+                "output_len": 0,
+                "records": [
+                  {
+                    "index": 1,
+                    "data": [
+                      1
+                    ]
+                  }
+                ],
+                "inputs": [],
+                "outputs": []
+              },
+              {
+                "subslot": 32768,
+                "api": 0,
+                "ident": 3,
+                "name": "Interface",
+                "input_len": 0,
+                "output_len": 0,
+                "records": [],
+                "inputs": [],
+                "outputs": []
+              },
+              {
+                "subslot": 32769,
+                "api": 0,
+                "ident": 4,
+                "name": "Port 1",
+                "input_len": 0,
+                "output_len": 0,
+                "records": [],
+                "inputs": [],
+                "outputs": []
+              },
+              {
+                "subslot": 32770,
+                "api": 0,
+                "ident": 5,
+                "name": "Port 2",
+                "input_len": 0,
+                "output_len": 0,
+                "records": [],
+                "inputs": [],
+                "outputs": []
+              }
+            ]
+          },
+          {
+            "slot": 1,
+            "module_ident": 70528,
+            "module_id": "IDM_DRVSPD",
+            "name": "Speed drive",
+            "subslots": [
+              {
+                "subslot": 1,
+                "api": 14848,
+                "ident": 65535,
+                "name": "Module Access Point",
+                "input_len": 0,
+                "output_len": 0,
+                "records": [],
+                "inputs": [],
+                "outputs": []
+              },
+              {
+                "subslot": 3,
+                "api": 14848,
+                "ident": 1,
+                "name": "Standard telegram 1, PZD-2/2",
+                "input_len": 4,
+                "output_len": 4,
+                "i_addr": 0,
+                "q_addr": 0,
+                "records": [],
+                "inputs": [
+                  {
+                    "name": "Status word or actual value",
+                    "data_type": "Unsigned16",
+                    "length": 2
+                  },
+                  {
+                    "name": "Status word or actual value",
+                    "data_type": "Unsigned16",
+                    "length": 2
+                  }
+                ],
+                "outputs": [
+                  {
+                    "name": "Control word or setpoint",
+                    "data_type": "Unsigned16",
+                    "length": 2
+                  },
+                  {
+                    "name": "Control word or setpoint",
+                    "data_type": "Unsigned16",
+                    "length": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

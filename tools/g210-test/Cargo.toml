@@ -1,0 +1,17 @@
+[package]
+name = "g210-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# On its own, not part of the RhubarbPi Studio workspace.
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+plc-link = { path = "../../crates/plc-link", features = ["std"] }
+plc-compiler = { path = "../../crates/plc-compiler" }
+plc-core = { path = "../../crates/plc-core" }
+plc-vm = { path = "../../crates/plc-vm" }

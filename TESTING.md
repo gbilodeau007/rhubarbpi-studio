@@ -36,7 +36,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
 - [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
 - [ ] Profinet with the cable pulled and put back, and a run of an hour or more.
-- [ ] G210 motor run (ON and a speed setpoint): waiting for the drive to be set up for a motor. Include PLC STOP and a pulled cable while it turns, with a stop at hand that doesn't depend on the Pi.
+- [ ] G210 motor run (ON and a speed setpoint): waiting for the 480 V feed and the drive's motor setup. Steps and the no-motion checks: `tools/g210-test/README.md`. Include PLC STOP and a pulled cable while it turns, with a stop at hand that doesn't depend on the Pi.
 - [ ] Pico W: the 2-hour network time window (after Wi-Fi is lost, SET_CLOCK takes over).
 
 ### Updates
