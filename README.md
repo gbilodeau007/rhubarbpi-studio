@@ -29,19 +29,19 @@ Raspberry Pi Pico targets. Written in Rust.
 ## Download
 
 Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
-For the current release, **v0.9.1**:
+For the current release, **v0.10.0**:
 
 | For | Download |
 | --- | --- |
-| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.9.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-studio-linux-x86_64-v0.9.1.tar.gz) |
-| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.9.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-runtime-pi-aarch64-v0.9.1.tar.gz) |
-| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.9.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-runtime-pi-armv7-v0.9.1.tar.gz) |
-| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.9.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-pico-rp2040-v0.9.1.uf2) |
-| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.9.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-picow-rp2040-v0.9.1.uf2) |
-| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.9.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-pico2-rp2350-v0.9.1.uf2) |
-| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.9.1.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-pico2w-rp2350-v0.9.1.uf2) |
-| CommTest (Modbus TCP, OPC UA and Profinet test tool), Linux PC (x86-64) | [rhubarbpi-commtest-linux-x86_64-v0.9.1.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-commtest-linux-x86_64-v0.9.1.tar.gz) |
-| CommTest, Windows 10/11 (64-bit) | [rhubarbpi-commtest-windows-x86_64-v0.9.1.zip](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.9.1/rhubarbpi-commtest-windows-x86_64-v0.9.1.zip) |
+| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.10.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-studio-linux-x86_64-v0.10.0.tar.gz) |
+| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.10.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-runtime-pi-aarch64-v0.10.0.tar.gz) |
+| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.10.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-runtime-pi-armv7-v0.10.0.tar.gz) |
+| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.10.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-pico-rp2040-v0.10.0.uf2) |
+| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.10.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-picow-rp2040-v0.10.0.uf2) |
+| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.10.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-pico2-rp2350-v0.10.0.uf2) |
+| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.10.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-pico2w-rp2350-v0.10.0.uf2) |
+| CommTest (Modbus TCP, OPC UA and Profinet test tool), Linux PC (x86-64) | [rhubarbpi-commtest-linux-x86_64-v0.10.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-commtest-linux-x86_64-v0.10.0.tar.gz) |
+| CommTest, Windows 10/11 (64-bit) | [rhubarbpi-commtest-windows-x86_64-v0.10.0.zip](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.10.0/rhubarbpi-commtest-windows-x86_64-v0.10.0.zip) |
 
 - **IDE:** unpack it and run `rhubarbpi-studio`. It needs glibc 2.39 or newer (Ubuntu 24.04, Linux Mint 22, Debian 13 or later); on older systems, build from source as shown below.
 - **Raspberry Pi:** `uname -m` on the Pi tells you which file: `aarch64` means 64-bit, `armv7l` means 32-bit. Unpack it on the Pi and run `sudo ./plc-runtime` (see [Raspberry Pi](#raspberry-pi) below).

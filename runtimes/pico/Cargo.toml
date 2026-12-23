@@ -1,6 +1,6 @@
 [package]
 name = "plc-runtime-pico"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio firmware for Raspberry Pi Pico (RP2040) and Pico 2 (RP2350)"
