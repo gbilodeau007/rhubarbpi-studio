@@ -5,6 +5,7 @@ pub mod codegen;
 mod com;
 pub mod compile;
 pub mod ctypes;
+pub mod functions;
 pub mod parser;
 
 pub use compile::{build_image, compile, CompileError, Compiled, DebugInfo, SrcLoc};

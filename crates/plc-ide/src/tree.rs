@@ -261,6 +261,7 @@ fn item_with_note(ui: &mut egui::Ui, app: &mut App, label: &str, note: &str, tab
         .inner;
     if resp.clicked() {
         app.open_tab(tab);
+        app.tree_pick = Some(tab);
     }
     resp
 }

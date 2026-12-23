@@ -536,20 +536,9 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             Dialog::Shortcuts => {
                 ui.heading("Keyboard shortcuts");
                 egui::Grid::new("keys").num_columns(2).striped(true).show(ui, |ui| {
-                    for (k, what) in [
-                        ("Ctrl+N / Ctrl+O / Ctrl+S", "New / open / save project"),
-                        ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-                        ("Ctrl+B", "Check program"),
-                        ("Shift+F2", "LAD: normally open contact"),
-                        ("Shift+F3", "LAD: normally closed contact"),
-                        ("Shift+F7", "LAD: coil"),
-                        ("Shift+F8", "LAD: open a parallel branch"),
-                        ("Enter / F2", "LAD: edit operand of the selection"),
-                        ("Delete", "LAD: delete the selection"),
-                        ("← →", "LAD: select previous / next element"),
-                    ] {
-                        ui.monospace(k);
-                        ui.label(what);
+                    for (k, what) in crate::help::topics::SHORTCUTS {
+                        ui.monospace(*k);
+                        ui.label(*what);
                         ui.end_row();
                     }
                 });

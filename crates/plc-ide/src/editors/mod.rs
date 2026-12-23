@@ -10,6 +10,8 @@ mod tables;
 mod tools;
 mod tpo;
 
+pub use st::highlight;
+
 use crate::app::Tab;
 use crate::dialogs::Dialog;
 use plc_core::validate::Diagnostic;

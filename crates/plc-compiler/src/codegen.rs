@@ -3,6 +3,7 @@
 use crate::ast::*;
 use crate::compile::*;
 use crate::ctypes::*;
+use crate::functions::{conversion, std_function};
 use crate::parser;
 use plc_core::ladder::{BoxKind, CmpOp, CoilKind, ContactKind, FuncBox, LadElem, Network, PinDir};
 use plc_core::st_lexer::line_col;
@@ -905,12 +906,14 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     // ---- Calls ------------------------------------------------------------------------
 
-    /// Input arguments of a standard function, by name or position.
-    fn in_args<'c>(&mut self, c: &'c Call, names: &[&str]) -> R<Vec<&'c Expr>> {
+    /// Input arguments of a standard function, by name or position. The names come from
+    /// [`STD_FUNCTIONS`](crate::functions::STD_FUNCTIONS); a conversion has just IN.
+    fn in_args<'c>(&mut self, c: &'c Call) -> R<Vec<&'c Expr>> {
         let fname = match &c.target {
             CallTarget::Name(n) => n.to_uppercase(),
             _ => String::new(),
         };
+        let names = std_function(&fname).map_or(&["IN"][..], |f| f.params);
         let mut out: Vec<Option<&Expr>> = vec![None; names.len()];
         let named = c.args.iter().any(|a| a.name.is_some());
         for (i, a) in c.args.iter().enumerate() {
@@ -934,23 +937,13 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn is_builtin(n: &str) -> bool {
-        let u = n.to_ascii_uppercase();
-        if let Some((a, b)) = u.split_once("_TO_") {
-            return elem_by_name(a).is_some() && elem_by_name(b).is_some();
-        }
-        matches!(
-            u.as_str(),
-            "ABS" | "SQRT" | "LN" | "LOG" | "EXP" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "MIN" | "MAX" | "LIMIT"
-                | "SEL" | "SHL" | "SHR" | "ROL" | "ROR" | "TRUNC" | "ROUND" | "EXPT" | "MUX" | "LEN" | "CONCAT" | "LEFT"
-                | "RIGHT" | "MID" | "NORM_X" | "SCALE_X" | "SWAP" | "SET_CLOCK" | "COM_READ" | "COM_WRITE"
-        )
+        conversion(n).is_some() || std_function(n).is_some()
     }
 
     fn builtin(&mut self, n: &str, c: &Call) -> R<CType> {
         let u = n.to_ascii_uppercase();
-        if let Some((a, b)) = u.split_once("_TO_") {
-            let (from, to) = (elem_by_name(a).unwrap(), elem_by_name(b).unwrap());
-            let args = self.in_args(c, &["IN"])?;
+        if let Some((from, to)) = conversion(&u) {
+            let args = self.in_args(c)?;
             self.expr_to(args[0], &CType::Elem(from))?;
             self.explicit(from, to, c.span)?;
             return Ok(CType::Elem(to));
@@ -970,7 +963,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             _ => None,
         };
         if let Some(f) = mfn {
-            let args = self.in_args(c, &["IN"])?;
+            let args = self.in_args(c)?;
             let t = self.expr(args[0])?;
             let target = if t == CType::REAL || t == CType::Elem(E::LReal) {
                 t.clone()
@@ -988,7 +981,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         }
         match u.as_str() {
             "ABS" => {
-                let args = self.in_args(c, &["IN"])?;
+                let args = self.in_args(c)?;
                 let t = self.expr(args[0])?;
                 if t.is_real() {
                     self.emit(Op::Math(MathFn::Abs));
@@ -1003,7 +996,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "MIN" | "MAX" => {
-                let args = self.in_args(c, &["IN1", "IN2"])?;
+                let args = self.in_args(c)?;
                 let a = self.expr(args[0])?;
                 let b = self.expr(args[1])?;
                 let t = self.common(&a, &b, c.span, &u)?;
@@ -1016,7 +1009,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "LIMIT" => {
-                let args = self.in_args(c, &["MN", "IN", "MX"])?;
+                let args = self.in_args(c)?;
                 let a = self.expr(args[0])?;
                 let b = self.expr(args[1])?;
                 let t1 = self.common(&a, &b, c.span, "LIMIT")?;
@@ -1027,7 +1020,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "SEL" => {
-                let args = self.in_args(c, &["G", "IN0", "IN1"])?;
+                let args = self.in_args(c)?;
                 self.expr_to(args[0], &CType::BOOL)?;
                 let t0 = self.dry(|g| g.expr(args[1]))?;
                 let t1 = self.dry(|g| g.expr(args[2]))?;
@@ -1045,7 +1038,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "SHL" | "SHR" | "ROL" | "ROR" => {
-                let args = self.in_args(c, &["IN", "N"])?;
+                let args = self.in_args(c)?;
                 let t = self.expr(args[0])?;
                 if !t.is_int() || t == CType::AnyInt {
                     return self.err(args[0].span, format!("{u} needs a typed bit string (e.g. a Word variable), found {}", self.tname(&t)));
@@ -1064,7 +1057,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "SWAP" => {
-                let args = self.in_args(c, &["IN"])?;
+                let args = self.in_args(c)?;
                 let t = self.expr(args[0])?;
                 let ty = match t.vm_ty() {
                     Some(ty) if t.is_int() && t != CType::AnyInt && matches!(ty.bytes(), 2 | 4) => ty,
@@ -1092,7 +1085,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(t)
             }
             "TRUNC" | "ROUND" => {
-                let args = self.in_args(c, &["IN"])?;
+                let args = self.in_args(c)?;
                 let t = self.expr(args[0])?;
                 if t.is_real() {
                     self.emit(if u == "TRUNC" { Op::F2I } else { Op::F2IRound });
@@ -1103,7 +1096,7 @@ impl<'a, 'p> Gen<'a, 'p> {
                 Ok(CType::DINT)
             }
             "EXPT" => {
-                let args = self.in_args(c, &["IN1", "IN2"])?;
+                let args = self.in_args(c)?;
                 self.binary(BinOp::Pow, args[0], args[1], c.span)
             }
             "COM_READ" | "COM_WRITE" => {
@@ -1114,7 +1107,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             "SCALE_X" => self.scale_x(c, None),
             "SET_CLOCK" => {
                 // SET_CLOCK(DATE := …, TOD := …): local date and time; returns an Int status.
-                let args = self.in_args(c, &["DATE", "TOD"])?;
+                let args = self.in_args(c)?;
                 let Some(at) = self.cx.clock else {
                     return self.err(c.span, "internal: no clock area for SET_CLOCK");
                 };
@@ -1253,7 +1246,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// `NORM_X(MIN, VALUE, MAX)` = (VALUE - MIN) / (MAX - MIN), as a Real
     /// (an LReal if any argument is one).
     fn norm_x(&mut self, c: &Call) -> R<CType> {
-        let args = self.in_args(c, &["MIN", "VALUE", "MAX"])?;
+        let args = self.in_args(c)?;
         let mut lreal = false;
         for a in &args {
             lreal |= self.dry(|g| g.expr(a))? == CType::Elem(E::LReal);
@@ -1279,7 +1272,7 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// `out` when the destination is known (an integer result is rounded and limited
     /// to the type's range), else the common type of MIN and MAX.
     fn scale_x(&mut self, c: &Call, out: Option<&CType>) -> R<CType> {
-        let args = self.in_args(c, &["MIN", "VALUE", "MAX"])?;
+        let args = self.in_args(c)?;
         let t = match out {
             Some(t) => t.clone(),
             None => {

@@ -2,6 +2,7 @@
 
 use crate::dialogs::{self, Dialog};
 use crate::editors::{self, EditCtx, EditorState};
+use crate::help::{self, Help};
 use crate::history::History;
 use crate::device::{self, DeviceAction, DeviceLink};
 use crate::online::{Online, Snapshot, View};
@@ -55,6 +56,10 @@ pub struct App {
     diags: Vec<Diagnostic>,
     checked: Option<Project>,
     pub editor_state: HashMap<Tab, EditorState>,
+    help: Help,
+    /// The item just clicked in the project tree, until something else is clicked or
+    /// typed: F1 then is about it, not about the editor it opened.
+    pub tree_pick: Option<Tab>,
     pub dialog: Option<Dialog>,
     status: String,
     allow_close: bool,
@@ -127,6 +132,8 @@ impl App {
             diags: Vec::new(),
             checked: None,
             editor_state: HashMap::new(),
+            help: Help::default(),
+            tree_pick: None,
             dialog: None,
             status: String::new(),
             allow_close: false,
@@ -161,10 +168,12 @@ impl App {
         let dialog = self.dialog.take();
         let libraries = std::mem::take(&mut self.libraries);
         let show_libraries = self.show_libraries;
+        let help = std::mem::take(&mut self.help);
         *self = Self::with_project(project, path);
         self.dialog = dialog;
         self.libraries = libraries;
         self.show_libraries = show_libraries;
+        self.help = help;
     }
 
     pub fn dirty(&self) -> bool {
@@ -342,6 +351,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
             if self.sim.is_some() { self.stop_simulation() } else { self.download() }
         }
+        // Dialogs are answered first; the help would open behind them.
+        if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.help_on_selection();
+        }
         // While a text field has focus, Ctrl+Z belongs to that field.
         if !text_focused {
             let (undo, redo) = ctx.input_mut(|i| {
@@ -356,6 +369,17 @@ impl App {
                 self.redo();
             }
         }
+    }
+
+    /// Opens the help at the topic of what is selected.
+    fn help_on_selection(&mut self) {
+        let tab = self.active;
+        let topic = self
+            .tree_pick
+            .filter(|t| Some(*t) == tab)
+            .and_then(|t| help::find::at_tree(&self.project, t))
+            .unwrap_or_else(|| help::find::at_editor(&self.project, tab, tab.and_then(|t| self.editor_state.get(&t))));
+        self.help.show_topic(&topic);
     }
 
     pub fn undo(&mut self) {
@@ -822,6 +846,13 @@ impl App {
                 egui::widgets::global_theme_preference_buttons(ui);
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Help contents").clicked() {
+                    self.help.show_topic(help::topics::CONTENTS);
+                }
+                if ui.add(egui::Button::new("Help on the selection").shortcut_text("F1")).clicked() {
+                    self.help_on_selection();
+                }
+                ui.separator();
                 if ui.button("About").clicked() {
                     self.dialog = Some(Dialog::About);
                 }
@@ -1060,6 +1091,14 @@ impl eframe::App for App {
         }
         self.discrete = false;
         self.shortcuts(&ctx);
+        let moved_on = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::PointerButton { pressed: true, .. }) || matches!(e, egui::Event::Key { pressed: true, key, .. } if *key != Key::F1)
+            })
+        });
+        if moved_on {
+            self.tree_pick = None;
+        }
 
         egui::Panel::top("menu").show(ui, |ui| {
             self.menu_bar(ui);
@@ -1189,6 +1228,7 @@ impl eframe::App for App {
             }
         });
 
+        self.help.window(&ctx, &self.project);
         dialogs::show(&ctx, self);
 
         // Undo tracking, live checks and housekeeping after all edits of this frame.

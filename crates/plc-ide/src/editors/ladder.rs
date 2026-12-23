@@ -351,6 +351,35 @@ impl Draw<'_> {
     }
 }
 
+/// Paints a network to look at, as in the editor, for the help. Pins
+/// with nothing connected stay blank.
+pub fn preview(ui: &mut egui::Ui, net: &Network) {
+    let pal = palette(ui);
+    let lab: Lab = &|op| op.to_string();
+    let content = measure_series(&net.elements, lab);
+    egui::ScrollArea::horizontal().id_salt("lad_preview").auto_shrink([false, true]).show(ui, |ui| {
+        let width = (LEFT + content.x + 20.0).max(ui.available_width());
+        let (resp, painter) = ui.allocate_painter(Vec2::new(width, content.y + 4.0), Sense::hover());
+        let start = resp.rect.min + Vec2::new(LEFT, 0.0);
+        let mut d = Draw {
+            painter: &painter,
+            pal: &pal,
+            font: FontId::monospace(13.0),
+            small: FontId::proportional(11.0),
+            stroke: Stroke::new(1.5, pal.wire),
+            sel: None,
+            errors: &HashMap::new(),
+            hits: Vec::new(),
+            slots: Vec::new(),
+            lab,
+            power: &|_| None,
+            truth: &|_| None,
+        };
+        d.vline(start.x - 4.0, start.y + 4.0, start.y + content.y - 4.0, Stroke::new(3.0, pal.wire));
+        d.series(&net.elements, &Vec::new(), start, content.x, None);
+    });
+}
+
 // ---- Model helpers -----------------------------------------------------------------
 
 fn field_mut<'a>(e: &'a mut LadElem, f: &Field) -> Option<&'a mut String> {

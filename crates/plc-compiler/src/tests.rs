@@ -2244,3 +2244,59 @@ fn com_ladder_boxes() {
         assert!(!errors(&p).is_empty());
     }
 }
+
+/// The values and limits that the IDE's help states.
+#[test]
+fn functions_do_what_the_help_says() {
+    let exprs: &[(&str, &str, f64)] = &[
+        ("USInt", "INT_TO_USINT(#i300)", 44.0),
+        ("Int", "ABS(#low)", -32768.0),
+        ("Int", "#high + 1", -32768.0),
+        ("Int", "LIMIT(MN := 10, IN := 7, MX := 5)", 5.0),
+        ("DInt", "TRUNC(-2.9)", -2.0),
+        ("DInt", "ROUND(-2.5)", -3.0),
+        ("DInt", "ROUND(2.5)", 3.0),
+        ("Int", "REAL_TO_INT(2.6)", 3.0),
+        ("Int", "7 / 2", 3.0),
+        ("Int", "7 MOD 2", 1.0),
+        ("Int", "SEL(G := FALSE, IN0 := 3, IN1 := 4)", 3.0),
+        ("Real", "LOG(1000.0)", 3.0),
+        ("Real", "EXPT(2.0, 3.0)", 8.0),
+        ("Real", "2.0 ** 3.0", 8.0),
+        ("Real", "LN(#zero)", f64::NEG_INFINITY),
+        ("Real", "1.0 / #zero", f64::INFINITY),
+        ("Word", "SWAP(16#1234)", 0x3412 as f64),
+        ("DWord", "SWAP(16#12345678)", 0x78563412_u32 as f64),
+        ("DInt", "TIME_TO_DINT(T#1s)", 1000.0),
+        ("DInt", "TOD_TO_DINT(TOD#00:01:00)", 60000.0),
+        ("Int", "BOOL_TO_INT(TRUE)", 1.0),
+    ];
+    let nans = ["SQRT(#zero - 1.0)", "LN(#zero - 1.0)", "ASIN(#zero + 2.0)", "ACOS(#zero + 2.0)"];
+    let mut src = String::from("#i300 := 300; #low := -32768; #high := 32767; #zero := 0.0;\n");
+    let mut vars = Vec::new();
+    for (i, (ty, e, _)) in exprs.iter().enumerate() {
+        let e = if e.starts_with("SWAP") { format!("SWAP({}#{}", ty.to_uppercase(), &e[5..]) } else { e.to_string() };
+        src.push_str(&format!("\"D\".r{i} := {e};\n"));
+        vars.push(VarDecl::new(&format!("r{i}"), ty));
+    }
+    for (i, e) in nans.iter().enumerate() {
+        src.push_str(&format!("\"D\".n{i} := {e};\n"));
+        vars.push(VarDecl::new(&format!("n{i}"), "Real"));
+    }
+    // A CLK that is TRUE from the start counts as an edge.
+    src.push_str("\"Edge\"(CLK := TRUE);\nIF \"Edge\".Q THEN \"D\".edges := \"D\".edges + 1; END_IF;\n");
+    vars.push(VarDecl::new("edges", "Int"));
+    let mut p = st_project(&[("i300", "Int"), ("low", "Int"), ("high", "Int"), ("zero", "Real")], &src);
+    p.add_block("D", 1, BlockKind::Db(DataBlock::Global { vars }));
+    p.add_block("Edge", 2, BlockKind::Db(DataBlock::instance("R_TRIG")));
+    let mut s = Sim::new(&p);
+    s.run(30);
+    for (i, (_, e, want)) in exprs.iter().enumerate() {
+        let got = s.get(&format!("\"D\".r{i}"));
+        assert!(got == *want || (got - want).abs() < 1e-5, "{e}: {got}, not {want}");
+    }
+    for (i, e) in nans.iter().enumerate() {
+        assert!(s.get(&format!("\"D\".n{i}")).is_nan(), "{e}");
+    }
+    assert_eq!(s.get("\"D\".edges"), 1.0);
+}

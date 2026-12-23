@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 pub struct StState {
     /// Cursor position (in chars) the last time the editor had focus, for snippet insertion.
     cursor: Option<usize>,
+    /// The two ends of the selection (in chars) at that time; equal when nothing is
+    /// selected. For the help on the word there.
+    pub selection: Option<(usize, usize)>,
     /// Line (1-based) to scroll into view.
     pub goto_line: Option<usize>,
 }
@@ -120,6 +123,7 @@ pub fn show(
                 .show(ui);
             if let Some(r) = out.cursor_range {
                 state.cursor = Some(r.primary.index.0);
+                state.selection = Some((r.primary.index.0, r.secondary.index.0));
             }
             if let Some((on, block)) = online {
                 // Monitor column: the values of the variables on each line, shortened to fit.

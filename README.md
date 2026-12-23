@@ -445,12 +445,25 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 
   <img src="docs/screenshots/library.png" alt="Libraries panel beside the ladder editor: the Machine_parts library open, with the MotorData data type, the Conveyor FB, the Limit_pct FC and the RFG_1 technology object, each with an Add or Update button">
 
+- **Help (F1):** a window over the IDE that you can move, resize and keep open while you work. Press F1 again to change its topic.
+  - F1 opens it at what is selected: a contact, coil or box in ladder; the word under the cursor or highlighted in ST
+    (a statement, function, timer, called block, address…); a technology object or block just clicked in the project
+    tree. With nothing selected it is about the open editor.
+  - **Help › Help contents** has every topic, with a search box.
+  - A topic tells what the instruction does, its inputs and outputs with their types, limits and the devices or runtime
+    version it needs, and shows a ladder and an ST example.
+  - Your own FCs and FBs are in it too, with their comment and interface: write the comment under Properties, and one
+    beside each parameter.
+
+  ![Help window over the ladder editor at the topic of the selected TON box: what the timer does, its inputs and outputs with types and meaning, notes, and a ladder example; the contents and the search box are at its left](docs/screenshots/help.png)
+
 - **Undo/redo**, and saving and loading `.piproj` files (pretty-printed JSON). Saves are atomic, and you're asked before unsaved changes are lost.
 
 ### Ladder shortcuts
 
 | Key | Action |
 | --- | --- |
+| F1 | Help on the selection (in every editor) |
 | Shift+F2 / Shift+F3 | Normally open / closed contact |
 | Shift+F7 | Coil |
 | Shift+F8 | Open a parallel branch around the selection |
@@ -539,6 +552,7 @@ crates/
     parser.rs    ST parser
     compile.rs   types, memory layout, block signatures, debug info
     codegen.rs   ST and ladder code generation
+    functions.rs the standard functions and their parameters, for the compiler and the IDE's help
     image.rs     program image file format (PLCI): program + pin map, with checksum
     runtime.rs   device-side scan loop and GPIO mapping, shared by the Pi and Pico runtimes
   plc-link/   IDE ↔ device protocol (no_std): COBS frames with CRC, requests/answers,
@@ -547,7 +561,8 @@ crates/
     app.rs, tree.rs, dialogs.rs, history.rs (undo), sim.rs (simulator panel), device.rs (device panel),
     online.rs (monitoring shared by simulator and device), trend.rs (trend recording and chart),
     profinet.rs (GSDML catalog, plugging modules, FieldLink import, tags),
-    editors/{block,ladder,st,io,tables,tools,settings,profinet}.rs
+    editors/{block,ladder,st,io,tables,tools,settings,profinet}.rs,
+    help/ (topics.rs: the help's topics, find.rs: F1, from the selection to its topic, mod.rs: the window)
 runtimes/
   pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk,
               Profinet IO controller (profinet.rs, on fieldlink-core)
