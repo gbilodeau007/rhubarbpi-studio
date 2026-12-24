@@ -30,6 +30,10 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Serial (TPO_Serial) on a real UART: Pico and Pi, including 7 data bits.
 - [ ] Raspberry Pi GPIO outputs wired and driven by a program, including together with Modbus.
 
+### Operational panel on the Pi
+- [ ] The panel opening by itself at desktop login after a reboot of the Pi, and RUN and STOP pressed on the Pi's screen.
+- [ ] The same after an update from the IDE, on a service that was set up by hand; the PLC must keep running.
+
 ### Network and protocols
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
 - [ ] Modbus TCP on the armv7 runtime.
@@ -80,6 +84,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [x] Released aarch64 and armv7 runtimes run (armv7 on the 64-bit kernel) (2026-12-19).
 - [x] OPC UA: `pi_opcua_client` test passes, encrypted, with login; refused in STOP (2026-12-19).
 - [x] Installed as a systemd service, started at boot (2026-12-19).
+- [x] `sudo ./plc-runtime-panel --install` over an older service: unit kept, runtime replaced, program back in RUN, G210
+  reconnected over Profinet, and the panel's Chromium window started on the logged-in desktop (2026-12-24).
 - [x] Modbus TCP server and client (2026-12-19):
   - function codes 1–6, 15 and 16;
   - Real values with the high word first;

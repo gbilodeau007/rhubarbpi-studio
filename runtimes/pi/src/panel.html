@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rhubarb Pi</title>
+<style>
+:root { --bg:#14181d; --card:#1d232b; --line:#3a4450; --text:#eef2f6; --dim:#9aa7b5; --run:#2ecc71; --stop:#ffb020; --bad:#ff5c5c; }
+* { box-sizing:border-box; }
+html, body { height:100%; margin:0; }
+body { background:var(--bg); color:var(--text); font:16px/1.4 system-ui, "Noto Sans", "DejaVu Sans", sans-serif; }
+#panel { height:100%; min-height:460px; max-width:720px; margin:0 auto; display:flex; flex-direction:column; border:1px solid var(--line); background:var(--card); }
+header { padding:12px; text-align:center; font-size:26px; font-weight:700; letter-spacing:.12em; border-bottom:1px solid var(--line); }
+dl { margin:0; padding:10px 18px; display:grid; grid-template-columns:max-content 1fr; gap:3px 16px; border-bottom:1px solid var(--line); }
+dt { color:var(--dim); }
+dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+#controls { padding:12px 18px; display:grid; gap:10px; border-bottom:1px solid var(--line); }
+button { display:grid; grid-template-columns:1fr 64px 1fr; align-items:center; gap:18px; width:100%; min-height:68px; padding:4px 12px; border:2px solid var(--line); border-radius:8px; background:transparent; color:var(--dim); font-family:inherit; font-size:28px; font-weight:700; line-height:1.1; cursor:pointer; touch-action:manipulation; }
+button span:first-child { text-align:right; }
+button small { font-size:14px; font-weight:600; text-align:left; }
+button svg { width:54px; height:54px; fill:none; stroke:currentColor; stroke-width:4; stroke-linejoin:round; }
+button:focus-visible { outline:3px solid #6bb5ff; outline-offset:2px; }
+button:disabled { cursor:default; opacity:.45; }
+#run.on { color:var(--run); border-color:var(--run); opacity:1; }
+#stop.on { color:var(--stop); border-color:var(--stop); opacity:1; }
+button.on svg { fill:currentColor; }
+#run.ask { color:var(--text); border-color:var(--run); }
+#alert { margin:0; padding:8px 18px; background:var(--bad); color:#1b0000; font-weight:700; overflow-wrap:anywhere; }
+[hidden] { display:none !important; }
+h2 { margin:0; padding:8px; text-align:center; font-size:18px; font-weight:600; }
+#msgs { flex:1; min-height:90px; margin:0; padding:0 18px 12px; overflow-y:auto; list-style:none; font-size:14px; }
+#msgs li { display:grid; grid-template-columns:max-content 1fr; gap:12px; padding:4px 0; border-top:1px solid #2a323c; overflow-wrap:anywhere; }
+#msgs time { color:var(--dim); font-variant-numeric:tabular-nums; }
+.lost dl, .lost #msgs { opacity:.5; }
+@media (max-height:620px) { header { padding:6px; font-size:20px; } button { min-height:52px; } button svg { width:38px; height:38px; } dl { padding:6px 18px; } #controls { padding:8px 18px; } }
+</style>
+</head>
+<body>
+<main id="panel">
+<header>RHUBARB PI</header>
+<dl>
+<dt>PLC Name:</dt><dd id="name">–</dd>
+<dt>PLC Address:</dt><dd id="address">–</dd>
+<dt>PLC Type:</dt><dd id="type">–</dd>
+<dt>Program Name:</dt><dd id="program">–</dd>
+</dl>
+<div id="alert" role="alert" hidden></div>
+<section id="controls" aria-label="RUN and STOP">
+<button id="run" disabled><span>RUN</span><svg viewBox="0 0 60 60" aria-hidden="true"><path d="M10 6 54 30 10 54Z"/></svg><small id="run-note"></small></button>
+<button id="stop" disabled><span>STOP</span><svg viewBox="0 0 60 60" aria-hidden="true"><path d="M7 7H53V53H7Z"/></svg><small id="stop-note"></small></button>
+</section>
+<h2>PLC Messages</h2>
+<ul id="msgs"></ul>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const MAX = 200;
+let boot = 0, since = 0, state = "", asking = 0, refused = "";
+
+function text(id, s) { if ($(id).textContent !== s) $(id).textContent = s; }
+
+function alertText(s) { text("alert", s); $("alert").hidden = !s; }
+
+function stopAsking() { clearTimeout(asking); asking = 0; $("run").classList.remove("ask"); }
+
+function show(s) {
+  document.body.classList.remove("lost");
+  if (s.boot !== boot) { $("msgs").replaceChildren(); boot = s.boot; }
+  since = s.next;
+  if (s.state !== state) { stopAsking(); refused = ""; }
+  state = s.state;
+  text("name", s.name);
+  text("address", s.address || "no network");
+  text("type", s.type);
+  text("program", s.state === "none" ? "no program loaded" : s.program);
+  $("run").classList.toggle("on", state === "run");
+  $("stop").classList.toggle("on", state === "stop");
+  $("run").disabled = state !== "stop";
+  $("stop").disabled = state !== "run";
+  text("run-note", state === "run" ? "running" : asking ? "press again to start" : "");
+  text("stop-note", state === "stop" ? "stopped" : "");
+  alertText(refused || (s.fault ? "Fault: " + s.fault : ""));
+  for (const m of s.messages) {
+    const li = document.createElement("li"), t = document.createElement("time"), d = document.createElement("span");
+    t.textContent = new Date(m.t).toLocaleTimeString([], { hour12: false });
+    t.title = new Date(m.t).toLocaleString();
+    d.textContent = m.text;
+    li.append(t, d);
+    $("msgs").prepend(li);
+  }
+  while ($("msgs").children.length > MAX) $("msgs").lastChild.remove();
+}
+
+// The state is unknown: show neither RUN nor STOP rather than an old one.
+function lost() {
+  document.body.classList.add("lost");
+  stopAsking();
+  state = "";
+  for (const b of ["run", "stop"]) { $(b).classList.remove("on"); $(b).disabled = true; text(b + "-note", ""); }
+  alertText("No answer from the PLC runtime");
+}
+
+async function get() {
+  try {
+    const r = await fetch(`/api/status?boot=${boot}&since=${since}`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw 0;
+    show(await r.json());
+  } catch { lost(); }
+}
+
+// One request at a time, so no message is shown twice.
+let queue = Promise.resolve();
+const refresh = () => queue = queue.then(get);
+
+async function command(what) {
+  refused = "";
+  try {
+    const r = await fetch("/api/" + what, { method: "POST", headers: { "X-Panel": "1" }, signal: AbortSignal.timeout(5000) });
+    if (!r.ok) refused = what.toUpperCase() + " refused: " + await r.text();
+  } catch { refused = what.toUpperCase() + " may not have reached the PLC"; }
+  await refresh();
+}
+
+// RUN switches outputs on, so it takes two presses. STOP acts at once.
+$("run").onclick = () => {
+  if (asking) { stopAsking(); command("run"); return; }
+  $("run").classList.add("ask");
+  text("run-note", "press again to start");
+  asking = setTimeout(() => { stopAsking(); text("run-note", ""); }, 4000);
+};
+$("stop").onclick = () => command("stop");
+
+(async function loop() { await refresh(); setTimeout(loop, 500); })();
+</script>
+</body>
+</html>

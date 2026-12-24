@@ -4,6 +4,7 @@
 //! for the IDE. The program is stored on disk and restarts after a reboot in the state
 //! it was left (RUN or STOP).
 
+mod panel;
 mod profinet;
 
 use plc_link::frame::{encode, Decoder};
@@ -31,7 +32,18 @@ Options:
   --no-gpio       do not touch the GPIOs (for testing on any Linux machine)
   --serial PATH   device of the serial port (TX GPIO14, RX GPIO15; default
                   /dev/serial0). With --no-gpio, serial ports work only if given.
+  --name NAME     PLC name shown on the operational panel (default: the host name)
+  --panel-port N  port of the operational panel (default 7880)
+  --panel-bind A  address the panel listens on (default 127.0.0.1: this Pi only).
+                  With 0.0.0.0, anyone on the network can press RUN and STOP.
+  --no-panel      no operational panel
   -h, --help      show this help
+
+Instead of running the PLC:
+  --install       install this program as a service that starts at boot, with the
+                  panel opening on the Pi's desktop (run with sudo); the service gets
+                  the other options given
+  --show-panel    open the panel of the running runtime in a window
 ";
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -43,6 +55,7 @@ fn clock() -> u64 {
 fn log(msg: &str) {
     let t = clock() / 1000;
     eprintln!("[{:>6}.{:03}] {msg}", t / 1000, t % 1000);
+    panel::message(msg);
 }
 
 // ---- Storage ----------------------------------------------------------------------
@@ -490,6 +503,18 @@ struct Args {
     data: PathBuf,
     no_gpio: bool,
     serial: Option<String>,
+    name: Option<String>,
+    panel: bool,
+    panel_port: u16,
+    panel_bind: String,
+    action: Action,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Run,
+    Install,
+    ShowPanel,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -498,7 +523,18 @@ fn parse_args() -> Result<Args, String> {
     } else {
         std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share/plc-runtime")
     };
-    let mut a = Args { port: plc_link::TCP_PORT, bind: "0.0.0.0".into(), data: default_dir, no_gpio: false, serial: None };
+    let mut a = Args {
+        port: plc_link::TCP_PORT,
+        bind: "0.0.0.0".into(),
+        data: default_dir,
+        no_gpio: false,
+        serial: None,
+        name: None,
+        panel: true,
+        panel_port: panel::DEFAULT_PORT,
+        panel_bind: "127.0.0.1".into(),
+        action: Action::Run,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -508,6 +544,12 @@ fn parse_args() -> Result<Args, String> {
             "--data" => a.data = PathBuf::from(val("--data")?),
             "--no-gpio" => a.no_gpio = true,
             "--serial" => a.serial = Some(val("--serial")?),
+            "--name" => a.name = Some(val("--name")?),
+            "--panel-port" => a.panel_port = val("--panel-port")?.parse().map_err(|_| "invalid --panel-port")?,
+            "--panel-bind" => a.panel_bind = val("--panel-bind")?,
+            "--no-panel" => a.panel = false,
+            "--install" => a.action = Action::Install,
+            "--show-panel" => a.action = Action::ShowPanel,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -551,6 +593,11 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     let listener = TcpListener::bind((args.bind.as_str(), args.port))?;
     log(&format!("listening on {}:{}; program stored in {}", args.bind, args.port, args.data.display()));
 
+    if args.panel {
+        let (server, bind, port) = (server.clone(), args.panel_bind.clone(), args.panel_port);
+        let info = panel::Info::new(args.name.clone(), args.port);
+        std::thread::Builder::new().name("panel".into()).spawn(move || panel::serve(server, bind, port, info))?;
+    }
     {
         let (server, bind) = (server.clone(), args.bind.clone());
         std::thread::Builder::new().name("web".into()).spawn(move || web_server(server, bind))?;
@@ -1031,6 +1078,23 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let done = match args.action {
+        Action::Run => None,
+        Action::Install if !is_root() => Some(Err("--install needs root: run it with sudo".to_string())),
+        Action::Install if !args.panel => Some(Err("--install sets up the panel; leave out --no-panel".to_string())),
+        Action::Install => {
+            let options: Vec<String> = std::env::args().skip(1).filter(|a| a != "--install").collect();
+            Some(panel::install(&options, &args.panel_bind, args.panel_port))
+        }
+        Action::ShowPanel => Some(panel::show(&args.panel_bind, args.panel_port)),
+    };
+    if let Some(r) = done {
+        if let Err(e) = r {
+            eprintln!("plc-runtime: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let r = if args.no_gpio {
         serve(NoGpio { serial: SerialPort { path: args.serial.clone(), uart: None }, ..Default::default() }, &args)
     } else {

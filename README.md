@@ -148,13 +148,29 @@ scp target/aarch64-unknown-linux-musl/release/plc-runtime pi@raspberrypi.local:
 For 32-bit Raspberry Pi OS use `armv7-unknown-linux-musleabihf`. On the Pi:
 
 ```bash
-sudo ./plc-runtime              # listens on TCP port 7878; program kept in /var/lib/plc-runtime
-./plc-runtime --help            # --port, --bind, --data, --no-gpio, --serial
+sudo ./plc-runtime --install    # as a service, started now and at every boot, with the operational panel
+sudo ./plc-runtime              # or just run it: TCP port 7878, program kept in /var/lib/plc-runtime
+./plc-runtime --help            # --port, --bind, --data, --no-gpio, --serial, --name, --panel-port, …
 ```
 
 Without root, the program is stored in `~/.local/share/plc-runtime`. The user needs to be in the `gpio` group.
 `--no-gpio` runs anywhere, without touching pins; it is handy for trying the IDE against `127.0.0.1`.
-To start the runtime at boot, add a systemd unit with `ExecStart=/usr/local/bin/plc-runtime` and `Restart=always`.
+`--install` copies the program to `/usr/local/bin/plc-runtime`, adds the systemd unit `plc-runtime` (an existing one is
+kept as it is) and restarts the service, so a running PLC program restarts too. Other options given with it, such as
+`--name "Pump station 1"`, go to the service.
+
+**Operational panel.** The runtime has a panel for the Pi's own screen: PLC name, address and type, the name of the
+loaded program, RUN and STOP, and the runtime's messages (newest first). It is part of `plc-runtime`, so it is loaded,
+updated and started with it. After `--install`, it opens in a window when the Pi's desktop starts, and from the menu
+as **RhubarbPi panel**; this needs Chromium (part of Raspberry Pi OS with desktop) or another browser.
+
+- RUN takes two presses, because it switches outputs on; it does a warm restart, as after power-on. STOP acts at once.
+- The PLC name is the Pi's host name, unless the runtime is started with `--name`.
+- Only the Pi itself can open the panel, at `http://127.0.0.1:7880/`. With `--panel-bind 0.0.0.0` other computers can
+  too, by the Pi's IP address or `.local` name. There is no password: anyone on that network can then press RUN and STOP.
+- `--panel-port` changes the port, and `--no-panel` leaves the panel out.
+- On a Pi whose service already runs an older version: update it from the IDE (**Device ▸ Update runtime…**), then run
+  `sudo plc-runtime --install` once on the Pi for the window. The PLC keeps running.
 
 Digital inputs and outputs work on any free GPIO. PWM outputs are offered on GPIO12, 13, 18 and 19, the pins marked
 PWM0/PWM1 on the Pi. The Pi has no analog inputs.
@@ -579,7 +595,8 @@ crates/
     help/ (topics.rs: the help's topics, find.rs: F1, from the selection to its topic, mod.rs: the window)
 runtimes/
   pi/         Linux runtime for the Raspberry Pi: TCP server, GPIO via rppal, program on disk,
-              Profinet IO controller (profinet.rs, on fieldlink-core)
+              Profinet IO controller (profinet.rs, on fieldlink-core),
+              operational panel and --install (panel.rs, panel.html)
   pico/       embassy firmware for RP2040/RP2350: USB serial, GPIO/ADC/PWM, program in flash
 ```
 
