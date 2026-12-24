@@ -31,8 +31,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Raspberry Pi GPIO outputs wired and driven by a program, including together with Modbus.
 
 ### Operational panel on the Pi
-- [ ] The panel opening by itself at desktop login after a reboot of the Pi, and RUN and STOP pressed on the Pi's screen.
-- [ ] The same after an update from the IDE, on a service that was set up by hand; the PLC must keep running.
+- [ ] RUN and STOP pressed on the Pi's own screen (tried in a browser on the development PC only).
+- [ ] `sudo plc-runtime --install` when the installed runtime is already up to date: the PLC must keep running.
 
 ### Network and protocols
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
@@ -86,6 +86,9 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [x] Installed as a systemd service, started at boot (2026-12-19).
 - [x] `sudo ./plc-runtime-panel --install` over an older service: unit kept, runtime replaced, program back in RUN, G210
   reconnected over Profinet, and the panel's Chromium window started on the logged-in desktop (2026-12-24).
+- [x] The panel's window started by itself after a reboot of the Pi (2026-12-24).
+- [x] Runtime updated in place to v0.13.0 over the IDE's update request, with a test client: program back in RUN, panel
+  answering. The G210 refused the first Profinet connection and reconnected 5 s later (2026-12-24).
 - [x] Modbus TCP server and client (2026-12-19):
   - function codes 1–6, 15 and 16;
   - Real values with the high word first;
