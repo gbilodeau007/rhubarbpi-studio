@@ -58,7 +58,7 @@ The button needs no resistor: the Pico's internal pull-up is on. The input is in
 
 ## Before filming
 
-- [ ] `Video_demo_finished.piproj` downloaded to the real Pico, with the button switching the LED.
+- [x] `Video_demo_finished.piproj` downloaded to the real Pico, with the button switching the LED.
 - [ ] Screen recording at 1920×1080, zoomed in on the rung so it reads on a phone. OBS Studio is free.
 - [ ] Pico and panel filmed with a phone, and joined afterwards.
 - [ ] Waiting during connect and download cut out.

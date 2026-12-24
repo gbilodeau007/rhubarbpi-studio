@@ -68,6 +68,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   - correct weekday and date, including a summer-time date and running past midnight;
   - a date before 2024 → RET_VAL 2;
   - the IDE's clock still takes over afterwards.
+- [x] A wired push button (GPIO14, pull-up, inverted) switching an LED (GPIO15, 330 Ω) with `Video_demo_finished.piproj`,
+  on runtime 0.10.0: downloaded over USB with a test client, button and LED confirmed by the user (2026-12-24).
 
 ### Raspberry Pi Pico W (RP2040, Wi-Fi)
 - [x] Joins Wi-Fi (WPA2/WPA3, with the WPA2-only fallback), gets a DHCP address, serves the web page and /api/tags (2026-12-16).
