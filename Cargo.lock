@@ -3395,6 +3395,8 @@ dependencies = [
  "eframe",
  "egui",
  "fieldlink-core",
+ "libc",
+ "libloading",
  "pi_opcua",
  "plc-modbus",
  "plc-vm",

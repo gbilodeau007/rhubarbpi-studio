@@ -5,8 +5,11 @@
 mod log;
 mod mbproto;
 mod modbus;
+mod netscan;
 mod opcua;
 mod profinet;
+mod rawlink;
+mod scantab;
 mod values;
 
 use std::path::PathBuf;
@@ -30,6 +33,7 @@ enum Tab {
     Modbus,
     OpcUa,
     Profinet,
+    Scan,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -39,6 +43,7 @@ struct Settings {
     modbus: modbus::Settings,
     opcua: opcua::Settings,
     profinet: profinet::Settings,
+    scan: scantab::Settings,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -54,6 +59,7 @@ struct App {
     modbus: modbus::ModbusTab,
     opcua: opcua::OpcUaTab,
     profinet: profinet::ProfinetTab,
+    scan: scantab::ScanTab,
 }
 
 impl App {
@@ -64,11 +70,12 @@ impl App {
             modbus: modbus::ModbusTab::new(&cc.egui_ctx, s.modbus),
             opcua: opcua::OpcUaTab::new(&cc.egui_ctx, s.opcua),
             profinet: profinet::ProfinetTab::new(&cc.egui_ctx, s.profinet),
+            scan: scantab::ScanTab::new(s.scan),
         }
     }
 
     fn save(&self) {
-        let s = Settings { tab: self.tab, modbus: self.modbus.settings(), opcua: self.opcua.settings(), profinet: self.profinet.settings() };
+        let s = Settings { tab: self.tab, modbus: self.modbus.settings(), opcua: self.opcua.settings(), profinet: self.profinet.settings(), scan: self.scan.settings() };
         if let (Some(file), Ok(text)) = (settings_file(), serde_json::to_string_pretty(&s)) {
             if let Some(dir) = file.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -96,6 +103,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Modbus, RichText::new("Modbus TCP").size(15.0));
                 ui.selectable_value(&mut self.tab, Tab::OpcUa, RichText::new("OPC UA").size(15.0));
                 ui.selectable_value(&mut self.tab, Tab::Profinet, RichText::new("Profinet").size(15.0));
+                ui.selectable_value(&mut self.tab, Tab::Scan, RichText::new("Network scan").size(15.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).weak());
                     egui::widgets::global_theme_preference_buttons(ui);
@@ -103,7 +111,7 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
-        // Both tabs keep running: a hidden Modbus tab still polls.
+        // The other tabs keep running: a hidden Modbus tab still polls.
         match self.tab {
             Tab::Modbus => {
                 self.modbus.ui(ui);
@@ -113,6 +121,9 @@ impl eframe::App for App {
             }
             Tab::Profinet => {
                 self.profinet.ui(ui);
+            }
+            Tab::Scan => {
+                self.scan.ui(ui);
             }
         }
     }

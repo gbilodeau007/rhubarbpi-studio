@@ -514,11 +514,25 @@ The IDE's Linux, Windows and macOS installers install it too (see above), or tak
   time, and **Connect**. The log shows each step (name resolution, IP, connect, parameter records, application
   ready). Once running, each submodule's inputs are shown in hex and decoded per GSDML item, red when the device
   marks them bad; type outputs in hex and **Send**.
+
+**Network scan tab (Ethernet devices on one network adapter)**
+- Pick one of the PC's network adapters (NIC) and press **Scan**. The list shows each device's name, IP address and
+  MAC, and marks the ones that speak **Profinet**, with their type, role, vendor and device id.
+- Devices do not have to be in the PC's subnet, and the adapter needs no IP address. Profinet devices answer from any
+  subnet, also without an address. Other devices are found by ARP in the adapter's own subnet (at most the /22 around
+  its address) and in the ranges under **Also search** (`192.168.0.0/24`, `10.0.0.1-10.0.0.50`, up to two /16); the /24
+  of any other private address heard on the way is searched too. A device whose address is in none of these may show with its MAC
+  only, or not at all if it stays silent: add its subnet.
+- Names are the Profinet name of station, else the LLDP, mDNS or NetBIOS name. Many devices have none of these.
+- The scan only asks, at 500 requests a second, and changes nothing on the devices. It covers the adapter's own
+  Ethernet segment, not networks behind a router.
+
+**Raw Ethernet** (Profinet and Network scan tabs)
 - Raw Ethernet needs the `CAP_NET_RAW` capability on Linux: the `.deb` sets it; after the tarball's `install.sh`
   run `sudo setcap cap_net_raw+ep ~/.local/bin/rhubarbpi-commtest` (or the path it printed). Windows needs
-  [Npcap](https://npcap.com); macOS has no raw Ethernet, so only Simulation works there.
+  [Npcap](https://npcap.com); macOS has no raw Ethernet, so only the Profinet tab's Simulation works there.
 
-The device settings, read blocks, watch list and Profinet device are saved when the app closes (in `rhubarbpi-commtest` under
+The device settings, read blocks, watch list, Profinet device and scan ranges are saved when the app closes (in `rhubarbpi-commtest` under
 `~/.config`, or `%APPDATA%` on Windows). The OPC UA password is never saved.
 
 ## Layout
