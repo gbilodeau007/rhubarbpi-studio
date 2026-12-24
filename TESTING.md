@@ -35,7 +35,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Modbus TCP on the armv7 runtime.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
 - [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
-- [ ] CommTest's Network scan on the network of the devices (the G210, other devices, other subnets), from Linux and from Windows with Npcap. The development VM is behind NAT: bridge its adapter, or use a PC wired to that network.
+- [ ] CommTest's Network scan from Windows with Npcap, and with real devices in another subnet than the PC. The development VM is behind NAT: use a PC on the devices' network.
 - [ ] Profinet with the cable pulled and put back, and a run of an hour or more.
 - [ ] G210 motor run (ON and a speed setpoint): waiting for the 480 V feed and the drive's motor setup. Steps and the no-motion checks: `tools/g210-test/README.md`. Include PLC STOP and a pulled cable while it turns, with a stop at hand that doesn't depend on the Pi.
 - [ ] Pico W: the 2-hour network time window (after Wi-Fi is lost, SET_CLOCK takes over).
@@ -104,7 +104,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 ### CommTest
 - [x] Network scan on Linux, 0.12.0 (2026-12-23):
   - simulated network: ordinary devices in the PC's subnet and in another one, a simulated Profinet station in a third subnet, and one without an IP address, all found and the Profinet ones marked;
-  - the installed .deb on the development VM's own adapter (NAT network): found the host computer, the only other machine there, with IP address, MAC and name.
+  - the installed .deb on the development VM's own adapter (NAT network): found the host computer, the only other machine there, with IP address, MAC and name;
+  - real network, from a Linux PC outside the VM: found the SINAMICS G210 and marked it as Profinet (run by the user, 2026-12-23).
 
 ### IDE and installers
 - [x] Linux .deb installed on the development VM (file types, icon, launching, files opening in the running window); 0.7.0 code on 2026-12-20.
