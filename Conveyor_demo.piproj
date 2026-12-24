@@ -185,6 +185,11 @@
                       }
                     }
                   ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": []
                 }
               ]
             }
@@ -474,69 +479,12 @@
       ]
     }
   ],
-  "next_id": 10,
+  "next_id": 8,
   "connection": {
     "host": "",
     "port": 7878,
-    "serial": "/dev/ttyACM0"
+    "serial": ""
   },
-  "watch_tables": [
-    {
-      "id": 9,
-      "name": "Watch_table_1",
-      "rows": [
-        {
-          "operand": "\"Start\"",
-          "modify": "1",
-          "modify_enabled": false,
-          "comment": ""
-        },
-        {
-          "operand": "\"Stop\"",
-          "modify": "0",
-          "modify_enabled": false,
-          "comment": ""
-        },
-        {
-          "operand": "\"Motor\"",
-          "modify": "",
-          "modify_enabled": false,
-          "comment": ""
-        },
-        {
-          "operand": "\"Led\"",
-          "modify": "",
-          "modify_enabled": false,
-          "comment": ""
-        },
-        {
-          "operand": "\"Level\"",
-          "modify": "",
-          "modify_enabled": false,
-          "comment": ""
-        },
-        {
-          "operand": "\"Blink\"",
-          "modify": "",
-          "modify_enabled": false,
-          "comment": ""
-        }
-      ]
-    }
-  ],
-  "trends": [
-    {
-      "id": 8,
-      "name": "MyTrend_1",
-      "tags": [
-        "\"Start\"",
-        "\"Stop\"",
-        "\"Motor\"",
-        "\"Led\""
-      ],
-      "trigger": "Continuous",
-      "span_ms": 10000,
-      "pre_trigger_pct": 20
-    }
-  ]
+  "watch_tables": [],
+  "trends": []
 }

@@ -1,0 +1,211 @@
+{
+  "format_version": 1,
+  "name": "Encoder_Pot",
+  "comment": "",
+  "device": "PicoW",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": {
+        "Encoder": {
+          "b": 3
+        }
+      },
+      "address": "%ID128",
+      "comment": ""
+    },
+    {
+      "gpio": 4,
+      "mode": {
+        "DigitalIn": {
+          "pull": "Up",
+          "inverted": false
+        }
+      },
+      "address": "%I0.0",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "A_B",
+      "data_type": "DInt",
+      "address": "%ID128",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "switch",
+      "data_type": "Bool",
+      "address": "%I0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Set",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "SetValue",
+      "data_type": "Real",
+      "address": "%Md2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "stat1",
+      "data_type": "Bool",
+      "address": "%M0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Tag_1",
+      "data_type": "Bool",
+      "address": "%M0.2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Value",
+      "data_type": "Real",
+      "address": "%Md6",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Changed",
+      "data_type": "Bool",
+      "address": "%M0.3",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "EncDial"
+                        },
+                        "instance": "\"Dial_1\"",
+                        "pins": [
+                          {
+                            "name": "Set",
+                            "dir": "In",
+                            "operand": "\"Set\""
+                          },
+                          {
+                            "name": "Count",
+                            "dir": "In",
+                            "operand": "\"A_B\""
+                          },
+                          {
+                            "name": "SetValue",
+                            "dir": "In",
+                            "operand": "\"SetValue\""
+                          },
+                          {
+                            "name": "Value",
+                            "dir": "Out",
+                            "operand": "\"Value\""
+                          },
+                          {
+                            "name": "Changed",
+                            "dir": "Out",
+                            "operand": "\"Changed\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"switch\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"stat1\""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Dial_1",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_EncDial"
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 4,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [],
+  "trends": [
+    {
+      "id": 3,
+      "name": "Trend_1",
+      "tags": [
+        "\"A_B\"",
+        "\"switch\"",
+        "\"SetValue\"",
+        "\"Changed\""
+      ],
+      "trigger": "Continuous",
+      "span_ms": 10000,
+      "pre_trigger_pct": 20
+    }
+  ]
+}

@@ -157,7 +157,7 @@ pub fn as_f64(ty: &CType, raw: u64) -> f64 {
     match ty {
         CType::Elem(E::Real | E::LReal) => f64::from_bits(raw),
         CType::Elem(E::Bool) => (raw != 0) as u8 as f64,
-        CType::Elem(E::USInt | E::UInt | E::UDInt | E::ULInt | E::Byte | E::Word | E::DWord | E::LWord | E::Char | E::Date | E::Tod) => raw as f64,
+        CType::Elem(E::USInt | E::UInt | E::UDInt | E::ULInt | E::Byte | E::Word | E::DWord | E::LWord | E::Char | E::Date | E::Tod | E::HwIo) => raw as f64,
         _ => raw as i64 as f64,
     }
 }
@@ -177,7 +177,7 @@ pub fn format_value(ty: &CType, raw: u64) -> String {
             E::Date => plc_core::datetime::format_date((raw & 0xFFFF) as i64),
             E::Tod => plc_core::datetime::format_tod((raw & 0xFFFF_FFFF) as i64),
             E::Char => format!("'{}'", (raw as u8) as char),
-            E::USInt | E::UInt | E::UDInt | E::ULInt => format!("{raw}"),
+            E::USInt | E::UInt | E::UDInt | E::ULInt | E::HwIo => format!("{raw}"),
             _ => format!("{}", raw as i64),
         },
         _ => "?".into(),

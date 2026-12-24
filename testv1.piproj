@@ -1,0 +1,204 @@
+{
+  "format_version": 1,
+  "name": "testv1",
+  "comment": "",
+  "device": "Pico",
+  "io": [
+    {
+      "gpio": 0,
+      "mode": {
+        "Serial": {
+          "rx": 1
+        }
+      },
+      "address": "",
+      "comment": ""
+    },
+    {
+      "gpio": 2,
+      "mode": {
+        "DigitalIn": {
+          "pull": "Up",
+          "inverted": false
+        }
+      },
+      "address": "%I0.0",
+      "comment": "di0"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Tag_R1",
+      "data_type": "Real",
+      "address": "%MD0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "GPIO2",
+      "data_type": "Bool",
+      "address": "%I0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "R1",
+      "data_type": "Bool",
+      "address": "%M8.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Alway_on",
+      "data_type": "Bool",
+      "address": "%M4.0",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"GPIO2\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"R1\""
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": []
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "RCServo_1",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_RCServo"
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Stepper_1",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_Stepper"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Dial_1",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_EncDial"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "EncPos_1",
+      "number": 4,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_EncPos"
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Strip_1",
+      "number": 5,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_NeoPixel"
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Serial_1",
+      "number": 6,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_Serial",
+            "start": [
+              {
+                "name": "Pin",
+                "value": "0"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 8,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [],
+  "trends": []
+}

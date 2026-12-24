@@ -500,8 +500,8 @@ fn pin_doc(topic: &str, pin: &str) -> Option<(&'static str, &'static str)> {
         ("SET_CLOCK", "DATE") => ("Date", "Local date, e.g. `D#2026-01-31`."),
         ("SET_CLOCK", "TOD") => ("Time_Of_Day", "Local time of day, e.g. `TOD#08:30:00`."),
         ("SET_CLOCK", "RET_VAL") => ("Int", "Optional. 0: the clock was set. 1: the device has network time, which wins; nothing changed. 2: invalid, a date before 2024 or a time of day past 24:00."),
-        ("COM_READ", "LADDR") => ("Constant", "The first input byte: `%IB4`, or just `4`."),
-        ("COM_WRITE", "LADDR") => ("Constant", "The first output byte: `%QB4`, or just `4`."),
+        ("COM_READ", "LADDR") => ("Constant or HW_IO", "The first input byte: `%IB4`, a tag there, or just `4`. In an FC or FB also an input of type HW_IO."),
+        ("COM_WRITE", "LADDR") => ("Constant or HW_IO", "The first output byte: `%QB4`, a tag there, or just `4`. In an FC or FB also an input of type HW_IO."),
         ("COM_READ" | "COM_WRITE", "LEN") => ("Constant", "Optional: the number of bytes. Left out, the whole RECORD."),
         ("COM_READ", "RECORD") => ("DB, structure or array", "Where the data goes. In ST it is an output: `RECORD => \"Drive_DB\"`."),
         ("COM_WRITE", "RECORD") => ("DB, structure or array", "The data to send."),
@@ -719,6 +719,7 @@ fn instruction(id: &str, k: Option<&BoxKind>) -> Option<Topic> {
             let t = new(if read { "COM_Read: inputs to a DB" } else { "COM_Write: a DB to outputs" }, Group::Clock)
                 .text("The bytes are laid out as in a Siemens DB with standard access, so device manuals can be followed as they are: Bools are packed eight to a byte; larger values, structures and arrays start at an even byte. A DB made from a PLC data type fits well.")
                 .note("Numbers of Profinet devices are turned around from high byte first. Other IO is read and written the way a tag at the same address is.")
+                .note("To use one FC or FB for several devices, give it an Input of type HW_IO and connect that to LADDR. In the call, connect a tag at the device's first byte (say \"Drive1_In\" at %IB4), %IB4 or 4: the block gets the address, not the value there. For the data, use an InOut of a PLC data type.")
                 .note("Using RET_VAL needs a runtime v0.10.0 or newer (in ST the call always has it); a ladder box without it runs on older ones too. In the simulator RET_VAL is always 0.");
             if read {
                 t.lad(vec![bx(B::ComRead, "", &[("LADDR", "%IB4"), ("LEN", "12"), ("RET_VAL", "\"Com_Status\""), ("RECORD", "\"Drive_DB\"")])])
@@ -1123,6 +1124,7 @@ fn data_topics() -> Vec<Topic> {
                 Elementary::Date => "Date, e.g. D#2026-01-31.".into(),
                 Elementary::Tod => "Time of day, e.g. TOD#08:30:00. TOD for short.".into(),
                 Elementary::Char => "One character, by its number.".into(),
+                Elementary::HwIo => "Where IO bytes start, for the LADDR of COM_Read and COM_Write. Only for an Input of an FC or FB.".into(),
                 Elementary::String => "Not supported by the compiler yet.".into(),
                 _ => {
                     let (lo, hi) = int_range(e);

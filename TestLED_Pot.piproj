@@ -1,0 +1,274 @@
+{
+  "format_version": 1,
+  "name": "TestLED",
+  "comment": "",
+  "device": "PicoW",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": {
+        "PwmOut": {
+          "freq_hz": 1000
+        }
+      },
+      "address": "%QW64",
+      "comment": ""
+    },
+    {
+      "gpio": 26,
+      "mode": "AnalogIn",
+      "address": "%IW64",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "LED",
+      "data_type": "Word",
+      "address": "%QW64",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MyAnalog",
+      "data_type": "Int",
+      "address": "%IW64",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Scale1",
+      "data_type": "Real",
+      "address": "%MD0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "NORM",
+      "data_type": "Real",
+      "address": "%MD4",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": []
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "MyBlock"
+                        },
+                        "instance": "\"MyBlock_DB\"",
+                        "pins": [
+                          {
+                            "name": "NormVal",
+                            "dir": "Out",
+                            "operand": "\"NORM\""
+                          },
+                          {
+                            "name": "Scaled",
+                            "dir": "Out",
+                            "operand": "\"Scale1\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": []
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "MyBlock",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [
+                {
+                  "name": "NormVal",
+                  "data_type": "real",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "Scaled",
+                  "data_type": "real",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "in_out": [],
+              "static": [],
+              "temp": [
+                {
+                  "name": "temp1",
+                  "data_type": "Real",
+                  "initial": "0.0",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "NormX",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "MIN",
+                            "dir": "In",
+                            "operand": "300"
+                          },
+                          {
+                            "name": "VALUE",
+                            "dir": "In",
+                            "operand": "\"MyAnalog\""
+                          },
+                          {
+                            "name": "MAX",
+                            "dir": "In",
+                            "operand": "27648"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "#NormVal"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "ScaleX",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "MIN",
+                            "dir": "In",
+                            "operand": "0.0"
+                          },
+                          {
+                            "name": "VALUE",
+                            "dir": "In",
+                            "operand": "#NormVal"
+                          },
+                          {
+                            "name": "MAX",
+                            "dir": "In",
+                            "operand": "100.0"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "#Scaled"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "\"MyAnalog\""
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"LED\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "MyBlock_DB",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "MyBlock"
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 4,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [],
+  "trends": []
+}

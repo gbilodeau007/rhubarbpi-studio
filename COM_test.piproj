@@ -1,0 +1,509 @@
+{
+  "format_version": 1,
+  "name": "COM_test",
+  "comment": "COM_Read / COM_Write test without a device: COM_Write sends Send_DB to %QB100, Loopback copies those bytes to %IB100 (in place of a device), COM_Read reads them into Receive_DB, Check compares. Set Break_Link to TRUE to see it fail.",
+  "device": "RaspberryPi4",
+  "io": [],
+  "tags": [
+    {
+      "name": "Passed",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": "TRUE while everything read back is right"
+    },
+    {
+      "name": "Break_Link",
+      "data_type": "Bool",
+      "address": "%M0.1",
+      "retain": false,
+      "comment": "TRUE stops the loopback, so the test must fail"
+    },
+    {
+      "name": "Ret_Write",
+      "data_type": "Int",
+      "address": "%MW2",
+      "retain": false,
+      "comment": "RET_VAL of COM_Write: 0 = OK"
+    },
+    {
+      "name": "Ret_Read",
+      "data_type": "Int",
+      "address": "%MW4",
+      "retain": false,
+      "comment": "RET_VAL of COM_Read: 0 = OK"
+    },
+    {
+      "name": "Ret_Short",
+      "data_type": "Int",
+      "address": "%MW6",
+      "retain": false,
+      "comment": "RET_VAL of the COM_Read of 4 bytes: 0 = OK"
+    },
+    {
+      "name": "Good_Cycles",
+      "data_type": "DInt",
+      "address": "%MD8",
+      "retain": false,
+      "comment": "Checks that passed"
+    },
+    {
+      "name": "Bad_Cycles",
+      "data_type": "DInt",
+      "address": "%MD12",
+      "retain": false,
+      "comment": "Checks that failed"
+    },
+    {
+      "name": "Send_Bytes",
+      "data_type": "Byte",
+      "address": "%QB100",
+      "retain": false,
+      "comment": "First byte sent: ready is bit 0, fault bit 1"
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "New values to send",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Prepare"
+                        },
+                        "instance": "",
+                        "pins": []
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Send 12 bytes to %QB100",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "ComWrite",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "LADDR",
+                            "dir": "In",
+                            "operand": "%QB100"
+                          },
+                          {
+                            "name": "LEN",
+                            "dir": "In",
+                            "operand": "12"
+                          },
+                          {
+                            "name": "RECORD",
+                            "dir": "In",
+                            "operand": "\"Send_DB\""
+                          },
+                          {
+                            "name": "RET_VAL",
+                            "dir": "Out",
+                            "operand": "\"Ret_Write\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Stand-in for a device: copy the outputs to the inputs",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Loopback"
+                        },
+                        "instance": "",
+                        "pins": []
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Read 12 bytes from %IB100",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "ComRead",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "LADDR",
+                            "dir": "In",
+                            "operand": "%IB100"
+                          },
+                          {
+                            "name": "LEN",
+                            "dir": "In",
+                            "operand": "12"
+                          },
+                          {
+                            "name": "RET_VAL",
+                            "dir": "Out",
+                            "operand": "\"Ret_Read\""
+                          },
+                          {
+                            "name": "RECORD",
+                            "dir": "Out",
+                            "operand": "\"Receive_DB\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Read only the first 4 bytes",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "ComRead",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "LADDR",
+                            "dir": "In",
+                            "operand": "%IB100"
+                          },
+                          {
+                            "name": "LEN",
+                            "dir": "In",
+                            "operand": "4"
+                          },
+                          {
+                            "name": "RET_VAL",
+                            "dir": "Out",
+                            "operand": "\"Ret_Short\""
+                          },
+                          {
+                            "name": "RECORD",
+                            "dir": "Out",
+                            "operand": "\"Short_DB\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Compare",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Check"
+                        },
+                        "instance": "",
+                        "pins": []
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Send_DB",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "OfType": {
+            "udt": "Telegram"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Receive_DB",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "OfType": {
+            "udt": "Telegram"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Short_DB",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "OfType": {
+            "udt": "Telegram"
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Prepare",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fc": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": "Void"
+            },
+            "body": {
+              "St": "// New values to send in every cycle\n\"Send_DB\".count := \"Send_DB\".count + 1;\n\"Send_DB\".ready := (\"Send_DB\".count MOD 2) = 1;\n\"Send_DB\".fault := NOT \"Send_DB\".ready;\n\"Send_DB\".mode := DINT_TO_BYTE(\"Send_DB\".count MOD 256);\n\"Send_DB\".speed := DINT_TO_INT(\"Send_DB\".count MOD 3000 - 1500);\n\"Send_DB\".torque := DINT_TO_REAL(\"Send_DB\".count MOD 1000) / 4.0 - 100.0;\n// Must stay as it is: the short read ends before it\n\"Short_DB\".count := 12345;\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Loopback",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Fc": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": "Void"
+            },
+            "body": {
+              "St": "// Stands in for a device: what is sent comes straight back\nIF NOT \"Break_Link\" THEN\n    %ID100 := %QD100;\n    %ID104 := %QD104;\n    %ID108 := %QD108;\nEND_IF;\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Check",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Fc": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [
+                {
+                  "name": "ok",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "constant": [],
+              "return_type": "Void"
+            },
+            "body": {
+              "St": "#ok := \"Ret_Write\" = 0 AND \"Ret_Read\" = 0 AND \"Ret_Short\" = 0\n    // The whole telegram came back\n    AND \"Receive_DB\".ready = \"Send_DB\".ready\n    AND \"Receive_DB\".fault = \"Send_DB\".fault\n    AND \"Receive_DB\".mode = \"Send_DB\".mode\n    AND \"Receive_DB\".speed = \"Send_DB\".speed\n    AND \"Receive_DB\".torque = \"Send_DB\".torque\n    AND \"Receive_DB\".count = \"Send_DB\".count\n    // Each value is at its place in the telegram\n    AND %Q100.0 = \"Send_DB\".ready\n    AND %Q100.1 = \"Send_DB\".fault\n    AND %QB101 = \"Send_DB\".mode\n    AND WORD_TO_INT(%QW102) = \"Send_DB\".speed\n    AND DWORD_TO_DINT(%QD108) = \"Send_DB\".count\n    // LEN 4 fills the first 4 bytes and nothing after them\n    AND \"Short_DB\".mode = \"Send_DB\".mode\n    AND \"Short_DB\".speed = \"Send_DB\".speed\n    AND \"Short_DB\".torque = 0.0\n    AND \"Short_DB\".count = 12345;\n\"Passed\" := #ok;\nIF #ok THEN\n    \"Good_Cycles\" := \"Good_Cycles\" + 1;\nELSE\n    \"Bad_Cycles\" := \"Bad_Cycles\" + 1;\nEND_IF;\n"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "udts": [
+    {
+      "id": 2,
+      "name": "Telegram",
+      "comment": "",
+      "members": [
+        {
+          "name": "ready",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "Byte 0, bit 0"
+        },
+        {
+          "name": "fault",
+          "data_type": "Bool",
+          "initial": "",
+          "retain": false,
+          "comment": "Byte 0, bit 1"
+        },
+        {
+          "name": "mode",
+          "data_type": "Byte",
+          "initial": "",
+          "retain": false,
+          "comment": "Byte 1"
+        },
+        {
+          "name": "speed",
+          "data_type": "Int",
+          "initial": "",
+          "retain": false,
+          "comment": "Bytes 2-3"
+        },
+        {
+          "name": "torque",
+          "data_type": "Real",
+          "initial": "",
+          "retain": false,
+          "comment": "Bytes 4-7"
+        },
+        {
+          "name": "count",
+          "data_type": "DInt",
+          "initial": "",
+          "retain": false,
+          "comment": "Bytes 8-11"
+        }
+      ]
+    }
+  ],
+  "next_id": 10,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": ""
+  },
+  "watch_tables": [
+    {
+      "id": 9,
+      "name": "COM_test",
+      "rows": [
+        {
+          "operand": "\"Passed\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Break_Link\"",
+          "modify": "TRUE",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Good_Cycles\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Bad_Cycles\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Ret_Write\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Ret_Read\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Ret_Short\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Send_DB\".speed",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Receive_DB\".speed",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Send_DB\".torque",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Receive_DB\".torque",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Send_DB\".count",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Receive_DB\".count",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Short_DB\".count",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "trends": []
+}

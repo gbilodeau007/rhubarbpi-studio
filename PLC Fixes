@@ -1,0 +1,5 @@
+be able to Create DB from UDT
+
+Block transfer command for number of bytes to/from IO address for ProfiNet and other communication, uses DB.  Call the command COM_Read (simaler to Siemens DP_RD), COM_Write (simaler to Siemens DP_WR)
+
+

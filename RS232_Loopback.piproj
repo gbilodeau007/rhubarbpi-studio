@@ -1,0 +1,815 @@
+{
+  "format_version": 1,
+  "name": "RS232_Loopback",
+  "comment": "RS232 loopback test: jumper GPIO0 (TX) to GPIO1 (RX). With a MAX3232, short its RS232 TX and RX pins instead to test the converter too.",
+  "device": "Pico",
+  "io": [
+    {
+      "gpio": 0,
+      "mode": {
+        "Serial": {
+          "rx": 1
+        }
+      },
+      "address": "",
+      "comment": "Loopback port: jumper GPIO0 -> GPIO1"
+    },
+    {
+      "gpio": 25,
+      "mode": "DigitalOut",
+      "address": "%Q0.0",
+      "comment": "Onboard LED: test status"
+    }
+  ],
+  "tags": [
+    {
+      "name": "LED",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": "Steady = pass, fast blink = fail, off = stopped"
+    },
+    {
+      "name": "Stop",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": "TRUE stops the test (Enable = FALSE)"
+    },
+    {
+      "name": "Reset",
+      "data_type": "Bool",
+      "address": "%M0.1",
+      "retain": false,
+      "comment": "TRUE clears all counters"
+    },
+    {
+      "name": "Link_OK",
+      "data_type": "Bool",
+      "address": "%M0.2",
+      "retain": false,
+      "comment": "Last telegram good and within the timeout"
+    },
+    {
+      "name": "New_Data",
+      "data_type": "Bool",
+      "address": "%M0.3",
+      "retain": false,
+      "comment": "A good telegram just arrived"
+    },
+    {
+      "name": "Pass",
+      "data_type": "Bool",
+      "address": "%M0.4",
+      "retain": false,
+      "comment": "Test passing"
+    },
+    {
+      "name": "Clk_Edge",
+      "data_type": "Bool",
+      "address": "%M0.5",
+      "retain": false,
+      "comment": "Edge memory of _Clock_1s"
+    },
+    {
+      "name": "Same",
+      "data_type": "Bool",
+      "address": "%M0.6",
+      "retain": false,
+      "comment": "Last telegram matched"
+    },
+    {
+      "name": "Prep",
+      "data_type": "Bool",
+      "address": "%M0.7",
+      "retain": false,
+      "comment": "Prepare the next telegram (one scan)"
+    },
+    {
+      "name": "Good",
+      "data_type": "DInt",
+      "address": "%MD4",
+      "retain": false,
+      "comment": "Good telegrams received"
+    },
+    {
+      "name": "Bad",
+      "data_type": "DInt",
+      "address": "%MD8",
+      "retain": false,
+      "comment": "Bad telegrams (checksum, length, framing)"
+    },
+    {
+      "name": "Sent",
+      "data_type": "DInt",
+      "address": "%MD12",
+      "retain": false,
+      "comment": "Telegrams sent"
+    },
+    {
+      "name": "Match",
+      "data_type": "DInt",
+      "address": "%MD16",
+      "retain": false,
+      "comment": "Received telegrams equal to what was sent"
+    },
+    {
+      "name": "Mismatch",
+      "data_type": "DInt",
+      "address": "%MD20",
+      "retain": false,
+      "comment": "Received telegrams different from what was sent"
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "Prepare next telegram",
+                  "comment": "Falling edge of the 1 s clock: the data is ready half a second before the rising edge sends it. Wiring: jumper GPIO0 (TX) to GPIO1 (RX).",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "Neg",
+                        "operand": "\"_Clock_1s\"",
+                        "edge_mem": "\"Clk_Edge\""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Prep\""
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Wrap the sequence number",
+                  "comment": "Keeps the Int sequence number below 32767.",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Prep\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Ge"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[1]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "30000"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Tx\".w[1]"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Fill the send words",
+                  "comment": "w[1] sequence number, w[2] its negative (sign bit), w[3] 12345 (16#3039), w[4] -21846 (16#AAAA, alternating bits).",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Prep\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Add",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[1]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "1"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "\"Tx\".w[1]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Sub",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[1]"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "\"Tx\".w[2]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "12345"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Tx\".w[3]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "-21846"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Tx\".w[4]"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Serial port",
+                  "comment": "Sends Tx (DB11) on each rising edge of the 1 s clock; good telegrams land in Rx (DB12).",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "\"Stop\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "Serial"
+                        },
+                        "instance": "\"Link\"",
+                        "pins": [
+                          {
+                            "name": "Send",
+                            "dir": "In",
+                            "operand": "\"_Clock_1s\""
+                          },
+                          {
+                            "name": "Reset",
+                            "dir": "In",
+                            "operand": "\"Reset\""
+                          },
+                          {
+                            "name": "Valid",
+                            "dir": "Out",
+                            "operand": "\"Link_OK\""
+                          },
+                          {
+                            "name": "NewData",
+                            "dir": "Out",
+                            "operand": "\"New_Data\""
+                          },
+                          {
+                            "name": "GoodCount",
+                            "dir": "Out",
+                            "operand": "\"Good\""
+                          },
+                          {
+                            "name": "BadCount",
+                            "dir": "Out",
+                            "operand": "\"Bad\""
+                          },
+                          {
+                            "name": "SentCount",
+                            "dir": "Out",
+                            "operand": "\"Sent\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Telegram matches",
+                  "comment": "All four words came back unchanged.",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"New_Data\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Rx\".w[1]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[1]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Rx\".w[2]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[2]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Rx\".w[3]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[3]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Rx\".w[4]"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "\"Tx\".w[4]"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Add",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Match\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "1"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "\"Match\""
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Same\""
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Telegram differs",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"New_Data\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "\"Same\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Add",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Mismatch\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "1"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "\"Mismatch\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Reset counters",
+                  "comment": "The object clears Good, Bad and Sent itself.",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Reset\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Match\""
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Mismatch\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Test result",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Link_OK\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Gt"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Match\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "0"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Mismatch\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "0"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Bad\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "0"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Pass\""
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Onboard LED",
+                  "comment": "Steady = pass, fast blink = fail, off = test stopped.",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "\"Stop\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Parallel": [
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"Pass\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ],
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"_Clock_100ms\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"LED\""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Tx",
+      "number": 11,
+      "comment": "Words sent",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "w",
+                "data_type": "Array[1..4] of Int",
+                "initial": "",
+                "retain": false,
+                "comment": "Telegram sent"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Rx",
+      "number": 12,
+      "comment": "Words received",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "w",
+                "data_type": "Array[1..4] of Int",
+                "initial": "",
+                "retain": false,
+                "comment": "Telegram received"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Link",
+      "number": 13,
+      "comment": "Serial port on GPIO0/1",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_Serial",
+            "start": [
+              {
+                "name": "Pin",
+                "value": "0"
+              },
+              {
+                "name": "Baud",
+                "value": "9600"
+              },
+              {
+                "name": "DataBits",
+                "value": "8"
+              },
+              {
+                "name": "Parity",
+                "value": "0"
+              },
+              {
+                "name": "StopBits",
+                "value": "1"
+              },
+              {
+                "name": "Words",
+                "value": "4"
+              },
+              {
+                "name": "Checksum",
+                "value": "2"
+              },
+              {
+                "name": "SendDB",
+                "value": "11"
+              },
+              {
+                "name": "RecvDB",
+                "value": "12"
+              },
+              {
+                "name": "Timeout",
+                "value": "1500"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 5,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [],
+  "trends": []
+}

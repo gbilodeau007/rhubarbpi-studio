@@ -2245,6 +2245,163 @@ fn com_ladder_boxes() {
     }
 }
 
+/// An FB for a drive, used for two devices and called through another block, with the start
+/// bytes passed through the interfaces.
+fn hw_io_project(main: &str) -> Project {
+    let mut p = com_project(main);
+    // A second device after the first, without numeric items: its bytes stay as on the wire.
+    let cfg = p.profinet.as_mut().unwrap();
+    let mut d = cfg.devices[0].clone();
+    d.station_name = "second".into();
+    d.ip = "192.168.0.21".parse().unwrap();
+    let s = &mut d.slots[0].subslots[0];
+    s.i_addr = Some(40);
+    s.q_addr = Some(60);
+    for i in s.inputs.iter_mut().chain(&mut s.outputs) {
+        i.data_type = "OctetString".into();
+    }
+    cfg.devices.push(d);
+    tag(&mut p, "Drive1_In", "Byte", "%IB4");
+    tag(&mut p, "Drive2_In", "Byte", "%IB40");
+    tag(&mut p, "Drive2_Out", "Byte", "%QB60");
+    p.add_block("Tel2", 3, BlockKind::Db(DataBlock::of_type("Telegram")));
+    let iface = |ret: &str| Interface {
+        input: vec![VarDecl::new("Laddr_In", "HW_IO"), VarDecl::new("Laddr_Out", "HW_IO")],
+        in_out: vec![VarDecl::new("data", "\"Telegram\"")],
+        return_type: ret.into(),
+        ..Default::default()
+    };
+    let mut fb = iface("");
+    fb.output = vec![VarDecl::new("ret", "Int")];
+    let src = "#ret := COM_Read(LADDR := #Laddr_In, RECORD => #data);\nCOM_Write(LADDR := #Laddr_Out, RECORD := #data);";
+    p.add_block("Drive", 1, BlockKind::Fb { code: CodeBlock { interface: fb, body: Body::St(src.into()) } });
+    p.add_block("D1", 4, BlockKind::Db(DataBlock::instance("Drive")));
+    p.add_block("D2", 5, BlockKind::Db(DataBlock::instance("Drive")));
+    // Passes its addresses on.
+    let src = "\"D2\"(Laddr_In := #Laddr_In, Laddr_Out := Laddr_Out, data := #data);";
+    p.add_block("Outer", 1, BlockKind::Fc { code: CodeBlock { interface: iface("Void"), body: Body::St(src.into()) } });
+    p
+}
+
+const HW_IO_MAIN: &str = r#"
+    "D1"(Laddr_In := "Drive1_In", Laddr_Out := 4, data := "Tel", ret => "Ret");
+    "Outer"(Laddr_In := "Drive2_In", Laddr_Out := "Drive2_Out", data := "Tel2");
+"#;
+
+#[test]
+fn hw_io_inputs_pass_start_addresses() {
+    use plc_core::validate::{check as validate, Severity};
+    use plc_vm::profinet::{outputs, put_inputs, IoFaults, COM_ADDRESS_FAULT, COM_READ_FAULT};
+    use plc_vm::runtime::Runtime;
+    let p = hw_io_project(HW_IO_MAIN);
+    let diags = validate(&p);
+    assert!(diags.iter().all(|d| d.severity != Severity::Error), "{diags:?}");
+    let c = compile(&p).unwrap_or_else(|e| panic!("{e:?}"));
+    let image = plc_vm::image::Image::decode(&build_image(&p, &c).unwrap().encode()).unwrap();
+    let mut rt = Runtime::load(image, 1, 1 << 20).unwrap();
+    let subs: Vec<_> = rt.profinet.clone().unwrap().devices.iter().map(|d| d.slots[0].subslots[0].clone()).collect();
+    assert!(!subs[0].in_swap.is_empty() && subs[1].in_swap.is_empty(), "the devices differ in byte order");
+    let wire = [
+        [0x80, 0x01, 0x3F, 0xC0, 0, 0, 0xFF, 0xFE, 0x12, 0x34, 0x01, 0x02],
+        [0x01, 0x80, 0xC0, 0x20, 0, 0, 0x00, 0x07, 0x43, 0x21, 0x02, 0x01],
+    ];
+    rt.plc.start(0, false).unwrap();
+    for (s, w) in subs.iter().zip(&wire) {
+        put_inputs(&mut rt.plc.vm.mem, s, Some(w));
+    }
+    rt.plc.vm.io_faults = IoFaults::default();
+    rt.plc.vm.io_faults.set_inputs(&subs[1]);
+    rt.plc.cycle(10).unwrap();
+    let get = |rt: &Runtime, op: &str| {
+        let (a, ty) = c.resolve(op, None).unwrap();
+        let v = rt.plc.vm.read(ty.vm_ty().unwrap(), a).unwrap();
+        if ty == CType::REAL { f64::from_bits(v) } else { v as i64 as f64 }
+    };
+    assert_eq!((get(&rt, "\"Tel\".r"), get(&rt, "\"Tel\".hi"), get(&rt, "\"Tel\".num")), (1.5, -2.0, 0x0102 as f64));
+    assert_eq!((get(&rt, "\"Tel2\".r"), get(&rt, "\"Tel2\".hi"), get(&rt, "\"Tel2\".num")), (-2.5, 7.0, 0x0201 as f64));
+    for (s, w) in subs.iter().zip(&wire) {
+        assert_eq!(outputs(&rt.plc.vm.mem, s), Some(w.to_vec()));
+    }
+    // The instances hold the addresses, and RET_VAL is about the device at each.
+    assert_eq!((get(&rt, "\"D1\".Laddr_In"), get(&rt, "\"D2\".Laddr_In"), get(&rt, "\"D2\".Laddr_Out")), (4.0, 40.0, 60.0));
+    assert_eq!((get(&rt, "\"D1\".ret"), get(&rt, "\"D2\".ret")), (0.0, COM_READ_FAULT as f64));
+
+    // A block no call reaches still compiles; it copies nothing.
+    compile(&hw_io_project("")).unwrap_or_else(|e| panic!("{e:?}"));
+    // Any other address would copy nothing and say so.
+    assert!(c.program.code.iter().any(|o| matches!(o, plc_vm::Op::PushI(v) if *v == COM_ADDRESS_FAULT as i64)));
+}
+
+#[test]
+fn hw_io_from_ladder() {
+    use plc_core::ladder::*;
+    use plc_core::validate::{check as validate, Severity};
+    let mut p = hw_io_project("");
+    let mut b = FuncBox::new(BoxKind::Call("Drive".into()));
+    b.instance = "\"D1\"".into();
+    b.pins = p.call_pins("Drive");
+    for (pin, op) in [("Laddr_In", "\"Drive2_In\""), ("Laddr_Out", "%QB100"), ("data", "\"Tel\"")] {
+        b.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
+    }
+    let n = Network { elements: vec![LadElem::Box(b)], ..Default::default() };
+    p.blocks.iter_mut().find(|b| b.name == "Main").unwrap().code_mut().unwrap().body = Body::Lad(vec![n.clone()]);
+    assert!(validate(&p).iter().all(|d| d.severity != Severity::Error), "{:?}", validate(&p));
+    let mut s = Sim::new(&p);
+    s.set("%IB46", 0.0);
+    s.set("%IB47", 9.0);
+    s.run(10);
+    assert_eq!(s.get("\"Tel\".hi"), 9.0);
+    // The wrong area is reported at the call.
+    let main = p.blocks.iter_mut().find(|b| b.name == "Main").unwrap();
+    let id = main.id;
+    let mut n = n;
+    let LadElem::Box(b) = &mut n.elements[0] else { unreachable!() };
+    b.pins.iter_mut().find(|p| p.name == "Laddr_Out").unwrap().operand = "\"Drive1_In\"".into();
+    main.code_mut().unwrap().body = Body::Lad(vec![n]);
+    let e = errors(&p);
+    assert!(e.len() == 1 && e[0].block == Some(id) && e[0].detail == "Network 1" && e[0].message.contains("%IB4"), "{e:?}");
+}
+
+#[test]
+fn hw_io_mistakes() {
+    use plc_core::validate::{check as validate, Severity};
+    let call = |a: &str| format!("\"D1\"({a}, data := \"Tel\");");
+    for (src, want) in [
+        (call("Laddr_In := 4"), "Laddr_Out of \"Drive\" needs an IO address"),
+        (call("Laddr_In := \"Ret\", Laddr_Out := 4"), "Laddr_In needs an IO address"),
+        (call("Laddr_In := 256, Laddr_Out := 4"), "Laddr_In needs an IO address"),
+        (call("Laddr_In := %QB4, Laddr_Out := 4"), "is given %QB4"),
+        (call("Laddr_In := 4, Laddr_Out := 250"), "past the end"),
+        ("\"Outer\"(Laddr_In := 4, Laddr_Out := %IB4, data := \"Tel\");".into(), "is given %IB4"),
+        ("\"Outer\"(Laddr_In := 4, data := \"Tel\");".into(), "needs an IO address"),
+        ("\"D1\".Laddr_In := 4;".into(), "expected HW_IO"),
+        ("\"D1\".Laddr_In := \"D2\".Laddr_In;".into(), "only gets its address from the call"),
+        ("COM_Read(LADDR := \"D1\".Laddr_In, RECORD => \"Tel\");".into(), "LADDR must be"),
+    ] {
+        let p = hw_io_project(&src);
+        let main = p.blocks.iter().find(|b| b.name == "Main").unwrap().id;
+        let e = errors(&p);
+        assert!(e.iter().any(|e| e.message.contains(want) && e.block == Some(main)), "{src}: {e:?}");
+    }
+    // Only an Input of an FC or FB can be an HW_IO, without a default value.
+    let place = "HW_IO can only be";
+    let check = |change: &dyn Fn(&mut Project), want: &str| {
+        let mut p = hw_io_project(HW_IO_MAIN);
+        change(&mut p);
+        let d = validate(&p);
+        assert!(d.iter().any(|d| d.severity == Severity::Error && d.message.contains(want)), "{want}: {d:?}");
+        assert!(compile(&p).is_err(), "{want}");
+    };
+    let fb = |p: &mut Project, f: &dyn Fn(&mut Interface)| {
+        f(&mut p.blocks.iter_mut().find(|b| b.name == "Drive").unwrap().code_mut().unwrap().interface)
+    };
+    check(&|p| fb(p, &|i| i.stat.push(VarDecl::new("a", "HW_IO"))), place);
+    check(&|p| fb(p, &|i| i.output.push(VarDecl::new("a", "HW_IO"))), place);
+    check(&|p| fb(p, &|i| i.input.push(VarDecl::new("a", "Array[0..1] of HW_IO"))), place);
+    check(&|p| fb(p, &|i| i.input[0].initial = "4".into()), "default value");
+    check(&|p| tag(p, "Hw", "HW_IO", "%MW20"), place);
+}
+
 /// The values and limits that the IDE's help states.
 #[test]
 fn functions_do_what_the_help_says() {

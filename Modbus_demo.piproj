@@ -1,0 +1,166 @@
+{
+  "format_version": 1,
+  "name": "Modbus_demo",
+  "comment": "",
+  "device": "RaspberryPi4",
+  "io": [],
+  "tags": [
+    {
+      "name": "Motor_Start",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Motor_Running",
+      "data_type": "Bool",
+      "address": "%Q0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Alarm",
+      "data_type": "Bool",
+      "address": "%Q0.2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_OK",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_Requests",
+      "data_type": "DInt",
+      "address": "%MD4",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "MB_Writes",
+      "data_type": "DInt",
+      "address": "%MD8",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "St": "\"MBS\"(Enable := TRUE, Active => \"MB_OK\", Requests => \"MB_Requests\", Writes => \"MB_Writes\");\n\"Plant\".Counter := \"Plant\".Counter + 1;\n\"Motor_Running\" := \"Motor_Start\";\nIF \"Motor_Start\" THEN \"Plant\".Speed_Actual := \"Plant\".Speed_SP; ELSE \"Plant\".Speed_Actual := 0; END_IF;\n\"Plant\".Level_x2 := \"Plant\".Level * 2.0;\n\"Alarm\" := \"Plant\".Level > 90.0;\n\"Plant\".Writes := \"MB_Writes\";\n"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Plant",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "Speed_SP",
+                "data_type": "Int",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Speed_Actual",
+                "data_type": "Int",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Counter",
+                "data_type": "DInt",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Level",
+                "data_type": "Real",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Level_x2",
+                "data_type": "Real",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Writes",
+                "data_type": "DInt",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "MBS",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_ModbusServer",
+            "start": [
+              {
+                "name": "Port",
+                "value": "502"
+              },
+              {
+                "name": "HoldDB",
+                "value": "1"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 4,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": ""
+  },
+  "watch_tables": [],
+  "trends": []
+}

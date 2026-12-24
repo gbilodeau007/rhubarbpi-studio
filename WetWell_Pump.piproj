@@ -1,0 +1,1111 @@
+{
+  "format_version": 1,
+  "name": "WetWell Pump",
+  "comment": "",
+  "device": "Pico2W",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.0",
+      "comment": "NOP"
+    },
+    {
+      "gpio": 3,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.1",
+      "comment": "NOP"
+    },
+    {
+      "gpio": 8,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.2",
+      "comment": "SW1-1"
+    },
+    {
+      "gpio": 9,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.3",
+      "comment": "SW1-2"
+    },
+    {
+      "gpio": 10,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.4",
+      "comment": "SW2-1"
+    },
+    {
+      "gpio": 11,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.5",
+      "comment": "SW2-2"
+    },
+    {
+      "gpio": 12,
+      "mode": "DigitalOut",
+      "address": "%Q0.0",
+      "comment": "Pump_Run_R1"
+    },
+    {
+      "gpio": 13,
+      "mode": "DigitalOut",
+      "address": "%Q0.1",
+      "comment": "Alarm_R2"
+    },
+    {
+      "gpio": 14,
+      "mode": "DigitalOut",
+      "address": "%Q0.2",
+      "comment": "NOP R3"
+    },
+    {
+      "gpio": 15,
+      "mode": "DigitalOut",
+      "address": "%Q0.3",
+      "comment": "NOP R4"
+    },
+    {
+      "gpio": 16,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.6",
+      "comment": "NOP"
+    },
+    {
+      "gpio": 17,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I0.7",
+      "comment": "HL_Switch"
+    },
+    {
+      "gpio": 18,
+      "mode": {
+        "DigitalIn": {
+          "pull": "None",
+          "inverted": false
+        }
+      },
+      "address": "%I1.0",
+      "comment": "Float_Switch"
+    }
+  ],
+  "tags": [
+    {
+      "name": "SystemOn",
+      "data_type": "Bool",
+      "address": "%I0.2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Auto",
+      "data_type": "Bool",
+      "address": "%I0.3",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Alarm_Off",
+      "data_type": "Bool",
+      "address": "%I0.4",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Pump_Manual_On",
+      "data_type": "Bool",
+      "address": "%I0.5",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Pump_Run_R1",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Alarm_R2",
+      "data_type": "Bool",
+      "address": "%Q0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "R3",
+      "data_type": "Bool",
+      "address": "%Q0.2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "R4",
+      "data_type": "Bool",
+      "address": "%Q0.3",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "SpareIn",
+      "data_type": "Bool",
+      "address": "%I0.6",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "HL_Switch",
+      "data_type": "Bool",
+      "address": "%I0.7",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Float_Switch",
+      "data_type": "Bool",
+      "address": "%I1.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "IN_1",
+      "data_type": "Bool",
+      "address": "%I0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "IN_2",
+      "data_type": "Bool",
+      "address": "%I0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "No_Hour_Run",
+      "data_type": "Real",
+      "address": "%MD10",
+      "retain": false,
+      "comment": "Pump Run time in hours"
+    },
+    {
+      "name": "PumpRunningErr",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "PumpElapsErr",
+      "data_type": "Time",
+      "address": "%MD2",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Pump"
+                        },
+                        "instance": "\"Pump_DB\"",
+                        "pins": []
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Run_Meter"
+                        },
+                        "instance": "\"Run_Meter_DB\"",
+                        "pins": [
+                          {
+                            "name": "Pump_Run_Hours",
+                            "dir": "Out",
+                            "operand": "\"No_Hour_Run\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Call": "Wifi_Block"
+                        },
+                        "instance": "\"Wifi_Block_DB\"",
+                        "pins": []
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Pump",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [
+                {
+                  "name": "IEC_Timer_0",
+                  "data_type": "TON",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "temp": [
+                {
+                  "name": "Float_Fault",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"SystemOn\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Parallel": [
+                        [
+                          {
+                            "Parallel": [
+                              [
+                                {
+                                  "Contact": {
+                                    "kind": "No",
+                                    "operand": "\"HL_Switch\"",
+                                    "edge_mem": ""
+                                  }
+                                }
+                              ],
+                              [
+                                {
+                                  "Contact": {
+                                    "kind": "No",
+                                    "operand": "\"Float_Switch\"",
+                                    "edge_mem": ""
+                                  }
+                                }
+                              ]
+                            ]
+                          },
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"Auto\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ],
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"Pump_Manual_On\"",
+                              "edge_mem": ""
+                            }
+                          },
+                          {
+                            "Contact": {
+                              "kind": "Nc",
+                              "operand": "\"Auto\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Pump_Run_R1\""
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"HL_Switch\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "\"Float_Switch\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "#Float_Fault"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Pump_Run_R1\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Ton",
+                        "instance": "#IEC_Timer_0",
+                        "pins": [
+                          {
+                            "name": "PT",
+                            "dir": "In",
+                            "operand": "T#1h"
+                          },
+                          {
+                            "name": "Q",
+                            "dir": "Out",
+                            "operand": "\"PumpRunningErr\""
+                          },
+                          {
+                            "name": "ET",
+                            "dir": "Out",
+                            "operand": "\"PumpElapsErr\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Parallel": [
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"PumpRunningErr\"",
+                              "edge_mem": ""
+                            }
+                          },
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"_Clock_2s\"",
+                              "edge_mem": ""
+                            }
+                          },
+                          {
+                            "Contact": {
+                              "kind": "Nc",
+                              "operand": "\"HL_Switch\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ],
+                        [
+                          {
+                            "Contact": {
+                              "kind": "No",
+                              "operand": "\"HL_Switch\"",
+                              "edge_mem": ""
+                            }
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "\"Alarm_Off\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Alarm_R2\""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Run_Meter",
+      "number": 2,
+      "comment": "Calculate the number of hours the pump has run",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [
+                {
+                  "name": "Pump_Run_Hours",
+                  "data_type": "Real",
+                  "initial": "0.0",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "in_out": [],
+              "static": [
+                {
+                  "name": "IEC_Counter_1",
+                  "data_type": "CTU",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "ELP_Time1",
+                  "data_type": "Time",
+                  "initial": "T#0ms",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "OS1",
+                  "data_type": "Bool",
+                  "initial": "FALSE",
+                  "retain": true,
+                  "comment": ""
+                },
+                {
+                  "name": "Pump_Time",
+                  "data_type": "DInt",
+                  "initial": "0",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "IEC_Timer_2",
+                  "data_type": "TON",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "One_Min_Q",
+                  "data_type": "bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "Time_Pump_R",
+                  "data_type": "real",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "temp": [
+                {
+                  "name": "NOP1",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                },
+                {
+                  "name": "NOP2",
+                  "data_type": "Bool",
+                  "initial": "",
+                  "retain": false,
+                  "comment": ""
+                }
+              ],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "One min timmer",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Pump_Run_R1\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Contact": {
+                        "kind": "Nc",
+                        "operand": "#One_Min_Q",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Ton",
+                        "instance": "#IEC_Timer_2",
+                        "pins": [
+                          {
+                            "name": "PT",
+                            "dir": "In",
+                            "operand": "t#60s"
+                          },
+                          {
+                            "name": "Q",
+                            "dir": "Out",
+                            "operand": "#One_Min_Q"
+                          },
+                          {
+                            "name": "ET",
+                            "dir": "Out",
+                            "operand": "#ELP_Time1"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "Pump Run Time in Hours",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "Pos",
+                        "operand": "#One_Min_Q",
+                        "edge_mem": "#OS1"
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Ctu",
+                        "instance": "#IEC_Counter_1",
+                        "pins": [
+                          {
+                            "name": "R",
+                            "dir": "In",
+                            "operand": "#NOP1"
+                          },
+                          {
+                            "name": "PV",
+                            "dir": "In",
+                            "operand": "0"
+                          },
+                          {
+                            "name": "Q",
+                            "dir": "Out",
+                            "operand": "#NOP2"
+                          },
+                          {
+                            "name": "CV",
+                            "dir": "Out",
+                            "operand": "#Pump_Time"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Conv",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "#Pump_Time"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "#Time_Pump_R"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Div",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "#Time_Pump_R"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "60"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "#Pump_Run_Hours"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Pump_DB",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Pump"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Run_Meter_DB",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Run_Meter"
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Wifi_Block",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Fb": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "WebServer"
+                        },
+                        "instance": "\"MyWeb\"",
+                        "pins": [
+                          {
+                            "name": "Active",
+                            "dir": "Out",
+                            "operand": "\"WiFi_Tag_DB\".Active"
+                          },
+                          {
+                            "name": "Written",
+                            "dir": "Out",
+                            "operand": "\"WiFi_Tag_DB\".Writen"
+                          },
+                          {
+                            "name": "Requests",
+                            "dir": "Out",
+                            "operand": "\"WiFi_Tag_DB\".Request"
+                          },
+                          {
+                            "name": "Writes",
+                            "dir": "Out",
+                            "operand": "\"WiFi_Tag_DB\".Writes"
+                          },
+                          {
+                            "name": "Address",
+                            "dir": "Out",
+                            "operand": "\"WiFi_Tag_DB\".Address"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "MyWeb",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_WebServer",
+            "web": {
+              "tags": [
+                {
+                  "operand": "\"Auto\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Alarm_Off\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"SystemOn\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Pump_Manual_On\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Float_Switch\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"HL_Switch\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Pump_Run_R1\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"Alarm_R2\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"No_Hour_Run\"",
+                  "label": "",
+                  "writable": false
+                },
+                {
+                  "operand": "\"PumpElapsErr\"",
+                  "label": "",
+                  "writable": false
+                }
+              ],
+              "ssid": "Mr Toads Abode_Lab",
+              "password": "elmo1024"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Run_Meter_DB_1",
+      "number": 4,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Run_Meter"
+          }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Wifi_Block_DB",
+      "number": 5,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "Wifi_Block"
+          }
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "WiFi_Tag_DB",
+      "number": 6,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "Active",
+                "data_type": "Bool",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Writen",
+                "data_type": "Bool",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Request",
+                "data_type": "dint",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Writes",
+                "data_type": "dint",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "Address",
+                "data_type": "dword",
+                "initial": "",
+                "retain": false,
+                "comment": ""
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 13,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [
+    {
+      "id": 6,
+      "name": "Watch_table_1",
+      "rows": [
+        {
+          "operand": "\"SystemOn\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Auto\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Alarm_Off\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Pump_Manual_On\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Pump_Run_R1\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Alarm_R2\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"R3\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"R4\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"SpareIn\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"HL_Switch\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Float_Switch\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"IN_1\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"IN_2\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"No_Hour_Run\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "trends": []
+}

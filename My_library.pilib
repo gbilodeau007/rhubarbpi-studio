@@ -1,0 +1,90 @@
+{
+  "format_version": 1,
+  "name": "My_library",
+  "comment": "",
+  "udts": [],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "Pos",
+                        "operand": "\"GPIO2\"",
+                        "edge_mem": "\"OS1\""
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": "Add",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "7.9"
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "69.7"
+                          },
+                          {
+                            "name": "OUT",
+                            "dir": "Out",
+                            "operand": "\"Tag_R1\""
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "Box": {
+                        "kind": {
+                          "Cmp": "Eq"
+                        },
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN1",
+                            "dir": "In",
+                            "operand": "\"Tag_R1\""
+                          },
+                          {
+                            "name": "IN2",
+                            "dir": "In",
+                            "operand": "19.0"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,320 @@
+{
+  "format_version": 1,
+  "name": "Motor_Encoder",
+  "comment": "",
+  "device": "PicoW",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": {
+        "Encoder": {
+          "b": 3
+        }
+      },
+      "address": "%ID128",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "Enable",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Home",
+      "data_type": "Bool",
+      "address": "%M0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Tag_3",
+      "data_type": "Bool",
+      "address": "%M0.2",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "EncoderAB",
+      "data_type": "DInt",
+      "address": "%ID128",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Homed",
+      "data_type": "Bool",
+      "address": "%M0.3",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "POS",
+      "data_type": "Real",
+      "address": "%Md10",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "VEL",
+      "data_type": "Real",
+      "address": "%Md14",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Disable",
+      "data_type": "Bool",
+      "address": "%M0.5",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "At_spped",
+      "data_type": "Bool",
+      "address": "%M0.4",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "SP_In",
+      "data_type": "Real",
+      "address": "%MD20",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "SP_Out",
+      "data_type": "Real",
+      "address": "%MD24",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "EncPos"
+                        },
+                        "instance": "\"EncPos_1\"",
+                        "pins": [
+                          {
+                            "name": "Home",
+                            "dir": "In",
+                            "operand": "\"Home\""
+                          },
+                          {
+                            "name": "Count",
+                            "dir": "In",
+                            "operand": "\"EncoderAB\""
+                          },
+                          {
+                            "name": "Position",
+                            "dir": "Out",
+                            "operand": "\"POS\""
+                          },
+                          {
+                            "name": "Velocity",
+                            "dir": "Out",
+                            "operand": "\"VEL\""
+                          },
+                          {
+                            "name": "Homed",
+                            "dir": "Out",
+                            "operand": "\"Homed\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "Rfg"
+                        },
+                        "instance": "\"RFG_1\"",
+                        "pins": [
+                          {
+                            "name": "SP",
+                            "dir": "In",
+                            "operand": "\"SP_In\""
+                          },
+                          {
+                            "name": "Disable",
+                            "dir": "In",
+                            "operand": "\"Disable\""
+                          },
+                          {
+                            "name": "SP_Out",
+                            "dir": "Out",
+                            "operand": "\"SP_Out\""
+                          },
+                          {
+                            "name": "At_SP",
+                            "dir": "Out",
+                            "operand": "\"At_spped\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "EncPos_1",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_EncPos"
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "RFG_1",
+      "number": 2,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_RFG",
+            "start": [
+              {
+                "name": "AccRate",
+                "value": "1"
+              },
+              {
+                "name": "DecRate",
+                "value": "1"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 5,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [
+    {
+      "id": 4,
+      "name": "Watch_table_1",
+      "rows": [
+        {
+          "operand": "\"Enable\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Home\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Tag_3\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"EncoderAB\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Homed\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"POS\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"VEL\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Disable\"",
+          "modify": "1",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"At_spped\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"SP_In\"",
+          "modify": "0",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"SP_Out\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "trends": []
+}

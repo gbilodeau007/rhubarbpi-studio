@@ -15,9 +15,9 @@ pub struct VarTable<'a> {
     pub allow_fb: bool,
 }
 
-/// Data types offered in the type picker.
+/// Data types offered in the type picker. (HW_IO is only for inputs of blocks, which add it.)
 pub fn type_choices(p: &Project, allow_fb: bool) -> Vec<String> {
-    let mut v: Vec<String> = Elementary::ALL.iter().map(|e| e.name().to_string()).collect();
+    let mut v: Vec<String> = Elementary::ALL.iter().filter(|e| **e != Elementary::HwIo).map(|e| e.name().to_string()).collect();
     v.extend(p.udts.iter().map(|u| format!("\"{}\"", u.name)));
     if allow_fb {
         v.extend(STANDARD_FBS.iter().map(|s| s.to_string()));

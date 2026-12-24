@@ -102,6 +102,13 @@
       "address": "%Q0.2",
       "retain": false,
       "comment": ""
+    },
+    {
+      "name": "MyDay",
+      "data_type": "Int",
+      "address": "%Mw32",
+      "retain": false,
+      "comment": ""
     }
   ],
   "blocks": [
@@ -124,7 +131,7 @@
               "return_type": ""
             },
             "body": {
-              "St": "\"MBS\"(Enable := TRUE, Active => \"MB_OK\", Requests => \"MB_Requests\", Writes => \"MB_Writes\");\n\"OPCUA\"(Enable := TRUE, Active => \"OPC_OK\", Writes => \"OPC_Writes\");\n\"Counter\" := \"Counter\" + 1;\n\"Motor_Running\" := \"Motor_Start\";\nIF \"Motor_Start\" THEN \"Speed_Actual\" := \"Speed_SP\"; ELSE \"Speed_Actual\" := 0; END_IF;\n\"Level_x2\" := \"Level\" * 2.0;\n\"Alarm\" := \"Level\" > 90.0;\n"
+              "St": "\"MBS\"(Enable := TRUE, Active => \"MB_OK\", Requests => \"MB_Requests\", Writes => \"MB_Writes\");\n\"OPCUA\"(Enable := TRUE, Active => \"OPC_OK\", Writes => \"OPC_Writes\");\n\"Counter\" := \"Counter\" + 1;\n\"Motor_Running\" := \"Motor_Start\";\nIF \"Motor_Start\" THEN \"Speed_Actual\" := \"Speed_SP\"; ELSE \"Speed_Actual\" := 0; END_IF;\n\"Level_x2\" := \"Level\" * 2.0;\n\"Alarm\" := \"Level\" > 90.0;\n\nFunction();\n"
             }
           }
         }
@@ -237,15 +244,231 @@
           }
         }
       }
+    },
+    {
+      "id": 4,
+      "name": "Function",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Fc": {
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": "Void"
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "_TOD"
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Data_block1\".MyTOD"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "\"_Date\""
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"Data_block1\".MyDate"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": "Move",
+                        "instance": "",
+                        "pins": [
+                          {
+                            "name": "IN",
+                            "dir": "In",
+                            "operand": "\"_Weekday\""
+                          },
+                          {
+                            "name": "OUT1",
+                            "dir": "Out",
+                            "operand": "\"MyDay\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Data_block1",
+      "number": 3,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Global": {
+            "vars": [
+              {
+                "name": "MyTOD",
+                "data_type": "Time_Of_Day",
+                "initial": "TOD#00:00:00",
+                "retain": false,
+                "comment": ""
+              },
+              {
+                "name": "MyDate",
+                "data_type": "Date",
+                "initial": "D#1990-01-01",
+                "retain": false,
+                "comment": ""
+              }
+            ]
+          }
+        }
+      }
     }
   ],
   "udts": [],
-  "next_id": 4,
+  "next_id": 7,
   "connection": {
-    "host": "",
+    "host": "10.0.0.96",
     "port": 7878,
     "serial": ""
   },
-  "watch_tables": [],
+  "watch_tables": [
+    {
+      "id": 5,
+      "name": "Watch_table_1",
+      "rows": [
+        {
+          "operand": "\"Speed_SP\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Speed_Actual\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Counter\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Level\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Level_x2\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"MB_Writes\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"OPC_Writes\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Mode\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"MB_Requests\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"MB_OK\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"OPC_OK\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Motor_Start\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Motor_Running\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Alarm\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        }
+      ]
+    }
+  ],
   "trends": []
 }

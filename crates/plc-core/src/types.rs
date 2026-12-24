@@ -31,10 +31,14 @@ pub enum Elementary {
     Tod,
     Char,
     String,
+    /// Where a block of IO bytes starts, as TIA Portal's HW_IO: an input of an FC or FB that
+    /// is given an address (a tag, `%IB4`, or `4`), not the value there. For the LADDR of
+    /// COM_Read and COM_Write.
+    HwIo,
 }
 
 impl Elementary {
-    pub const ALL: [Elementary; 20] = [
+    pub const ALL: [Elementary; 21] = [
         Elementary::Bool,
         Elementary::Byte,
         Elementary::Word,
@@ -55,6 +59,7 @@ impl Elementary {
         Elementary::Tod,
         Elementary::Char,
         Elementary::String,
+        Elementary::HwIo,
     ];
 
     pub fn name(self) -> &'static str {
@@ -79,6 +84,7 @@ impl Elementary {
             Elementary::Tod => "Time_Of_Day",
             Elementary::Char => "Char",
             Elementary::String => "String",
+            Elementary::HwIo => "HW_IO",
         }
     }
 
@@ -87,7 +93,7 @@ impl Elementary {
         match self {
             Elementary::Bool => 1,
             Elementary::Byte | Elementary::SInt | Elementary::USInt | Elementary::Char => 8,
-            Elementary::Word | Elementary::Int | Elementary::UInt | Elementary::Date => 16,
+            Elementary::Word | Elementary::Int | Elementary::UInt | Elementary::Date | Elementary::HwIo => 16,
             Elementary::DWord | Elementary::DInt | Elementary::UDInt | Elementary::Real | Elementary::Time | Elementary::Tod => 32,
             Elementary::LWord | Elementary::LInt | Elementary::ULInt | Elementary::LReal => 64,
             Elementary::String => 256 * 8,

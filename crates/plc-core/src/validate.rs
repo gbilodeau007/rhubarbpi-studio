@@ -47,6 +47,9 @@ pub const MAX_MODBUS_JOBS: usize = 32;
 
 pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient"];
 
+/// Where the type HW_IO can be used.
+pub const HW_IO_PLACE: &str = "HW_IO can only be the type of an Input of an FC or FB";
+
 struct Checker<'a> {
     p: &'a Project,
     out: Vec<Diagnostic>,
@@ -145,6 +148,10 @@ impl<'a> Checker<'a> {
                 self.err(Location::Tags, &detail, "this name is reserved for a system tag");
             }
             let ty = match t.data_type.parse::<DataType>() {
+                Ok(DataType::Elementary(Elementary::HwIo)) => {
+                    self.err(Location::Tags, &detail, HW_IO_PLACE);
+                    None
+                }
                 Ok(DataType::Elementary(e)) => Some(e),
                 Ok(_) => {
                     self.err(Location::Tags, &detail, "PLC tags must have an elementary type");
@@ -584,6 +591,11 @@ impl<'a> Checker<'a> {
             }
             match v.parsed_type() {
                 Err(e) => self.err(loc.clone(), &detail, e.to_string()),
+                Ok(DataType::Elementary(Elementary::HwIo)) if section == Section::Input.label() => {
+                    if !v.initial.trim().is_empty() {
+                        self.err(loc.clone(), &detail, "an HW_IO input can't have a default value: each call gives it an address");
+                    }
+                }
                 Ok(t) => self.named_type(loc, &detail, &t, fb_ok),
             }
         }
@@ -593,6 +605,9 @@ impl<'a> Checker<'a> {
         let mut inner = t;
         while let DataType::Array { elem, .. } = inner {
             inner = elem;
+        }
+        if *inner == DataType::Elementary(Elementary::HwIo) {
+            self.err(loc.clone(), detail, HW_IO_PLACE);
         }
         let DataType::Named(n) = inner else { return };
         let is_fb = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(n))

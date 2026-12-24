@@ -1,0 +1,221 @@
+{
+  "format_version": 1,
+  "name": "Project1",
+  "comment": "",
+  "device": "PicoW",
+  "io": [
+    {
+      "gpio": 2,
+      "mode": "NeoPixel",
+      "address": "",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "Active",
+      "data_type": "Bool",
+      "address": "%M0.0",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Set",
+      "data_type": "Bool",
+      "address": "%M0.1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Mode",
+      "data_type": "Int",
+      "address": "%Mw1",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Color",
+      "data_type": "DWord",
+      "address": "%Md10",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Color2",
+      "data_type": "DWord",
+      "address": "%Md14",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Value",
+      "data_type": "Real",
+      "address": "%Md18",
+      "retain": false,
+      "comment": ""
+    },
+    {
+      "name": "Index",
+      "data_type": "Int",
+      "address": "%Mw22",
+      "retain": false,
+      "comment": ""
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Box": {
+                        "kind": {
+                          "Tpo": "NeoPixel"
+                        },
+                        "instance": "\"Strip_1\"",
+                        "pins": [
+                          {
+                            "name": "Mode",
+                            "dir": "In",
+                            "operand": "\"Mode\""
+                          },
+                          {
+                            "name": "Color",
+                            "dir": "In",
+                            "operand": "\"Color\""
+                          },
+                          {
+                            "name": "Color2",
+                            "dir": "In",
+                            "operand": "\"Color2\""
+                          },
+                          {
+                            "name": "Value",
+                            "dir": "In",
+                            "operand": "\"Value\""
+                          },
+                          {
+                            "name": "Index",
+                            "dir": "In",
+                            "operand": "\"Index\""
+                          },
+                          {
+                            "name": "Set",
+                            "dir": "In",
+                            "operand": "\"Set\""
+                          },
+                          {
+                            "name": "Active",
+                            "dir": "Out",
+                            "operand": "\"Active\""
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Strip_1",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Db": {
+          "Instance": {
+            "fb": "TPO_NeoPixel",
+            "start": [
+              {
+                "name": "Pin",
+                "value": "2"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 4,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": "/dev/ttyACM0"
+  },
+  "watch_tables": [
+    {
+      "id": 3,
+      "name": "Watch_table_1",
+      "rows": [
+        {
+          "operand": "\"Active\"",
+          "modify": "",
+          "modify_enabled": false,
+          "comment": ""
+        },
+        {
+          "operand": "\"Set\"",
+          "modify": "1",
+          "modify_enabled": true,
+          "comment": ""
+        },
+        {
+          "operand": "\"Mode\"",
+          "modify": "1",
+          "modify_enabled": true,
+          "comment": ""
+        },
+        {
+          "operand": "\"Color\"",
+          "modify": "16#FF0000",
+          "modify_enabled": true,
+          "comment": ""
+        },
+        {
+          "operand": "\"Color2\"",
+          "modify": "0",
+          "modify_enabled": true,
+          "comment": ""
+        },
+        {
+          "operand": "\"Value\"",
+          "modify": "100",
+          "modify_enabled": true,
+          "comment": ""
+        },
+        {
+          "operand": "\"Index\"",
+          "modify": "1",
+          "modify_enabled": true,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "trends": []
+}

@@ -289,8 +289,12 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   DPWR_DAT in TIA Portal, for Profinet telegrams and any other data in the inputs and outputs.
   Ladder: Box › Communication. ST: `#status := COM_Read(LADDR := %IB4, LEN := 12, RECORD => "Drive_DB");` and
   `#status := COM_Write(LADDR := %QB4, LEN := 12, RECORD := "Drive_DB");`.
-  - LADDR is the first byte, a constant: `%IB4` / `%QB4`, or just `4`. LEN is a constant number of bytes; leave it out
+  - LADDR is the first byte, a constant: `%IB4` / `%QB4`, a tag there, or just `4`. LEN is a constant number of bytes; leave it out
     for the whole record. RECORD is a DB, or a structure or array in one (a DB made from a data type fits well).
+  - To use one FC or FB for several devices, give it an Input of type `HW_IO` and connect that to LADDR
+    (`COM_Read(LADDR := #Laddr_In, …)`). In the call, connect a tag at the device's first byte (e.g. `"Drive1_In"` at
+    `%IB4`), `%IB4` or `4`: the block gets the address, not the value there. It can pass the address on to a block it
+    calls. For the data, use an InOut of a PLC data type. Every address is checked at the call that gives it.
   - The record is laid out as in a Siemens DB with standard access, so device manuals can be followed as they are: Bools
     are packed eight to a byte, larger values, structures and arrays start at an even byte, and Profinet numbers are
     turned around from high byte first. IO that isn't Profinet is read the way a tag at the same address is.
