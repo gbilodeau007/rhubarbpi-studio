@@ -1,0 +1,97 @@
+{
+  "format_version": 1,
+  "name": "Video demo (finished)",
+  "comment": "A push button switches a lamp. Button: GPIO14 (pin 19) to GND (pin 18). LED: GPIO15 (pin 20), 330 ohm, LED, GND.",
+  "device": "Pico",
+  "io": [
+    {
+      "gpio": 14,
+      "mode": {
+        "DigitalIn": {
+          "pull": "Up",
+          "inverted": true
+        }
+      },
+      "address": "%I0.0",
+      "comment": ""
+    },
+    {
+      "gpio": 15,
+      "mode": "DigitalOut",
+      "address": "%Q0.0",
+      "comment": ""
+    }
+  ],
+  "tags": [
+    {
+      "name": "Start",
+      "data_type": "Bool",
+      "address": "%I0.0",
+      "retain": false,
+      "comment": "Push button on GPIO14 to GND: TRUE while pressed"
+    },
+    {
+      "name": "Lamp",
+      "data_type": "Bool",
+      "address": "%Q0.0",
+      "retain": false,
+      "comment": "LED on GPIO15"
+    }
+  ],
+  "blocks": [
+    {
+      "id": 1,
+      "name": "Main",
+      "number": 1,
+      "comment": "",
+      "kind": {
+        "Ob": {
+          "event": "ProgramCycle",
+          "code": {
+            "interface": {
+              "input": [],
+              "output": [],
+              "in_out": [],
+              "static": [],
+              "temp": [],
+              "constant": [],
+              "return_type": ""
+            },
+            "body": {
+              "Lad": [
+                {
+                  "title": "Start button switches the lamp",
+                  "comment": "",
+                  "elements": [
+                    {
+                      "Contact": {
+                        "kind": "No",
+                        "operand": "\"Start\"",
+                        "edge_mem": ""
+                      }
+                    },
+                    {
+                      "Coil": {
+                        "kind": "Normal",
+                        "operand": "\"Lamp\""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "udts": [],
+  "next_id": 2,
+  "connection": {
+    "host": "",
+    "port": 7878,
+    "serial": ""
+  },
+  "watch_tables": [],
+  "trends": []
+}
