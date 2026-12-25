@@ -8,7 +8,7 @@ use crate::parser;
 use plc_core::ladder::{BoxKind, CmpOp, CoilKind, ContactKind, FuncBox, LadElem, Network, PinDir};
 use plc_core::st_lexer::line_col;
 use plc_core::types::Elementary as E;
-use plc_core::{BlockType, Section};
+use plc_core::{BlockType, Body, Section};
 use plc_vm::layout::{align_up, bits, I_SIZE, I_START, Q_SIZE, Q_START};
 use plc_vm::stdfb::Param;
 use plc_vm::{Base, Cmp, MathFn, Op, StdFb, Ty};
@@ -131,20 +131,23 @@ impl<'a, 'p> Gen<'a, 'p> {
 
     fn err<T>(&mut self, span: Span, msg: impl Into<String>) -> R<T> {
         let mut message = msg.into();
-        let detail = match self.network {
-            Some(n) => {
-                if let Some(op) = &self.operand {
-                    message = format!("{op}: {message}");
-                }
-                format!("Network {}", n + 1)
-            }
+        if let (Some(_), Some(op)) = (self.network, &self.operand) {
+            message = format!("{op}: {message}");
+        }
+        let detail = self.place(span);
+        self.errors.push(CompileError { block: Some(self.info.id), detail, message });
+        Err(())
+    }
+
+    /// Where `span` is, as errors show it.
+    fn place(&self, span: Span) -> String {
+        match self.network {
+            Some(n) => format!("Network {}", n + 1),
             None => {
                 let (l, c) = line_col(&self.src, span.start);
                 format!("line {l}, col {c}")
             }
-        };
-        self.errors.push(CompileError { block: Some(self.info.id), detail, message });
-        Err(())
+        }
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -239,6 +242,13 @@ impl<'a, 'p> Gen<'a, 'p> {
             self.emit(Op::Load(t.vm_ty().unwrap(), Base::Frame, bits(*o)));
         }
         self.emit(Op::Ret);
+    }
+
+    pub fn body(&mut self, body: &Body) -> Result<(), Vec<CompileError>> {
+        match body {
+            Body::St(src) => self.st_block(src),
+            Body::Lad(networks) => self.ladder_block(networks),
+        }
     }
 
     pub fn st_block(&mut self, src: &str) -> Result<(), Vec<CompileError>> {
@@ -482,6 +492,9 @@ impl<'a, 'p> Gen<'a, 'p> {
         let Some(ty) = lv.ty.vm_ty() else {
             return self.err(span, format!("a whole {} cannot be assigned; assign its members", self.tname(&lv.ty)));
         };
+        if lv.ty == CType::Elem(E::HwIo) {
+            return self.err(span, "an HW_IO input only gets its address from the call");
+        }
         match &lv.place {
             Place::Const(_) => return self.err(span, "a constant cannot be written"),
             Place::Direct(Base::Abs, o) if self.cx.system.is_some_and(|at| (bits(at)..bits(at + 8)).contains(o)) => {
@@ -614,7 +627,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             return Ok(());
         }
         let hint = match (from, to) {
-            (CType::Elem(f), CType::Elem(t)) => format!(" (use {}_TO_{})", f.name().to_uppercase(), t.name().to_uppercase()),
+            (CType::Elem(f), CType::Elem(t)) if ![*f, *t].contains(&E::HwIo) => format!(" (use {}_TO_{})", f.name().to_uppercase(), t.name().to_uppercase()),
             _ => String::new(),
         };
         self.err(span, format!("expected {}, found {}{hint}", self.tname(to), self.tname(from)))
@@ -1124,7 +1137,8 @@ impl<'a, 'p> Gen<'a, 'p> {
     /// `COM_Read(LADDR := …, LEN := …, RECORD => …)` and `COM_Write(LADDR := …, LEN := …,
     /// RECORD := …)`: copies between the process image and a record, laid out as Siemens
     /// PLCs do (see [`crate::com`]). LADDR and LEN are constants, so the whole transfer is
-    /// planned here and made of plain loads and stores, which every runtime has. With
+    /// planned here and made of plain loads and stores, which every runtime has. LADDR can
+    /// also be an HW_IO input: then there is one plan for each address the calls give it. With
     /// `status`, pushes RET_VAL.
     fn com(&mut self, c: &Call, write: bool, status: bool) -> R<()> {
         use crate::com;
@@ -1146,23 +1160,23 @@ impl<'a, 'p> Gen<'a, 'p> {
             return self.err(c.span, format!("{fname} needs LADDR and RECORD"));
         };
 
-        // The first byte: a constant, or an address or tag in the area.
+        // The first byte: a constant, or an address or tag in the area. An HW_IO input has
+        // one of the addresses that the calls give it.
         let (start, size) = if write { (Q_START, Q_SIZE) } else { (I_START, I_SIZE) };
-        let bad_addr = format!("LADDR must be a constant byte number (0..{}) or an address like %{area}B4", size - 1);
-        let first = if let Some(v) = self.const_int(laddr) {
-            v
-        } else if let ExprKind::Var(v) = &laddr.kind {
-            match self.dry(|g| g.var(v))?.place {
-                Place::Direct(Base::Abs, a) if a % 8 == 0 && (start..start + size).contains(&(a / 8)) => (a / 8 - start) as i64,
-                _ => return self.err(laddr.span, bad_addr),
+        let param = self.hw_param(laddr);
+        let mut firsts: Vec<u32> = Vec::new();
+        if param.is_none() {
+            match self.io_byte(laddr) {
+                Some((byte, output)) if output.is_none_or(|o| o == write) => firsts.push(byte),
+                _ => {
+                    let m = format!(
+                        "LADDR must be a constant byte number (0..{}), an address like %{area}B4 or a tag there, or an input of this block of type HW_IO",
+                        size - 1
+                    );
+                    return self.err(laddr.span, m);
+                }
             }
-        } else {
-            return self.err(laddr.span, bad_addr);
-        };
-        if !(0..size as i64).contains(&first) {
-            return self.err(laddr.span, bad_addr);
         }
-        let first = first as u32;
 
         // The record's values and how many bytes to transfer.
         let ty = self.var_type(record)?;
@@ -1178,13 +1192,39 @@ impl<'a, 'p> Gen<'a, 'p> {
                 None => return self.err(e.span, "LEN must be a constant number of bytes"),
             },
         };
-        if first + n > size {
-            return self.err(laddr.span, format!("{n} byte(s) from %{area}B{first} go past the end of the process image (%{area}B{})", size - 1));
+        let past_end = |first: u32| format!("{n} byte(s) from %{area}B{first} go past the end of the process image (%{area}B{})", size - 1);
+        if let Some(p) = &param {
+            let block = self.info.name.clone();
+            let mut ok = true;
+            for a in self.cx.hw_addrs.get(p).into_iter().flatten() {
+                let message = if a.output.is_some_and(|o| o != write) {
+                    let given = if write { "I" } else { "Q" };
+                    format!("{} of \"{block}\" is given %{given}B{}, but {fname} there needs an address like %{area}B{}", p.1.to_uppercase(), a.byte, a.byte)
+                } else if a.byte + n > size {
+                    format!("{} of \"{block}\": {}", p.1.to_uppercase(), past_end(a.byte))
+                } else {
+                    if !firsts.contains(&a.byte) {
+                        firsts.push(a.byte);
+                    }
+                    continue;
+                };
+                // Reported at the call, where the address is.
+                self.errors.push(CompileError { block: Some(a.block), detail: a.detail.clone(), message });
+                ok = false;
+            }
+            if !ok {
+                return Err(());
+            }
+        } else if firsts[0] + n > size {
+            return self.err(laddr.span, past_end(firsts[0]));
         }
-        let steps = match com::plan(self.cx.project, write, first, n, &fields) {
-            Ok(s) => s,
-            Err(m) => return self.err(len.map_or(c.span, |e| e.span), m),
-        };
+        let mut plans = Vec::new();
+        for first in firsts {
+            match com::plan(self.cx.project, write, first, n, &fields) {
+                Ok(s) => plans.push((first, s)),
+                Err(m) => return self.err(len.map_or(c.span, |e| e.span), m),
+            }
+        }
 
         let rec = self.var(record)?;
         if !write
@@ -1197,19 +1237,89 @@ impl<'a, 'p> Gen<'a, 'p> {
             return self.err(record.span, "RECORD must be a DB or another variable, not a constant");
         }
         let rec = self.spill(rec);
-        for s in steps {
-            let image = Lv { place: Place::Direct(Base::Abs, bits(start) + s.image), ty: CType::INT };
-            let place = self.offset(rec.place.clone(), s.record);
-            let mem = Lv { place, ty: CType::INT };
-            let (from, to) = if write { (mem, image) } else { (image, mem) };
-            self.load_as(&from, s.ty);
-            self.store_as(&to, s.ty);
+        // With an HW_IO input: the transfer for the address it has in this call.
+        let mut done = Vec::new();
+        for (first, steps) in plans {
+            let next = if param.is_some() {
+                self.expr(laddr)?;
+                self.emit(Op::PushI(first as i64));
+                self.emit(Op::CmpI(Cmp::Eq));
+                Some(self.emit(Op::Jz(0)))
+            } else {
+                None
+            };
+            for s in steps {
+                let image = Lv { place: Place::Direct(Base::Abs, bits(start) + s.image), ty: CType::INT };
+                let place = self.offset(rec.place.clone(), s.record);
+                let mem = Lv { place, ty: CType::INT };
+                let (from, to) = if write { (mem, image) } else { (image, mem) };
+                self.load_as(&from, s.ty);
+                self.store_as(&to, s.ty);
+            }
+            if status {
+                self.emit(Op::PushI((start + first) as i64));
+                self.emit(Op::PushI(n as i64));
+                self.emit(Op::IoStatus);
+            }
+            if let Some(next) = next {
+                done.push(self.emit(Op::Jmp(0)));
+                self.patch_here(next);
+            }
         }
-        if status {
-            self.emit(Op::PushI((start + first) as i64));
-            self.emit(Op::PushI(n as i64));
-            self.emit(Op::IoStatus);
+        if param.is_some() {
+            // An address no call gives, e.g. changed from outside: nothing is copied.
+            if status {
+                self.emit(Op::PushI(plc_vm::profinet::COM_ADDRESS_FAULT as i64));
+            }
+            for d in done {
+                self.patch_here(d);
+            }
         }
+        Ok(())
+    }
+
+    /// The HW_IO input of this block that `e` is, if it is one.
+    fn hw_param(&self, e: &Expr) -> Option<HwParam> {
+        let ExprKind::Var(VarRef { root: Root::Local(n) | Root::Bare(n), path, .. }) = &e.kind else { return None };
+        let v = self.info.var(n).filter(|v| path.is_empty() && v.section == Section::Input && v.ty == CType::Elem(E::HwIo))?;
+        Some((self.info.name.to_ascii_lowercase(), v.name.to_ascii_lowercase()))
+    }
+
+    /// The IO byte that a constant, an address or a tag names, and whether it is an output
+    /// (a plain number doesn't say).
+    fn io_byte(&mut self, e: &Expr) -> Option<(u32, Option<bool>)> {
+        if let Some(v) = self.const_int(e) {
+            return u32::try_from(v).ok().filter(|b| *b < I_SIZE.min(Q_SIZE)).map(|b| (b, None));
+        }
+        let ExprKind::Var(v) = &e.kind else { return None };
+        let Ok(Lv { place: Place::Direct(Base::Abs, a), .. }) = self.dry(|g| g.var(v)) else { return None };
+        let byte = a / 8;
+        if a % 8 != 0 {
+            None
+        } else if (I_START..I_START + I_SIZE).contains(&byte) {
+            Some((byte - I_START, Some(false)))
+        } else if (Q_START..Q_START + Q_SIZE).contains(&byte) {
+            Some((byte - Q_START, Some(true)))
+        } else {
+            None
+        }
+    }
+
+    /// Pushes the address given to the HW_IO input `param` of block `callee`, and notes it.
+    fn hw_arg(&mut self, callee: &str, param: &str, e: &Expr) -> R<()> {
+        let arg = if let Some(own) = self.hw_param(e) {
+            self.expr(e)?;
+            HwArg::Param(own)
+        } else if let Some((byte, output)) = self.io_byte(e) {
+            self.emit(Op::PushI(byte as i64));
+            HwArg::Addr(HwAddr { byte, output, block: self.info.id, detail: self.place(e.span) })
+        } else {
+            return self.err(
+                e.span,
+                format!("{param} needs an IO address: a tag in the inputs or outputs that starts at a byte, an address like %IB4, a constant byte number (0..{}), or an HW_IO input of this block", I_SIZE - 1),
+            );
+        };
+        self.cx.hw_calls.borrow_mut().push(((callee.to_ascii_lowercase(), param.to_ascii_lowercase()), arg));
         Ok(())
     }
 
@@ -1385,9 +1495,13 @@ impl<'a, 'p> Gen<'a, 'p> {
         for (p, a) in params.iter().zip(&matched) {
             let r = match (p.section, &p.loc, a) {
                 (Section::Input, Loc::Frame(_), Some(a)) => match &a.value {
+                    ArgValue::In(e) if p.ty == CType::Elem(E::HwIo) => self.hw_arg(&b.name, &p.name, e),
                     ArgValue::In(e) => self.expr_to(e, &p.ty),
                     ArgValue::Out(_) => self.err(a.span, format!("{} is an input: use :=", p.name)),
                 },
+                (Section::Input, _, None) if p.ty == CType::Elem(E::HwIo) => {
+                    self.err(c.span, format!("{} of \"{}\" needs an IO address", p.name, b.name))
+                }
                 (Section::Input, Loc::Frame(_), None) => {
                     self.push_const(ConstVal::Int(0), &p.ty);
                     if p.ty.is_real() {
@@ -1447,6 +1561,13 @@ impl<'a, 'p> Gen<'a, 'p> {
                     self.store_top(&Lv { place, ty: CType::Elem(E::UDInt) }, a.span)
                 }),
                 _ => match &a.value {
+                    ArgValue::In(e) if p.ty == CType::Elem(E::HwIo) => {
+                        let fb = self.tname(&inst.ty);
+                        self.hw_arg(fb.trim_matches('"'), &p.name, e).map(|_| {
+                            let place = self.offset(inst.place.clone(), bits(p.offset));
+                            self.store_as(&Lv { place, ty: p.ty.clone() }, Ty::U16);
+                        })
+                    }
                     ArgValue::In(e) => self.expr_to(e, &p.ty).and_then(|_| {
                         let place = self.offset(inst.place.clone(), bits(p.offset));
                         self.store_top(&Lv { place, ty: p.ty.clone() }, a.span)
@@ -1455,6 +1576,12 @@ impl<'a, 'p> Gen<'a, 'p> {
                 },
             };
             ok &= r.is_ok();
+        }
+        for p in params.iter().filter(|p| p.section == Section::Input && p.ty == CType::Elem(E::HwIo)) {
+            if !c.args.iter().any(|a| a.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&p.name))) {
+                let _ = self.err::<()>(c.span, format!("{} of {} needs an IO address", p.name, self.tname(&inst.ty)));
+                ok = false;
+            }
         }
         if params.iter().any(|p| p.section == Section::InOut && !c.args.iter().any(|a| a.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))) {
             // An unconnected in/out keeps the pointer of the previous call, as on a real PLC,

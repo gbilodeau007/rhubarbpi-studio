@@ -51,7 +51,7 @@ impl CType {
                 E::Bool => Ty::Bool,
                 E::Byte | E::USInt | E::Char => Ty::U8,
                 E::SInt => Ty::I8,
-                E::Word | E::UInt | E::Date => Ty::U16,
+                E::Word | E::UInt | E::Date | E::HwIo => Ty::U16,
                 E::Int => Ty::I16,
                 E::DWord | E::UDInt | E::Tod => Ty::U32,
                 E::DInt | E::Time => Ty::I32,
@@ -88,7 +88,7 @@ impl CType {
     pub fn is_int(&self) -> bool {
         match self {
             CType::AnyInt => true,
-            CType::Elem(e) => !matches!(e, E::Bool | E::Real | E::LReal | E::Time | E::Date | E::Tod | E::String),
+            CType::Elem(e) => !matches!(e, E::Bool | E::Real | E::LReal | E::Time | E::Date | E::Tod | E::String | E::HwIo),
             _ => false,
         }
     }
@@ -122,7 +122,7 @@ pub fn int_info(e: E) -> (u32, bool) {
         E::DInt => (4, true),
         E::LInt => (8, true),
         E::Byte | E::USInt | E::Char => (1, false),
-        E::Word | E::UInt => (2, false),
+        E::Word | E::UInt | E::HwIo => (2, false),
         E::DWord | E::UDInt => (4, false),
         E::LWord | E::ULInt => (8, false),
         _ => (4, true),

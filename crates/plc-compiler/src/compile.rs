@@ -8,6 +8,7 @@ use plc_core::types::{DataType, Elementary as E};
 use plc_core::*;
 use plc_vm::layout::*;
 use plc_vm::{Function, Op, Program, StdFb, Task, TaskKind, Ty};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A compile error, located like the checker's diagnostics.
@@ -83,6 +84,55 @@ impl BlockInfo {
     }
 }
 
+/// An input of type HW_IO: block and parameter name, in lower case.
+pub type HwParam = (String, String);
+
+/// An IO address that a call gives to an HW_IO input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HwAddr {
+    /// First byte in the inputs or outputs.
+    pub byte: u32,
+    /// For an address or tag: whether it is an output. A plain number is either.
+    pub output: Option<bool>,
+    /// The call, for error messages: block and place in it.
+    pub block: Id,
+    pub detail: String,
+}
+
+/// What a call gives to an HW_IO input.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HwArg {
+    Addr(HwAddr),
+    /// The calling block's own HW_IO input, passed on.
+    Param(HwParam),
+}
+
+/// All addresses that reach each HW_IO input, also through blocks that pass theirs on.
+fn hw_addresses(calls: &[(HwParam, HwArg)]) -> HashMap<HwParam, Vec<HwAddr>> {
+    let mut out: HashMap<HwParam, Vec<HwAddr>> = HashMap::new();
+    for (param, _) in calls {
+        if out.contains_key(param) {
+            continue;
+        }
+        let mut found = Vec::new();
+        let mut from = vec![param];
+        let mut i = 0;
+        while i < from.len() {
+            let at = from[i];
+            for (_, arg) in calls.iter().filter(|(p, _)| p == at) {
+                match arg {
+                    HwArg::Addr(a) if !found.contains(a) => found.push(a.clone()),
+                    HwArg::Param(p) if !from.contains(&p) => from.push(p),
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        out.insert(param.clone(), found);
+    }
+    out
+}
+
 /// Global compile context shared by all blocks.
 pub struct Cx<'p> {
     pub project: &'p Project,
@@ -94,6 +144,10 @@ pub struct Cx<'p> {
     pub system: Option<u32>,
     /// Byte address of the date and time tags, when the program uses them.
     pub clock: Option<u32>,
+    /// What each call gives to HW_IO inputs, noted while generating code.
+    pub hw_calls: RefCell<Vec<(HwParam, HwArg)>>,
+    /// The addresses each HW_IO input can have, once all calls are known.
+    pub hw_addrs: HashMap<HwParam, Vec<HwAddr>>,
 }
 
 impl Cx<'_> {
@@ -113,6 +167,7 @@ impl Cx<'_> {
     pub fn resolve(&self, t: &DataType) -> Result<CType, String> {
         Ok(match t {
             DataType::Elementary(E::String) => return Err("String is not supported yet".into()),
+            DataType::Elementary(E::HwIo) => return Err(plc_core::validate::HW_IO_PLACE.into()),
             DataType::Elementary(e) => CType::Elem(*e),
             DataType::Array { lo, hi, elem } => {
                 let lo = i32::try_from(*lo).map_err(|_| "array bound too large")?;
@@ -139,6 +194,14 @@ impl Cx<'_> {
     pub fn resolve_text(&self, t: &str) -> Result<CType, String> {
         let dt: DataType = t.parse().map_err(|e: types::TypeParseError| e.to_string())?;
         self.resolve(&dt)
+    }
+
+    /// Resolves the type of a variable in a section of a block (or in a UDT or DB).
+    fn resolve_in(&self, t: &str, section: Option<Section>) -> Result<CType, String> {
+        if section == Some(Section::Input) && t.parse() == Ok(DataType::Elementary(E::HwIo)) {
+            return Ok(CType::Elem(E::HwIo));
+        }
+        self.resolve_text(t)
     }
 }
 
@@ -174,7 +237,7 @@ pub struct Compiled {
 
 pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     let mut errors = Vec::new();
-    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new(), system: None, clock: None };
+    let mut cx = Cx { project: p, layouts: Vec::new(), udts: HashMap::new(), globals: HashMap::new(), blocks: HashMap::new(), system: None, clock: None, hw_calls: RefCell::default(), hw_addrs: HashMap::new() };
 
     // ---- 1. Layout ids for UDTs and FBs, so types can refer to each other. --------
     for u in &p.udts {
@@ -320,6 +383,17 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     }
 
     // ---- 5. Code. ------------------------------------------------------------------
+    // COM_Read and COM_Write are planned for each address, so with HW_IO inputs all calls
+    // must be known first: a first round of code generation finds them.
+    if cx.blocks.values().any(|b| b.vars.iter().any(|v| v.ty == CType::Elem(E::HwIo))) {
+        for b in &code_blocks {
+            let info = cx.block(&b.name).unwrap().clone();
+            let (mut code, mut debug, mut slots) = (Vec::new(), DebugInfo::default(), 0);
+            // Errors are reported by the second round.
+            let _ = Gen::new(&cx, &info, &mut code, &mut debug, &mut slots).body(&b.code().unwrap().body);
+        }
+        cx.hw_addrs = hw_addresses(&cx.hw_calls.take());
+    }
     let mut code: Vec<Op> = Vec::new();
     let mut functions = Vec::new();
     let mut debug = DebugInfo { func_blocks: code_blocks.iter().map(|b| b.id).collect(), ..Default::default() };
@@ -328,14 +402,18 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
         let info = cx.block(&b.name).unwrap().clone();
         let entry = code.len() as u32;
         let mut g = Gen::new(&cx, &info, &mut code, &mut debug, &mut trace_slots);
-        let res = match &b.code().unwrap().body {
-            Body::St(src) => g.st_block(src),
-            Body::Lad(networks) => g.ladder_block(networks),
-        };
+        let res = g.body(&b.code().unwrap().body);
         let frame_size = g.frame_size;
         match res {
             Ok(()) => {}
-            Err(mut e) => errors.append(&mut e),
+            Err(e) => {
+                // Several transfers can find the same call's address wrong.
+                for e in e {
+                    if !errors.contains(&e) {
+                        errors.push(e);
+                    }
+                }
+            }
         }
         functions.push(Function { entry, frame_size: align_up(frame_size, 8) });
     }
@@ -407,7 +485,7 @@ fn struct_fields(cx: &Cx, decls: &[(&VarDecl, Option<Section>)]) -> Result<(Vec<
     let mut align = 1u32;
     for (v, section) in decls {
         let is_ptr = *section == Some(Section::InOut);
-        let ty = cx.resolve_text(&v.data_type).map_err(|m| format!("'{}': {m}", v.name))?;
+        let ty = cx.resolve_in(&v.data_type, *section).map_err(|m| format!("'{}': {m}", v.name))?;
         let (s, a) = if is_ptr { (4, 4) } else { size_align(&ty, &cx.layouts) };
         off = align_up(off, a);
         fields.push(Field { name: v.name.clone(), ty, offset: off, section: *section, retain: v.retain, initial: v.initial.clone(), is_ptr });
@@ -486,7 +564,7 @@ fn signature(cx: &mut Cx, b: &Block) -> Result<(), Vec<CompileError>> {
         }
         for v in code.interface.section(s) {
             let err = |m: String| CompileError { block: Some(b.id), detail: format!("{} '{}'", s.label(), v.name), message: m };
-            let vty = match cx.resolve_text(&v.data_type) {
+            let vty = match cx.resolve_in(&v.data_type, Some(s)) {
                 Ok(t) => t,
                 Err(m) => {
                     errors.push(err(m));
