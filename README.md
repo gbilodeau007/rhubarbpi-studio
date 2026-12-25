@@ -29,19 +29,19 @@ Raspberry Pi Pico targets. Written in Rust.
 ## Download
 
 Ready-built files are on the [Releases page](https://github.com/gbilodeau007/rhubarbpi-studio/releases/latest).
-For the current release, **v0.13.0**:
+For the current release, **v0.14.0**:
 
 | For | Download |
 | --- | --- |
-| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.13.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-studio-linux-x86_64-v0.13.0.tar.gz) |
-| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.13.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-runtime-pi-aarch64-v0.13.0.tar.gz) |
-| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.13.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-runtime-pi-armv7-v0.13.0.tar.gz) |
-| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.13.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-pico-rp2040-v0.13.0.uf2) |
-| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.13.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-picow-rp2040-v0.13.0.uf2) |
-| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.13.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-pico2-rp2350-v0.13.0.uf2) |
-| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.13.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-pico2w-rp2350-v0.13.0.uf2) |
-| CommTest (Modbus TCP, OPC UA and Profinet test tool), Linux PC (x86-64) | [rhubarbpi-commtest-linux-x86_64-v0.13.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-commtest-linux-x86_64-v0.13.0.tar.gz) |
-| CommTest, Windows 10/11 (64-bit) | [rhubarbpi-commtest-windows-x86_64-v0.13.0.zip](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.13.0/rhubarbpi-commtest-windows-x86_64-v0.13.0.zip) |
+| The IDE, on a Linux PC (x86-64) | [rhubarbpi-studio-linux-x86_64-v0.14.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-studio-linux-x86_64-v0.14.0.tar.gz) |
+| Raspberry Pi, 64-bit Raspberry Pi OS (Pi 3/4/5, Zero 2 W) | [rhubarbpi-runtime-pi-aarch64-v0.14.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-runtime-pi-aarch64-v0.14.0.tar.gz) |
+| Raspberry Pi, 32-bit Raspberry Pi OS | [rhubarbpi-runtime-pi-armv7-v0.14.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-runtime-pi-armv7-v0.14.0.tar.gz) |
+| Raspberry Pi Pico (RP2040) | [rhubarbpi-pico-rp2040-v0.14.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-pico-rp2040-v0.14.0.uf2) |
+| Raspberry Pi Pico W (RP2040, with Wi-Fi) | [rhubarbpi-picow-rp2040-v0.14.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-picow-rp2040-v0.14.0.uf2) |
+| Raspberry Pi Pico 2 (RP2350) | [rhubarbpi-pico2-rp2350-v0.14.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-pico2-rp2350-v0.14.0.uf2) |
+| Raspberry Pi Pico 2 W (RP2350, with Wi-Fi) | [rhubarbpi-pico2w-rp2350-v0.14.0.uf2](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-pico2w-rp2350-v0.14.0.uf2) |
+| CommTest (Modbus TCP, OPC UA and Profinet test tool), Linux PC (x86-64) | [rhubarbpi-commtest-linux-x86_64-v0.14.0.tar.gz](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-commtest-linux-x86_64-v0.14.0.tar.gz) |
+| CommTest, Windows 10/11 (64-bit) | [rhubarbpi-commtest-windows-x86_64-v0.14.0.zip](https://github.com/gbilodeau007/rhubarbpi-studio/releases/download/v0.14.0/rhubarbpi-commtest-windows-x86_64-v0.14.0.zip) |
 
 - **IDE:** unpack it and run `rhubarbpi-studio`. It needs glibc 2.39 or newer (Ubuntu 24.04, Linux Mint 22, Debian 13 or later); on older systems, build from source as shown below.
 - **Raspberry Pi:** `uname -m` on the Pi tells you which file: `aarch64` means 64-bit, `armv7l` means 32-bit. Unpack it on the Pi and run `sudo ./plc-runtime` (see [Raspberry Pi](#raspberry-pi) below).
@@ -291,7 +291,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   `#status := COM_Write(LADDR := %QB4, LEN := 12, RECORD := "Drive_DB");`.
   - LADDR is the first byte, a constant: `%IB4` / `%QB4`, a tag there, or just `4`. LEN is a constant number of bytes; leave it out
     for the whole record. RECORD is a DB, or a structure or array in one (a DB made from a data type fits well).
-  - To use one FC or FB for several devices, give it an Input of type `HW_IO` and connect that to LADDR
+  - To use one FC or FB for several devices (IDE v0.14.0 or newer), give it an Input of type `HW_IO` and connect that to LADDR
     (`COM_Read(LADDR := #Laddr_In, …)`). In the call, connect a tag at the device's first byte (e.g. `"Drive1_In"` at
     `%IB4`), `%IB4` or `4`: the block gets the address, not the value there. It can pass the address on to a block it
     calls. For the data, use an InOut of a PLC data type. Every address is checked at the call that gives it.
