@@ -38,6 +38,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] Modbus TCP on the armv7 runtime.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
 - [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
+- [ ] HW_IO (0.14.0) with a real Profinet device: an FB with HW_IO inputs reading and writing the G210's telegram, better still one FB for two devices.
 - [ ] CommTest's Network scan from Windows with Npcap, and with real devices in another subnet than the PC. The development VM is behind NAT: use a PC on the devices' network.
 - [ ] Profinet with the cable pulled and put back, and a run of an hour or more.
 - [ ] G210 motor run (ON and a speed setpoint): waiting for the 480 V feed and the drive's motor setup. Steps and the no-motion checks: `tools/g210-test/README.md`. Include PLC STOP and a pulled cable while it turns, with a stop at hand that doesn't depend on the Pi.
@@ -45,6 +46,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 
 ### Updates
 - [ ] Updating a Pico from 0.3.x firmware through the IDE (the BOOTSEL path).
+- [ ] The 0.14.0 runtimes on a real Pi and the 0.14.0 firmware on a Pico (only the version number changed since 0.13.0; so far the Pi runtimes were only started under ARM emulation on a PC, without a program, and the panel answered).
 
 ### IDE, clicked through by hand
 - [ ] Box › Date & time › SET_CLOCK in the ladder editor, and the SET_CLOCK snippet in the ST editor.
@@ -52,6 +54,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] OPC UA page.
 - [ ] Web server page.
 - [ ] Trend and watch table operand pickers.
+- [ ] HW_IO picked as the type of an Input in the block interface, and the block called from the ladder and ST editors.
 
 ## Done
 
@@ -125,3 +128,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [x] macOS .dmg: built and smoke-tested on a GitHub macOS runner (opening files at launch and in the running app).
 - [x] IDE GUI clicked through for the v0.4 features (fold strips, Technology menu, time zone settings) (2026-12-19).
 - [x] Installers workflow attached all installers and filled in their checksums for v0.6.0 and v0.7.0.
+- [x] v0.14.0 release (2026-12-25):
+  - the plain Linux IDE and CommTest opened on a virtual screen (Ubuntu 24.04, software graphics); the IDE loaded the Conveyor demo without errors;
+  - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
+  - all 15 files downloaded from the release page match the checksums in its notes.
