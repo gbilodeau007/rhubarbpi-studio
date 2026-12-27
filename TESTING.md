@@ -105,6 +105,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   The drive faults whenever its master stops, and keeps the fault until it is reset: intended, for safety.
 - [x] Runtime updated in place from v0.13.0 to the v0.15.0 code (built before its version number was raised), with a test
   client: program back in RUN, G210 reconnected 5 s later, the panel's data shows the runtime's version (2026-12-26).
+- [x] The released v0.15.0 aarch64 runtime installed the same way: installed file matches the release, program back in RUN,
+  G210 reconnected 5 s later, the panel's data shows 0.15.0 (2026-12-26).
 - [x] Modbus TCP server and client (2026-12-19):
   - function codes 1–6, 15 and 16;
   - Real values with the high word first;
@@ -142,3 +144,5 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   - the plain Linux IDE and CommTest opened on a virtual screen (Ubuntu 24.04, software graphics); the IDE loaded the Conveyor demo without errors;
   - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
   - all 15 files downloaded from the release page match the checksums in its notes.
+- [x] v0.15.0 release (2026-12-26): the plain Linux IDE and CommTest opened on a virtual screen (software graphics);
+  the IDE loaded the Conveyor demo without errors.
