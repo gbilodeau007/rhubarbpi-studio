@@ -54,7 +54,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 
 ### Updates
 - [ ] Updating a Pico from 0.3.x firmware through the IDE (the BOOTSEL path).
-- [ ] The 0.14.0 runtimes on a real Pi and the 0.14.0 firmware on a Pico (only the version number changed since 0.13.0; so far the Pi runtimes were only started under ARM emulation on a PC, without a program, and the panel answered).
+- [ ] The 0.15.0 firmware on a Pico (only the version number changed since 0.13.0), and the armv7 runtime on a real Pi.
 
 ### IDE, clicked through by hand
 - [ ] Box › Date & time › SET_CLOCK in the ladder editor, and the SET_CLOCK snippet in the ST editor.
@@ -103,6 +103,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [x] Runtime updated in place to v0.13.0 over the IDE's update request, with a test client: program back in RUN, panel
   answering. The G210 refused the first Profinet connection and reconnected 5 s later (2026-12-24).
   The drive faults whenever its master stops, and keeps the fault until it is reset: intended, for safety.
+- [x] Runtime updated in place from v0.13.0 to the v0.15.0 code (built before its version number was raised), with a test
+  client: program back in RUN, G210 reconnected 5 s later, the panel's data shows the runtime's version (2026-12-26).
 - [x] Modbus TCP server and client (2026-12-19):
   - function codes 1–6, 15 and 16;
   - Real values with the high word first;
