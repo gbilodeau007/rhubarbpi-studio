@@ -33,7 +33,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 ### Operational panel on the Pi
 - [ ] `sudo plc-runtime --install` when the installed runtime is already up to date: the PLC must keep running.
 - [ ] The "Runtime Version" line on the Pi's own screen, and the open panel reloading itself after a runtime update (both ends newer than v0.13.0).
-- [ ] Download to the Pi and **Upload from Pi** on another computer, also after a power cycle and a runtime update.
+- [ ] **Upload from Pi** on a second computer, after a power cycle of the Pi, and after a runtime update.
 
 ### Network and protocols
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
@@ -107,6 +107,9 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   client: program back in RUN, G210 reconnected 5 s later, the panel's data shows the runtime's version (2026-12-26).
 - [x] The released v0.15.0 aarch64 runtime installed the same way: installed file matches the release, program back in RUN,
   G210 reconnected 5 s later, the panel's data shows 0.15.0 (2026-12-26).
+- [x] Upload from Pi with the released v0.15.0 runtime and IDE, on a second copy of the runtime (port 7979, no GPIO)
+  (2026-12-26): project stored with the download, kept over a restart of the runtime, and opened from an IDE with another
+  project and fresh settings. Same as the original but for its three passwords and PINs, which the Pi's file doesn't hold.
 - [x] Modbus TCP server and client (2026-12-19):
   - function codes 1–6, 15 and 16;
   - Real values with the high word first;
