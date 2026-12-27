@@ -207,6 +207,10 @@ fn st_examples_compile() {
                 m.host = "192.168.1.20".into();
                 m.jobs.push(ModbusJob { function: ModbusFunction::ReadCoils, address: 0, count: 1, operand: "%M900.0".into() });
             }
+            if let DataBlock::Instance { logix: Some(m), .. } = &mut db {
+                m.host = "192.168.1.10".into();
+                m.jobs.push(LogixJob { tag: "Speed".into(), operand: "%MD900".into(), ..Default::default() });
+            }
             p.add_block(&format!("{}_1", tpo.short_name()), n, BlockKind::Db(db));
             declare_tags(&mut p, tpo, st);
             // What still depends on the configuration (a page without tags, ...) is not

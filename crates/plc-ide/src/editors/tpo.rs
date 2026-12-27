@@ -66,6 +66,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             ui.add_space(10.0);
             modbus_client_page(ui, &pal, p, id, &name, ctx);
         }
+        if t == TpoType::LogixClient {
+            ui.add_space(10.0);
+            logix_page(ui, &pal, p, id, &name, ctx);
+        }
         let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
             linked_pin(ui, &pal, p, id, t, &name, ctx);
@@ -288,13 +292,14 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
             }
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "opc.tcp://…:4840", FontId::proportional(8.0), pal.muted);
         }
-        TpoType::ModbusServer | TpoType::ModbusClient => {
+        TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient => {
             // The PLC and two devices on the network; the arrow shows who asks.
             let server = t == TpoType::ModbusServer;
             let plc = Rect::from_center_size(Pos2::new(pic.left() + pic.width() * 0.18, pic.center().y), Vec2::new(pic.width() * 0.26, pic.height() * 0.7));
             painter.rect_stroke(plc, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
             painter.text(plc.center(), Align2::CENTER_CENTER, "PLC", FontId::proportional(10.0), pal.text);
-            let others = if server { [("SCADA", 0.25), ("HMI", 0.75)] } else { [("Drive", 0.25), ("Meter", 0.75)] };
+            let logix = t == TpoType::LogixClient;
+            let others = if server { [("SCADA", 0.25), ("HMI", 0.75)] } else if logix { [("AB CPU", 0.25), ("AB CPU", 0.75)] } else { [("Drive", 0.25), ("Meter", 0.75)] };
             for (name, f) in others {
                 let c = Rect::from_center_size(Pos2::new(pic.right() - pic.width() * 0.15, pic.top() + f * pic.height()), Vec2::new(pic.width() * 0.28, pic.height() * 0.38));
                 painter.rect_stroke(c, 2.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
@@ -304,7 +309,7 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 let dir = (to - from).normalized() * 7.0;
                 painter.arrow(to - dir, dir, stroke);
             }
-            let note = if server { "requests in · port 502" } else { "requests out · port 502" };
+            let note = if logix { "tags by name · port 44818" } else if server { "requests in · port 502" } else { "requests out · port 502" };
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, note, FontId::proportional(8.0), pal.muted);
         }
         TpoType::NeoPixel => {
@@ -698,6 +703,110 @@ fn modbus_client_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id,
             .weak()
             .small(),
     );
+}
+
+/// The EtherNet/IP client's controller and jobs.
+fn logix_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    use plc_core::project::{LogixJob, LogixSettings, LogixType};
+    let device = p.device;
+    let choices = super::tools::trendable_operands(p);
+    let start = |n: &str| p.block(id).and_then(|b| Project::start_value(b, n)).unwrap_or_default();
+    let (port, slot) = (start("Port"), start("Slot"));
+    let Some(BlockKind::Db(DataBlock::Instance { logix, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let cfg = logix.get_or_insert_with(LogixSettings::default);
+
+    ui.heading("Controller");
+    if device.family() != plc_core::io::Family::RaspberryPi {
+        ui.label(RichText::new(format!("⚠ The {} cannot run an EtherNet/IP client. Pick a Raspberry Pi in the device configuration; it still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    ui.horizontal(|ui| {
+        ui.label("IP address or host name");
+        ui.add(TextEdit::singleline(&mut cfg.host).desired_width(180.0).hint_text("192.168.1.10"));
+        ui.label(RichText::new(format!("port {}, slot {} (Port and Slot above)", port.trim(), slot.trim())).weak());
+    });
+    ui.label(RichText::new("The address of the CPU's own Ethernet port, or of the Ethernet module in its rack.").weak().small());
+    if ctx.live.is_some_and(|l| l.source() == "simulation") {
+        ui.label(RichText::new("In the simulation the client connects from this computer, and really writes to the controller at that address.").color(pal.warning));
+    }
+
+    ui.add_space(8.0);
+    ui.heading("Jobs");
+    let notes = ui.available_width().min(680.0);
+    ui.scope(|ui| {
+        ui.set_max_width(notes);
+        ui.label("Each round runs the jobs one after the other, every Interval ms (or once per rising edge of Req with Interval 0). A round stops at a failed job: FailedJob and Status say which and why. A write job writes in every round, so its tag should have no other writer.");
+    });
+    let failed = ctx.live.and_then(|o| o.watch(&format!("\"{name}\".FailedJob")).ok()).and_then(|v| v.parse::<usize>().ok());
+    let mut remove = None;
+    let mut structural = false;
+    egui::Grid::new(("lx_jobs", name)).num_columns(8).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+        for h in ["", "Direction", "AB tag", "AB type", "Count", "PLC operand", "Online", ""] {
+            ui.label(RichText::new(h).weak());
+        }
+        ui.end_row();
+        for (i, j) in cfg.jobs.iter_mut().enumerate() {
+            let number = RichText::new(format!("{}", i + 1));
+            if failed == Some(i + 1) {
+                ui.label(number.color(pal.warning)).on_hover_text("This job failed in the last round: see Status");
+            } else {
+                ui.label(number.weak());
+            }
+            let before = (j.write, j.data_type);
+            egui::ComboBox::from_id_salt(("lx_dir", name, i)).width(80.0).selected_text(if j.write { "→ Write" } else { "← Read" }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut j.write, false, "← Read").on_hover_text("From the AB controller to this PLC");
+                ui.selectable_value(&mut j.write, true, "→ Write").on_hover_text("From this PLC to the AB controller");
+            });
+            ui.add_sized([160.0, 20.0], TextEdit::singleline(&mut j.tag).font(FontId::monospace(13.0)).hint_text("Line[2].Speed"))
+                .on_hover_text("Speed · Line[2].Motor.Run · Program:MainProgram.Count · Table[0] (the first of Count values)");
+            egui::ComboBox::from_id_salt(("lx_ty", name, i)).width(70.0).selected_text(j.data_type.label()).show_ui(ui, |ui| {
+                for t in LogixType::ALL {
+                    ui.selectable_value(&mut j.data_type, t, t.label()).on_hover_text(format!("To or from {}", t.local()));
+                }
+            });
+            if (j.write, j.data_type) != before {
+                j.count = j.count.min(j.data_type.max_count());
+                structural = true;
+            }
+            ui.add(egui::DragValue::new(&mut j.count).range(1..=j.data_type.max_count())).on_hover_text("Values: more than 1 for an array");
+            ui.horizontal(|ui| {
+                let hint = if j.data_type == LogixType::Bool { "%M10.0, \"DB\".flags[0]" } else { "\"DB\".values[0], %MD100" };
+                ui.add(TextEdit::singleline(&mut j.operand).font(FontId::monospace(13.0)).hint_text(hint).desired_width(150.0));
+                if super::tools::pick_operand(ui, ("lx_operand", i), &mut j.operand, &choices) {
+                    structural = true;
+                }
+            });
+            // Of an array, its first value (from 0 or 1, as arrays usually are).
+            let v = ctx.live.filter(|_| !j.operand.trim().is_empty()).map(|o| {
+                let op = j.operand.trim();
+                o.watch(op).or_else(|e| o.watch(&format!("{op}[0]")).or_else(|_| o.watch(&format!("{op}[1]"))).map_err(|_| e))
+            });
+            live_text(ui, pal, v);
+            if ui.small_button("×").on_hover_text("Remove the job").clicked() {
+                remove = Some(i);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        cfg.jobs.remove(i);
+        structural = true;
+    }
+    let full = cfg.jobs.len() >= plc_core::validate::MAX_LOGIX_JOBS;
+    if ui.add_enabled(!full, egui::Button::new("➕ Add job")).clicked() {
+        cfg.jobs.push(LogixJob::default());
+        structural = true;
+    }
+    if structural {
+        ctx.discrete = true;
+    }
+    ui.scope(|ui| {
+        ui.set_max_width(notes);
+        ui.label(
+        RichText::new("The AB type must be the tag's own: BOOL goes to Bool, SINT to SInt, USInt, Byte or Char, INT to Int, UInt or Word, DINT to DInt, UDInt, DWord or Time, REAL to Real. An array goes to consecutive values: an array of a DB, or members of the same type. Whole structures, strings and single bits of an integer are not supported.")
+            .weak()
+            .small(),
+        );
+    });
 }
 
 /// Picks the channel this object works on (its Pin start value): a NeoPixel string,
@@ -1111,6 +1220,11 @@ mod tests {
                     m.host = "192.168.1.20".into();
                     m.jobs.push(ModbusJob { function: ModbusFunction::ReadCoils, address: 3, count: 8, operand: "%M0.0".into() });
                     m.jobs.push(ModbusJob::default());
+                }
+                if t == TpoType::LogixClient
+                    && let Some(BlockKind::Db(DataBlock::Instance { logix: Some(m), .. })) = p.block_mut(id).map(|b| &mut b.kind)
+                {
+                    m.jobs.push(plc_core::project::LogixJob::default());
                 }
                 let ctx = egui::Context::default();
                 for _ in 0..2 {

@@ -12,7 +12,7 @@ use plc_core::ladder::*;
 use plc_core::system::SYSTEM_TAGS;
 use plc_core::tpo::TpoType;
 use plc_core::types::{DataType, Elementary};
-use plc_core::validate::{MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_WEB_TAGS};
+use plc_core::validate::{MAX_LOGIX_CLIENTS, MAX_LOGIX_JOBS, MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_WEB_TAGS};
 use plc_core::*;
 use plc_vm::stdfb::Param;
 use plc_vm::StdFb;
@@ -950,6 +950,14 @@ fn tpo(ty: TpoType) -> Topic {
                 .note(format!("Up to {MAX_MODBUS_CLIENTS} clients per program, with up to {MAX_MODBUS_JOBS} jobs each. A lost connection is made again by itself."))
                 .note(format!("{pi_only} Needs a runtime v0.6.0 or newer."));
         }
+        TpoType::LogixClient => {
+            t = t
+                .note(format!("Up to {MAX_LOGIX_CLIENTS} clients per program, with up to {MAX_LOGIX_JOBS} jobs each. A lost connection is made again by itself."))
+                .note("AB tags are named as in Studio 5000: `Speed`, `Line[2].Motor.Run`, `Program:MainProgram.Count`. BOOL, SINT, INT, DINT and REAL, and arrays of them; not strings, whole structures, or single bits of an integer.")
+                .note("One job moves up to 100 DINT or REAL, 200 INT, 400 SINT, or 3169 BOOL. Of a BOOL array only the bits of the job are written.")
+                .note("EtherNet/IP has no login: use it on a network you trust.")
+                .note(format!("{pi_only} Needs a runtime v0.14.0 or newer."));
+        }
     }
     let instance = format!("{}_1", ty.short_name());
     let pins = ty
@@ -968,7 +976,8 @@ fn tpo(ty: TpoType) -> Topic {
         TpoType::EncPos => &[TPOS, "TPO_ENCDIAL", "TPO_STEPPER", IO],
         TpoType::OpcUa => &[TPOS, "TPO_MODBUSSERVER", "TPO_WEBSERVER"],
         TpoType::ModbusServer => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
-        TpoType::ModbusClient => &[TPOS, "TPO_MODBUSSERVER", PROFINET],
+        TpoType::ModbusClient => &[TPOS, "TPO_MODBUSSERVER", "TPO_LOGIXCLIENT", PROFINET],
+        TpoType::LogixClient => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::WebServer => &[TPOS, "TPO_OPCUA"],
         TpoType::RcServo | TpoType::NeoPixel | TpoType::Serial => &[TPOS, IO],
     })
@@ -1275,7 +1284,9 @@ fn ide_topics() -> Vec<Topic> {
         Topic::new(LADDER, "Ladder editor", g)
             .text("A block in ladder is a list of networks, worked through from top to bottom. In each, power flows from the left rail through the contacts to the coils and boxes.")
             .note("Click an element, or the wire at the end of the rung, to select where the next one goes. Then insert it from the bar above.")
-            .note("Double-click an operand, or press Enter or F2, to edit it. Suggestions come up while you type; Tab takes the first one.")
+            .note("Double-click an operand, or press Enter or F2, to edit it. Suggestions come up while you type; Tab takes the first one, a click any of them.")
+            .note("Suggestions go on after every `.` and `[`, through structures, DBs, block instances and arrays: `\"Plant\".line[2].motor.speed`. After picking a structure, pick or type what comes next, or press Enter to use all of it.")
+            .note("Double-click inside the box of an FC or FB call to open that block.")
             .note("Inserting a timer or counter creates its instance. Call boxes follow changes to the called block's interface.")
             .note("With monitoring on, powered wires are green and operands show their values.")
             .note("F1 on a selected element opens its topic.")
@@ -1289,6 +1300,7 @@ fn ide_topics() -> Vec<Topic> {
             .text("The buttons above the code insert frames for the usual statements at the cursor; Variables inserts a variable of the block.")
             .note("Lines with an error have a red number; point at it for the message. The inspector lists all of them.")
             .note("With monitoring on, the values of the variables on each line are shown beside it.")
+            .note("Double-click the name in a call to open its FC or FB: `\"Scale\"(…)`. On an instance, `\"Pump_DB\"(…)` or `#pump(…)`, its FB opens.")
             .note("F1 on a word opens its topic: a keyword, function, type, variable or block.")
             .see(&[ST, "IF", OPERATORS, CONVERSIONS, "TON"]),
         Topic::new(TAGS, "PLC tags", g)
@@ -1325,11 +1337,13 @@ fn ide_topics() -> Vec<Topic> {
             .text("F5 compiles the program and runs it inside the IDE, in real time. The panel on the right has the inputs to operate and shows the outputs.")
             .note("After a change, Download loads the new program; the inputs keep their state.")
             .note("A fault (division by zero, an array index outside its limits, a cycle that takes too long) stops the PLC and leads to the network or line.")
-            .note("Encoders, steppers, NeoPixels, serial ports, web, OPC UA and Modbus servers are simulated too; Profinet is not.")
+            .note("Encoders, steppers, NeoPixels, serial ports, web, OPC UA and Modbus servers are simulated too; Profinet is not. Modbus and EtherNet/IP clients really connect, from this computer.")
             .see(&[WATCH, TREND, DEVICE]),
         Topic::new(DEVICE, "Device panel", g)
             .text("Connects to the PLC: a Raspberry Pi over the network (port 7878), a Pico over USB. Then Download loads the program and Run starts it.")
             .note("The device keeps the program, and after a power cut comes back in RUN or STOP as it was.")
+            .note("A Raspberry Pi (runtime v0.14 or newer) also keeps the project itself. Upload from Pi opens it on any computer: first connect from a project for a Raspberry Pi, with its address.")
+            .note("Anyone who can reach the Pi over the network can read that project. Passwords (OPC UA, Wi-Fi) and the web page's PinCode are therefore left out and must be typed again after an upload, but not one written in the program's code or in a comment.")
             .note("When the device runs this project's program, the editors, watch tables and trends show its values.")
             .note("Update runtime… installs a newer firmware or runtime (from v0.4.0 on; for an older Pico, hold BOOTSEL while plugging it in).")
             .note("On Linux, your user must be in the `dialout` group for a Pico.")

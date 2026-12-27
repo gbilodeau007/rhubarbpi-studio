@@ -5,6 +5,7 @@
 //! select an element and press Enter, and a text field opens over it with suggestions.
 
 use super::EditCtx;
+use crate::complete::{self, Suggestion};
 use crate::online::LiveValue;
 use crate::style::{palette, Palette};
 use egui::{Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Vec2};
@@ -20,6 +21,13 @@ const RAIL: f32 = 38.0;
 const PAD: f32 = 14.0;
 const CHAR_W: f32 = 7.6;
 const BOX_W: f32 = 110.0;
+/// Least width of a box that calls an FC, an FB or a technology object.
+const CALL_W: f32 = 180.0;
+/// Width of a character of a pin's name, a little over the average.
+const PIN_CHAR_W: f32 = 6.8;
+/// Room for the operands beside a box.
+const SIDE_MIN: f32 = 36.0;
+const SIDE_MAX: f32 = 640.0;
 const PIN_DY: f32 = 20.0;
 const LEFT: f32 = 18.0;
 const EMPTY_WIRE: f32 = 60.0;
@@ -108,8 +116,8 @@ fn box_geom(b: &FuncBox, lab: Lab) -> BoxGeom {
     let side = |dir| {
         b.pins.iter().filter(|p| p.dir == dir).map(|p| text_w(&lab(&p.operand))).fold(0.0, f32::max) + 24.0
     };
-    let lm = side(PinDir::In).clamp(36.0, 280.0);
-    let rm = side(PinDir::Out).clamp(36.0, 280.0);
+    let lm = side(PinDir::In).clamp(SIDE_MIN, SIDE_MAX);
+    let rm = side(PinDir::Out).clamp(SIDE_MIN, SIDE_MAX);
     let ins = b.pins.iter().filter(|p| p.dir == PinDir::In).count();
     let outs = b.pins.len() - ins;
     let body_h = 26.0 + ins.max(outs) as f32 * PIN_DY + 4.0;
@@ -125,8 +133,7 @@ fn measure(e: &LadElem, lab: Lab) -> Vec2 {
         LadElem::Coil { operand, .. } => Vec2::new((text_w(&lab(operand)) + 20.0).max(84.0), ELEM_H),
         LadElem::Box(b) => {
             let g = box_geom(b, lab);
-            let title_w = text_w(&b.kind.title()).max(text_w(&b.instance)) + 20.0;
-            Vec2::new(g.lm + BOX_W.max(title_w) + g.rm, g.h)
+            Vec2::new(g.lm + box_body_w(b) + g.rm, g.h)
         }
         LadElem::Parallel(branches) => {
             let sizes: Vec<Vec2> = branches.iter().map(|b| measure_series(b, lab)).collect();
@@ -142,8 +149,12 @@ fn measure_series(s: &[LadElem], lab: Lab) -> Vec2 {
     s.iter().map(|e| measure(e, lab)).fold(Vec2::new(0.0, ELEM_H), |acc, v| Vec2::new(acc.x + v.x, acc.y.max(v.y)))
 }
 
+/// Width of a box: its title, its instance above it, and the names of an input and an
+/// output side by side all fit.
 fn box_body_w(b: &FuncBox) -> f32 {
-    BOX_W.max(text_w(&b.kind.title()).max(text_w(&b.instance)) + 20.0)
+    let least = if matches!(b.kind, BoxKind::Call(_) | BoxKind::Tpo(_)) { CALL_W } else { BOX_W };
+    let names = |dir| b.pins.iter().filter(|p| p.dir == dir).map(|p| p.name.chars().count()).max().unwrap_or(0) as f32 * PIN_CHAR_W;
+    least.max(text_w(&b.kind.title()).max(text_w(&b.instance)) + 20.0).max(names(PinDir::In) + names(PinDir::Out) + 28.0)
 }
 
 // ---- Painting ----------------------------------------------------------------------
@@ -158,6 +169,8 @@ struct Draw<'a> {
     errors: &'a HashMap<(Path, Field), String>,
     hits: Vec<(Rect, Target)>,
     slots: Vec<(Rect, Path, Field)>,
+    /// Call boxes: the FC or FB they call.
+    calls: Vec<(Rect, String)>,
     lab: Lab<'a>,
     /// Online: power after the element at a path, and the value of a Bool operand.
     power: &'a dyn Fn(&[usize]) -> Option<bool>,
@@ -284,6 +297,9 @@ impl Draw<'_> {
                 self.hits.push((rect, Target::Elem(path.clone())));
                 let g = box_geom(b, self.lab);
                 let body = Rect::from_min_size(Pos2::new(rect.left() + g.lm, ry - 12.0), Vec2::new(box_body_w(b), g.body_h));
+                if let BoxKind::Call(name) = &b.kind {
+                    self.calls.push((body, name.clone()));
+                }
                 self.wire_p(rect.left(), body.left(), ry, p_in);
                 self.wire_p(body.right(), rect.right(), ry, p_out);
                 self.painter.rect_filled(body, 3.0, self.pal.box_fill);
@@ -371,6 +387,7 @@ pub fn preview(ui: &mut egui::Ui, net: &Network) {
             errors: &HashMap::new(),
             hits: Vec::new(),
             slots: Vec::new(),
+            calls: Vec::new(),
             lab,
             power: &|_| None,
             truth: &|_| None,
@@ -388,6 +405,16 @@ fn field_mut<'a>(e: &'a mut LadElem, f: &Field) -> Option<&'a mut String> {
         (LadElem::Contact { edge_mem, .. }, Field::EdgeMem) => Some(edge_mem),
         (LadElem::Box(b), Field::Instance) => Some(&mut b.instance),
         (LadElem::Box(b), Field::Pin(k)) => b.pins.get_mut(*k).map(|p| &mut p.operand),
+        _ => None,
+    }
+}
+
+fn field_ref<'a>(e: &'a LadElem, f: &Field) -> Option<&'a str> {
+    match (e, f) {
+        (LadElem::Contact { operand, .. } | LadElem::Coil { operand, .. }, Field::Operand) => Some(operand),
+        (LadElem::Contact { edge_mem, .. }, Field::EdgeMem) => Some(edge_mem),
+        (LadElem::Box(b), Field::Instance) => Some(&b.instance),
+        (LadElem::Box(b), Field::Pin(k)) => b.pins.get(*k).map(|p| p.operand.as_str()),
         _ => None,
     }
 }
@@ -449,32 +476,6 @@ fn operand_errors(p: &Project, code: &CodeBlock) -> Vec<HashMap<(Path, Field), S
             m
         })
         .collect()
-}
-
-/// Names offered while typing an operand.
-fn suggestions(p: &Project, iface: &Interface) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = iface.all().map(|(s, d)| (format!("#{}", d.name), format!("{} · {}", d.data_type, s.label()))).collect();
-    for (_, d) in iface.all() {
-        if let Ok(types::DataType::Named(n)) = d.data_type.parse::<types::DataType>()
-            && let Some(u) = p.udt_by_name(&n) {
-                v.extend(u.members.iter().map(|m| (format!("#{}.{}", d.name, m.name), m.data_type.clone())));
-            }
-    }
-    v.extend(p.tags.iter().map(|t| (format!("\"{}\"", t.name), format!("{} · {}", t.data_type, t.address))));
-    v.extend(plc_core::system::SYSTEM_TAGS.iter().map(|t| (format!("\"{}\"", t.name), format!("{} · system", t.data_type))));
-    for b in &p.blocks {
-        if let BlockKind::Db(db) = &b.kind {
-            match db {
-                DataBlock::Global { .. } | DataBlock::OfType { .. } => {
-                    let what = if let DataBlock::OfType { udt, .. } = db { format!("DB of {udt}") } else { "global DB".into() };
-                    v.push((format!("\"{}\"", b.name), what));
-                    v.extend(p.global_vars(db).unwrap_or_default().iter().map(|d| (format!("\"{}\".{}", b.name, d.name), d.data_type.clone())));
-                }
-                DataBlock::Instance { fb, .. } => v.push((format!("\"{}\"", b.name), format!("instance of {fb}"))),
-            }
-        }
-    }
-    v
 }
 
 /// Brings the pins of call boxes in line with the callees' interfaces, keeping operands.
@@ -584,7 +585,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 if p.block_by_name(c).map(|x| x.block_type()) == Some(BlockType::Fb) {
                     let name = p.free_name(&format!("{c}_DB"));
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None, opcua: None, modbus: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None }));
                     b.instance = format!("\"{name}\"");
                 }
             } else if let Some(ty) = std_type {
@@ -597,7 +598,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 } else {
                     let name = (0..).map(|i| format!("{base}_{i}_DB")).find(|n| p.block_by_name(n).is_none() && p.udt_by_name(n).is_none()).unwrap();
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None, opcua: None, modbus: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None }));
                     b.instance = format!("\"{name}\"");
                 }
             }
@@ -748,7 +749,16 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
     sync_call_pins(p, id);
     let Some(code) = p.block(id).and_then(|b| b.code()) else { return };
     let errors = operand_errors(p, code);
-    let sugg = suggestions(p, &code.interface);
+    // Only worked out while an operand is being edited, from the project as it is now:
+    // the canvas below holds on to the block.
+    let typed = st.editing.as_ref().and_then(|(n, path, field)| {
+        let Body::Lad(networks) = &code.body else { return None };
+        field_ref(networks.get(*n)?.get(path)?, field)
+    });
+    let (found, complete) = typed.map_or((Vec::new(), false), |text| {
+        let names = complete::names(p, &code.interface);
+        (complete::suggest(p, &code.interface, &names, text), complete::is_complete(p, &code.interface, &names, text))
+    });
     let self_name = p.block(id).unwrap().name.clone();
     let callables: Vec<(String, BlockType)> = p
         .blocks
@@ -787,6 +797,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
     let mut new_sel: Option<Option<Sel>> = None;
     let mut start_edit: Option<(usize, Path, Field)> = None;
     let mut stop_edit = false;
+    let mut open_block: Option<String> = None;
 
     egui::ScrollArea::both().id_salt(("lad", id)).auto_shrink([false, false]).show(ui, |ui| {
         let Some(Body::Lad(networks)) = p.block_mut(id).and_then(|b| b.code_mut()).map(|c| &mut c.body) else { return };
@@ -842,6 +853,7 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                     errors: errors.get(ni).unwrap_or(&empty),
                     hits: Vec::new(),
                     slots: Vec::new(),
+            calls: Vec::new(),
                     lab,
                     power: &power,
                     truth: &truth,
@@ -861,7 +873,8 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                     painter.rect_filled(Rect::from_min_size(Pos2::new(end_x, start.y + RAIL - 10.0), Vec2::new(40.0, 20.0)), 3.0, pal.selection);
                 }
                 d.hits.push((rung_rect, Target::Rung));
-                let (hits, slots) = (d.hits, d.slots);
+                let (hits, slots, calls) = (d.hits, d.slots, d.calls);
+                let call_at = |pos: Pos2| calls.iter().find(|(r, _)| r.contains(pos)).map(|(_, name)| name);
 
                 // Interaction.
                 let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
@@ -876,19 +889,25 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                         stop_edit = true;
                     }
                 if resp.double_clicked()
-                    && let Some(pos) = pointer
-                        && let Some((_, path, field)) = slots.iter().find(|(r, _, _)| r.contains(pos)) {
+                    && let Some(pos) = pointer {
+                        if let Some((_, path, field)) = slots.iter().find(|(r, _, _)| r.contains(pos)) {
                             start_edit = Some((ni, path.clone(), field.clone()));
+                        } else if let Some(name) = call_at(pos) {
+                            open_block = Some(name.clone());
                         }
+                    }
                 let mut resp = resp;
-                if let Some(pos) = resp.hover_pos()
-                    && let Some((_, path, field)) = slots.iter().find(|(r, _, _)| r.contains(pos)) {
+                if let Some(pos) = resp.hover_pos() {
+                    if let Some((_, path, field)) = slots.iter().find(|(r, _, _)| r.contains(pos)) {
                         let msg = errors.get(ni).and_then(|m| m.get(&(path.clone(), field.clone())));
                         resp = match msg {
                             Some(m) => resp.on_hover_text(RichText::new(m).color(pal.error)),
                             None => resp.on_hover_text("Double-click to edit"),
                         };
+                    } else if let Some(name) = call_at(pos) {
+                        resp = resp.on_hover_text(format!("Double-click to open \"{name}\""));
                     }
+                }
                 resp.context_menu(|ui| {
                     if let Some(a) = context_menu(ui, net.get(path_of(st.sel.as_ref(), ni)).cloned()) {
                         action = Some(a);
@@ -911,21 +930,34 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
                                     TextEdit::singleline(text)
                                         .id_salt(("lad_operand", id, ni, &path, &field))
                                         .font(FontId::monospace(13.0))
+                                        // Tab is for the suggestions.
+                                        .lock_focus(true)
                                         .hint_text(PLACEHOLDER),
                                 );
                                 if !st.edit_focus_requested {
                                     edit.request_focus();
                                     st.edit_focus_requested = true;
                                 }
-                                let picked = suggestion_popup(ui, r, text, &sugg, &mut st.popup_rect);
-                                let tab = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
-                                if let Some(s) = picked.or_else(|| tab.then(|| first_match(text, &sugg)).flatten()) {
-                                    *text = s;
-                                    stop_edit = true;
-                                }
+                                let picked = suggestion_popup(ui, r, &found, &mut st.popup_rect);
+                                let (tab, enter, escape) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Tab), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
                                 let over_popup = ui.ctx().pointer_hover_pos().is_some_and(|p| st.popup_rect.is_some_and(|r| r.contains(p)));
-                                if edit.lost_focus() && !over_popup {
+                                // Tab takes the first suggestion, unless what is there is complete.
+                                let first = found.first().filter(|_| tab && !edit.changed() && !complete);
+                                if let Some(s) = picked.or_else(|| first.cloned()) {
+                                    *text = s.text;
+                                    if s.more {
+                                        // A structure or array: go on with what is in it.
+                                        edit.request_focus();
+                                        cursor_to_end(ui.ctx(), edit.id, text);
+                                        ui.ctx().request_repaint();
+                                    } else {
+                                        stop_edit = true;
+                                    }
+                                } else if tab || enter || escape {
                                     stop_edit = true;
+                                } else if edit.lost_focus() {
+                                    // Scrolling in the suggestions leaves the field open.
+                                    if over_popup { edit.request_focus() } else { stop_edit = true }
                                 }
                             }
                             _ => stop_edit = true,
@@ -944,6 +976,9 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, st: &mut LadderState, ct
         }
     });
 
+    if let Some(name) = open_block {
+        super::open_block(p, &name, ctx);
+    }
     if stop_edit {
         st.editing = None;
         st.popup_rect = None;
@@ -1008,39 +1043,42 @@ fn context_menu(ui: &mut egui::Ui, selected: Option<LadElem>) -> Option<Action> 
     act
 }
 
-fn suggestion_popup(ui: &egui::Ui, at: Rect, text: &str, sugg: &[(String, String)], popup_rect: &mut Option<Rect>) -> Option<String> {
-    let needle = text.trim().trim_start_matches(['#', '"']).to_ascii_lowercase();
-    let matches: Vec<&(String, String)> = sugg
-        .iter()
-        .filter(|(s, _)| *s != text && (needle.is_empty() || s.to_ascii_lowercase().contains(&needle)))
-        .take(10)
-        .collect();
-    if matches.is_empty() {
+/// Lists `found` under the operand field; returns the one clicked.
+fn suggestion_popup(ui: &egui::Ui, at: Rect, found: &[Suggestion], popup_rect: &mut Option<Rect>) -> Option<Suggestion> {
+    /// Entries drawn: more than anyone scrolls through, few enough to stay quick.
+    const SHOWN: usize = 200;
+    if found.is_empty() {
         *popup_rect = None;
         return None;
     }
     let mut picked = None;
     let area = egui::Area::new(egui::Id::unique("lad_suggest")).order(egui::Order::Foreground).fixed_pos(at.left_bottom()).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            for (s, info) in matches {
-                let r = ui.horizontal(|ui| {
-                    let b = ui.selectable_label(false, RichText::new(s).monospace());
-                    ui.label(RichText::new(info).weak().small());
-                    b
-                });
-                if r.inner.clicked() {
-                    picked = Some(s.clone());
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for s in found.iter().take(SHOWN) {
+                    let r = ui.horizontal(|ui| {
+                        let b = ui.selectable_label(false, RichText::new(&s.text).monospace());
+                        ui.label(RichText::new(if s.more { format!("{} …", s.info) } else { s.info.clone() }).weak().small());
+                        b
+                    });
+                    if r.inner.clicked() {
+                        picked = Some(s.clone());
+                    }
                 }
-            }
+            });
         });
     });
     *popup_rect = Some(area.response.rect);
     picked
 }
 
-fn first_match(text: &str, sugg: &[(String, String)]) -> Option<String> {
-    let needle = text.trim().trim_start_matches(['#', '"']).to_ascii_lowercase();
-    sugg.iter().find(|(s, _)| s.to_ascii_lowercase().contains(&needle)).map(|(s, _)| s.clone())
+/// Puts the cursor of the text field `id` at the end of its text.
+fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut state) = TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+    }
 }
 
 fn begin_edit(st: &mut LadderState, e: (usize, Path, Field)) {
@@ -1266,5 +1304,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Draws the editor in a window without a screen, with these events.
+    fn frame(ctx: &egui::Context, time: f64, p: &mut Project, id: Id, st: &mut LadderState, events: Vec<egui::Event>) -> Option<crate::app::Tab> {
+        let mut ec = EditCtx::new(&[]);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show(ui, p, id, st, &mut ec));
+        out.textures_delta.clear();
+        ec.open
+    }
+
+    fn double_click(ctx: &egui::Context, time: f64, p: &mut Project, id: Id, st: &mut LadderState, pos: Pos2) -> Option<crate::app::Tab> {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut open = frame(ctx, time, p, id, st, vec![egui::Event::PointerMoved(pos)]);
+        for (i, pressed) in [true, false, true, false].into_iter().enumerate() {
+            open = frame(ctx, time + 0.03 * (i + 1) as f64, p, id, st, vec![button(pressed)]).or(open);
+        }
+        open
+    }
+
+    #[test]
+    fn double_click_on_a_call_opens_its_block() {
+        let mut p = example_project();
+        let id = main_id(&p);
+        let fb = p.block_by_name("Conveyor").unwrap().id;
+        let (ctx, mut st) = (egui::Context::default(), LadderState::default());
+        for t in 0..3 {
+            frame(&ctx, t as f64, &mut p, id, &mut st, vec![]);
+        }
+        // Down the middle of the first network, which holds the call.
+        let mut opened = None;
+        let mut t = 10.0;
+        'search: for x in (100..500).step_by(50) {
+            for y in (100..260).step_by(12) {
+                opened = double_click(&ctx, t, &mut p, id, &mut st, Pos2::new(x as f32, y as f32));
+                t += 5.0;
+                if opened.is_some() {
+                    break 'search;
+                }
+            }
+        }
+        assert_eq!(opened, Some(crate::app::Tab::Block(fb)));
+        assert_eq!(st.editing, None);
+    }
+
+    fn key(key: Key) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec()
+    }
+
+    #[test]
+    fn tab_goes_down_through_structures() {
+        let mut p = example_project();
+        let mut udt = |name: &str, member: &str, ty: &str| {
+            let id = p.add_udt(name);
+            p.udt_mut(id).unwrap().members = vec![VarDecl::new("other", "Int"), VarDecl::new(member, ty)];
+        };
+        udt("Inner", "ready", "Bool");
+        udt("Outer", "inner", "\"Inner\"");
+        p.add_block("Deep", 60, BlockKind::Db(DataBlock::of_type("Outer")));
+        let id = main_id(&p);
+        let (ctx, mut st) = (egui::Context::default(), LadderState::default());
+        let at = Sel { net: 2, target: Target::Rung };
+        st.sel = Some(at);
+        apply(&mut p, id, &mut st, Action::Insert(Template::Contact(ContactKind::No)), &mut EditCtx::new(&[]));
+        let (net, path, _) = st.editing.clone().unwrap();
+        let operand = |p: &Project| match networks(p, id)[net].get(&path) {
+            Some(LadElem::Contact { operand, .. }) => operand.clone(),
+            _ => panic!(),
+        };
+        let mut t = 0.0;
+        let mut step = |p: &mut Project, st: &mut LadderState, events: Vec<egui::Event>| {
+            for e in [events, vec![], vec![]] {
+                t += 0.1;
+                frame(&ctx, t, p, id, st, e);
+            }
+        };
+        let text = |s: &str| vec![egui::Event::Text(s.into())];
+        step(&mut p, &mut st, vec![]);
+        step(&mut p, &mut st, text("deep"));
+        step(&mut p, &mut st, key(Key::Tab));
+        assert_eq!(operand(&p), "\"Deep\"");
+        assert!(st.editing.is_some(), "a DB has members to go on with");
+        // The cursor is at the end, and the field still has the focus.
+        step(&mut p, &mut st, text(".in"));
+        step(&mut p, &mut st, key(Key::Tab));
+        assert_eq!(operand(&p), "\"Deep\".inner");
+        step(&mut p, &mut st, text(".re"));
+        step(&mut p, &mut st, key(Key::Tab));
+        assert_eq!(operand(&p), "\"Deep\".inner.ready");
+        assert!(st.editing.is_none(), "a Bool is the end");
+    }
+
+    #[test]
+    fn enter_and_tab_accept_a_whole_structure() {
+        for k in [Key::Enter, Key::Tab] {
+            let mut p = example_project();
+            let id = main_id(&p);
+            let (ctx, mut st) = (egui::Context::default(), LadderState::default());
+            st.sel = Some(Sel { net: 2, target: Target::Rung });
+            apply(&mut p, id, &mut st, Action::Insert(Template::Contact(ContactKind::No)), &mut EditCtx::new(&[]));
+            let (net, path, _) = st.editing.clone().unwrap();
+            for (i, e) in [vec![], vec![egui::Event::Text("\"Data\"".into())], vec![], key(k), vec![]].into_iter().enumerate() {
+                frame(&ctx, i as f64 * 0.1, &mut p, id, &mut st, e);
+            }
+            let Some(LadElem::Contact { operand, .. }) = networks(&p, id)[net].get(&path) else { panic!() };
+            assert_eq!(operand, "\"Data\"");
+            assert!(st.editing.is_none(), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn call_boxes_have_room_for_names_and_operands() {
+        let pin = |name: &str, dir, operand: &str| BoxPin { name: name.into(), dir, operand: operand.into() };
+        let mut b = FuncBox::new(BoxKind::Call("Pump".into()));
+        assert_eq!(box_body_w(&b), CALL_W);
+        b.pins = vec![pin("Maximum_Speed_Setpoint", PinDir::In, "\"Plant\".line[2].motor.speed.high_limit"), pin("Actual_Speed_Feedback", PinDir::Out, "")];
+        assert!(box_body_w(&b) > 43.0 * PIN_CHAR_W, "both names fit side by side");
+        assert!(box_geom(&b, &offline_label).lm > text_w(&b.pins[0].operand));
+        // Other boxes keep their size.
+        assert_eq!(box_body_w(&FuncBox::new(BoxKind::Move)), BOX_W);
     }
 }

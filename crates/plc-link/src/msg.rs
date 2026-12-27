@@ -56,6 +56,14 @@ pub enum Request {
     /// The state of each Profinet IO device of the loaded program (runtime 0.9.1 or
     /// newer; older ones answer "bad request").
     ProfinetStatus,
+    /// Starts sending the project the loaded program was made from, for the device to
+    /// keep (Raspberry Pi, runtime 0.14 or newer; older ones answer "bad request").
+    SourceBegin { size: u32 },
+    SourceChunk { offset: u32, data: Vec<u8> },
+    /// Stores it with the program that has this checksum, which must be the loaded one.
+    SourceEnd { program: u32 },
+    /// Reads the stored project from `offset`; answered with [`Response::Source`].
+    ReadSource { offset: u32 },
 }
 
 /// What a Profinet IO device is doing, as [`PnDeviceStatus::state`].
@@ -168,6 +176,9 @@ pub enum Response {
     Samples(Samples),
     /// Profinet IO devices (empty when the program has none).
     Profinet(Vec<PnDeviceStatus>),
+    /// A piece of the stored project, its full size (0: none is stored) and the checksum
+    /// of the program it belongs to.
+    Source { program: u32, size: u32, data: Vec<u8> },
 }
 
 fn opt_str(w: &mut Writer, s: Option<&str>) {
@@ -249,6 +260,23 @@ impl Request {
             }
             Request::FirmwareEnd => w.u8(19),
             Request::ProfinetStatus => w.u8(20),
+            Request::SourceBegin { size } => {
+                w.u8(21);
+                w.u32(*size);
+            }
+            Request::SourceChunk { offset, data } => {
+                w.u8(22);
+                w.u32(*offset);
+                w.bytes(data);
+            }
+            Request::SourceEnd { program } => {
+                w.u8(23);
+                w.u32(*program);
+            }
+            Request::ReadSource { offset } => {
+                w.u8(24);
+                w.u32(*offset);
+            }
         }
         w.buf
     }
@@ -288,6 +316,10 @@ impl Request {
             18 => Request::FirmwareChunk { offset: r.u32()?, data: r.bytes()?.to_vec() },
             19 => Request::FirmwareEnd,
             20 => Request::ProfinetStatus,
+            21 => Request::SourceBegin { size: r.u32()? },
+            22 => Request::SourceChunk { offset: r.u32()?, data: r.bytes()?.to_vec() },
+            23 => Request::SourceEnd { program: r.u32()? },
+            24 => Request::ReadSource { offset: r.u32()? },
             _ => return Err(ImageError::BadValue("request")),
         };
         Ok((seq, req))
@@ -366,6 +398,12 @@ impl Response {
                     w.u32(d.tx_frames);
                 }
             }
+            Response::Source { program, size, data } => {
+                w.u8(7);
+                w.u32(*program);
+                w.u32(*size);
+                w.bytes(data);
+            }
         }
         w.buf
     }
@@ -427,6 +465,7 @@ impl Response {
                 }
                 Response::Profinet(list)
             }
+            7 => Response::Source { program: r.u32()?, size: r.u32()?, data: r.bytes()?.to_vec() },
             _ => return Err(ImageError::BadValue("response")),
         };
         Ok((seq, resp))

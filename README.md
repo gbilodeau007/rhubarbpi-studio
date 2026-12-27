@@ -117,6 +117,15 @@ in the state it was left in (RUN or STOP). Open **🔗 Device** in the toolbar, 
 the Pico's USB port, then **Connect**, **Download** and **Run**.
 The panel shows RUN/STOP, cycle times, faults, and whether the device runs the same program as the project.
 
+A download to a Raspberry Pi also stores the project itself on the Pi (runtime v0.14.0 or newer), so it can be read back
+on another computer: make or open a project for a Raspberry Pi, connect to the Pi, and choose **📂 Upload from Pi**. The PLC keeps running.
+
+- The Pi's port 7878 has no login: **anyone on that network can read the stored project**, as they can already load or stop its program.
+- For that reason, the OPC UA and Wi-Fi passwords and the web page's PinCode are not stored. After an upload the IDE lists
+  what to type again, and the project doesn't compile without them (except the Wi-Fi password, which a Pi doesn't use).
+  A password written in the program's code or in a comment is stored with it.
+- With an older runtime the download works as before, without the project. A download from an older IDE removes the stored one.
+
 When the device runs this project's program, the IDE goes online with it (the status bar says
 **● Online: device …**). The editors show power flow and values, and watch tables and trends work
 on the device just as they do on the simulator. Otherwise, a running simulation is the online source.
@@ -159,8 +168,8 @@ Without root, the program is stored in `~/.local/share/plc-runtime`. The user ne
 kept as it is) and restarts the service, so a running PLC program restarts too. Other options given with it, such as
 `--name "Pump station 1"`, go to the service.
 
-**Operational panel (runtime v0.13.0 or newer).** The runtime has a panel for the Pi's own screen: PLC name, address and type, the name of the
-loaded program, RUN and STOP, and the runtime's messages (newest first). It is part of `plc-runtime`, so it is loaded,
+**Operational panel (runtime v0.13.0 or newer).** The runtime has a panel for the Pi's own screen: PLC name, address and type, the version of the
+runtime (v0.14.0 or newer), the name of the loaded program, RUN and STOP, and the runtime's messages (newest first). It is part of `plc-runtime`, so it is loaded,
 updated and started with it. After `--install`, it opens in a window when the Pi's desktop starts, and from the menu
 as **RhubarbPi panel**; this needs Chromium (part of Raspberry Pi OS with desktop) or another browser.
 
@@ -238,12 +247,13 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   value in the DB, and Retain keeps the whole DB over a warm restart.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
-  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, PROFINET and EtherNet/IP, are listed greyed out).
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, the PROFINET device and the EtherNet/IP adapter, are listed greyed out).
   - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
-  - Operands are edited in place, with suggestions.
+  - Operands are edited in place, with suggestions that go on after every `.` and `[`: through structures, DBs, block instances and arrays, at any depth.
+  - Double-click a call box to open its FC or FB.
   - Inserting a timer creates its instance DB, or a static multi-instance when the timer is inside an FB.
   - Call boxes follow changes to the called block's interface.
-- **ST/SCL editor:** syntax highlighting, line numbers, errors marked per line, and snippets.
+- **ST/SCL editor:** syntax highlighting, line numbers, errors marked per line, and snippets. Double-click the name in a call to open its FC or FB (for an instance, its FB).
 - **Device configuration:** a GPIO table for each board (Pi 4/5/Zero 2 W, Pico/Pico W/Pico 2/Pico 2 W).
   - Pins map to digital in/out, analog in, PWM or servo output, with pull-up/down and invert options.
   - Encoders (A/B) and steppers (STEP/DIR) take two pins; the second is picked on the first pin's row.
@@ -409,6 +419,19 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     connection closed, 16#8004 bad answer, 16#8005 host not found), Rounds and Errors. The client reconnects by
     itself. Up to 8 clients per program. Both Modbus objects need a Raspberry Pi with runtime v0.6.0 or newer;
     the Pico can't run them.
+  - **EtherNet/IP client for Allen-Bradley tags (`TPO_LogixClient`):** reads and writes tags of a Logix controller
+    (ControlLogix, CompactLogix) by name. On its page you set the controller's address and list up to 32 jobs, each
+    reading or writing one AB tag (`Speed`, `Line[2].Motor.Run`, `Program:MainProgram.Count`) from or to a PLC operand:
+    BOOL, SINT, INT, DINT or REAL, or part of an array (up to 100 DINT or REAL, 200 INT, 400 SINT, 3169 BOOL per job).
+    Strings, whole structures and single bits of an integer are not supported. Nothing is configured in Studio 5000, but
+    the tags' External Access must allow it. Slot is the CPU's slot in its rack (0 for a CompactLogix). The jobs run one
+    after the other every Interval ms (or once per rising edge of Req with Interval 0) while the PLC is in RUN and
+    Enable is TRUE; a write job writes in every round. Outputs: Connected, Done, Error, Rounds, Errors, FailedJob (which
+    job failed) and Status (0 OK; low word 1–255 the controller's CIP status, high word its extended status; 16#8001
+    cannot connect, 16#8002 timeout, 16#8003 connection closed, 16#8004 bad answer, 16#8005 host not found, 16#8006
+    session refused, 16#8007 other data type). Up to 8 clients per program, on a Raspberry Pi only (runtime v0.14.0 or
+    newer; an older one refuses the program). EtherNet/IP has no login: use it on a network you trust. **Not tested with
+    a real controller yet**, only with simulated ones (ours and cpppo); `cargo run -p plc-logix --example logix_sim` starts a simulated one.
   - **Profinet IO (the Pi as IO controller):** the **🌐 Profinet IO** item under the PLC (Raspberry Pi projects
     only) is the hardware configuration for Profinet devices, as in TIA Portal. Install a device's GSDML file
     (or use FieldLink's library and its built-in sample device), add the device from the catalog, give it its
@@ -436,7 +459,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     server's page is served on this computer (http://127.0.0.1, on port 8080 if the object's port can't be used),
     with a link in the simulation panel; so is the OPC UA server (opc.tcp://127.0.0.1:4840/, or 4841–4849), whose
     address the panel shows, and the Modbus server (127.0.0.1:502, or 5020–5029 when 502 needs administrator
-    rights). Modbus clients connect from this computer, so a simulated client can already talk to the real device.
+    rights). Modbus and EtherNet/IP clients connect from this computer, so a simulated client can already talk to (and write to) the real device.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
@@ -483,8 +506,8 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
 | Shift+F2 / Shift+F3 | Normally open / closed contact |
 | Shift+F7 | Coil |
 | Shift+F8 | Open a parallel branch around the selection |
-| Enter or F2, double-click | Edit operand |
-| Tab (while editing) | Accept the first suggestion |
+| Enter or F2, double-click | Edit operand (inside a call box, a double-click opens the FC or FB) |
+| Tab (while editing) | Accept the first suggestion, or what is there if it is a complete name |
 | Del | Delete the selection |
 | ← → | Previous / next element |
 
@@ -571,9 +594,12 @@ crates/
     stdfb.rs     TON/TOF/TP, CTU/CTD/CTUD, R_TRIG/F_TRIG
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
+    logix.rs     TPO_LogixClient: the block, CIP requests for its jobs, answers into memory
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
     profinet.rs  Profinet devices in the program image, and copying their IO data to and from %I/%Q
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
+  plc-logix/  EtherNet/IP transport: sessions and the client threads (Pi runtime and simulator), and a simulated
+              Logix controller for tests
   plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
   plc-commtest/  CommTest, the standalone Modbus TCP, OPC UA and Profinet test tool (values.rs: word orders and
               formats, mbproto.rs: requests and answers, modbus.rs, opcua.rs and profinet.rs: the tabs, log.rs: the

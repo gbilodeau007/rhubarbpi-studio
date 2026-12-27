@@ -44,8 +44,11 @@ pub const MAX_OPCUA_TAGS: usize = 1000;
 /// Most Modbus client objects in a program, and jobs in one.
 pub const MAX_MODBUS_CLIENTS: usize = 8;
 pub const MAX_MODBUS_JOBS: usize = 32;
+/// Most EtherNet/IP client objects in a program, and jobs in one.
+pub const MAX_LOGIX_CLIENTS: usize = 8;
+pub const MAX_LOGIX_JOBS: usize = 32;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient"];
 
 struct Checker<'a> {
     p: &'a Project,
@@ -379,6 +382,66 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The settings and jobs of a TPO_LogixClient.
+    fn logix_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::LogixSettings>) {
+        use crate::logix::{parse_tag, Segment};
+        use crate::project::LogixType;
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot run an EtherNet/IP client; it needs a Raspberry Pi", dev.label()));
+        }
+        let clients = self.p.logix_clients();
+        if clients.len() > MAX_LOGIX_CLIENTS && clients.iter().position(|c| c.id == b.id) == Some(MAX_LOGIX_CLIENTS) {
+            self.err(loc.clone(), "", format!("a program can have at most {MAX_LOGIX_CLIENTS} EtherNet/IP clients"));
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        type Rule = (&'static str, fn(i64) -> bool, &'static str);
+        let checks: [Rule; 4] = [
+            ("Port", |v| (1..=65535).contains(&v), "must be 1 to 65535"),
+            ("Slot", |v| (-1..=16).contains(&v), "must be 0 to 16, or -1 for a device without a rack"),
+            ("Interval", |v| (0..=3_600_000).contains(&v), "must be 0 (on Req) to 3600000 ms"),
+            ("Timeout", |v| (10..=60_000).contains(&v), "must be 10 to 60000 ms"),
+        ];
+        for (name, ok, msg) in checks {
+            if !int(name).is_some_and(ok) {
+                self.err(loc.clone(), name, msg);
+            }
+        }
+        let empty = crate::project::LogixSettings::default();
+        let cfg = cfg.unwrap_or(&empty);
+        let host = cfg.host.trim();
+        if host.is_empty() {
+            self.err(loc.clone(), "Controller", "set the controller's IP address or host name on the object's page");
+        } else if host.contains(|c: char| c.is_whitespace() || c == '/' || c == ':') {
+            self.err(loc.clone(), "Controller", format!("\"{host}\" is not an IP address or host name (set the port in Port)"));
+        }
+        if cfg.jobs.is_empty() {
+            self.warn(loc.clone(), "", "no jobs yet; add them on the object's page");
+        }
+        if cfg.jobs.len() > MAX_LOGIX_JOBS {
+            self.err(loc.clone(), "", format!("{} jobs; a client runs at most {MAX_LOGIX_JOBS}", cfg.jobs.len()));
+        }
+        for (i, j) in cfg.jobs.iter().enumerate() {
+            let detail = format!("job {}", i + 1);
+            match parse_tag(&j.tag) {
+                Err(e) => self.err(loc.clone(), &detail, e),
+                Ok(t) => {
+                    let indexes = t.iter().rev().take_while(|s| matches!(s, Segment::Index(_))).count();
+                    if j.data_type == LogixType::Bool && indexes > 1 {
+                        self.err(loc.clone(), &detail, "a BOOL array has one index");
+                    }
+                }
+            }
+            if j.operand.trim().is_empty() {
+                self.err(loc.clone(), &detail, "no operand");
+            }
+            let max = j.data_type.max_count();
+            if j.count == 0 || j.count > max {
+                self.err(loc.clone(), &detail, format!("count must be 1 to {max} for {}", j.data_type.label()));
+            }
+        }
+    }
+
     /// The settings of a TPO_Serial.
     fn serial_object(&mut self, b: &Block, loc: &Location) {
         let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
@@ -621,7 +684,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
-            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus, logix }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -669,6 +732,11 @@ impl<'a> Checker<'a> {
                     self.modbus_client_object(b, &loc, modbus.as_ref());
                 } else if modbus.is_some() {
                     self.err(loc.clone(), "", "only a Modbus client has Modbus jobs");
+                }
+                if tpo == Some(crate::tpo::TpoType::LogixClient) {
+                    self.logix_object(b, &loc, logix.as_ref());
+                } else if logix.is_some() {
+                    self.err(loc.clone(), "", "only an EtherNet/IP client has AB tags");
                 }
             }
             BlockKind::Ob { event, code } => {

@@ -139,8 +139,8 @@ impl Sim {
                 .collect();
             s.web = image.web.map(crate::sim_web::SimWeb::start);
             s.opcua = image.opcua.map(|o| crate::sim_opcua::SimOpcUa::start(o, &project.name));
-            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() {
-                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients));
+            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() {
+                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients));
             }
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
@@ -483,10 +483,10 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                 }
             });
         }
-        for (i, c) in m.clients.iter().enumerate() {
+        for c in &m.clients {
             let last = c.last.lock().map(|s| s.clone()).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("🔗 Modbus client {} → {}:", i + 1, c.host)).on_hover_text("The simulation connects from this computer, so the server must be reachable from here.");
+                ui.label(format!("🔗 {} → {}:", c.what, c.host)).on_hover_text("The simulation connects from this computer, so the other device must be reachable from here.");
                 ui.label(RichText::new(last).weak());
             });
         }

@@ -48,6 +48,9 @@ Instead of running the PLC:
 
 static START: OnceLock<Instant> = OnceLock::new();
 
+/// Version of this runtime, as the IDE and the operational panel show it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn clock() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
@@ -70,6 +73,10 @@ impl Files {
     }
     fn run_flag(&self) -> PathBuf {
         self.dir.join("run")
+    }
+    /// The project the program was made from: the program's checksum, then the project.
+    fn source(&self) -> PathBuf {
+        self.dir.join("project.src")
     }
     fn write_atomic(&self, path: &PathBuf, data: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
@@ -101,6 +108,22 @@ impl Storage for Files {
         if let Err(e) = r {
             log(&format!("cannot store the RUN flag: {e}"));
         }
+    }
+    fn max_source(&self) -> u32 {
+        16 * 1024 * 1024
+    }
+    fn load_source(&mut self) -> Option<(u32, Vec<u8>)> {
+        let mut data = std::fs::read(self.source()).ok()?;
+        let id = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+        data.drain(..4);
+        Some((id, data))
+    }
+    fn save_source(&mut self, program: u32, source: &[u8]) -> Result<(), String> {
+        let data = [&program.to_le_bytes(), source].concat();
+        self.write_atomic(&self.source(), &data).map_err(|e| format!("{}: {e}", self.source().display()))
+    }
+    fn erase_source(&mut self) {
+        let _ = std::fs::remove_file(self.source());
     }
 }
 
@@ -580,7 +603,7 @@ fn is_root() -> bool {
 fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     let cfg = Config {
         family: Family::RaspberryPi,
-        runtime: format!("RhubarbPi Studio runtime {} for Raspberry Pi", env!("CARGO_PKG_VERSION")),
+        runtime: format!("RhubarbPi Studio runtime {} for Raspberry Pi", VERSION),
         max_image: 16 * 1024 * 1024,
         max_mem: 64 * 1024 * 1024,
         clock,
@@ -609,6 +632,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     {
         let (server, bind) = (server.clone(), args.bind.clone());
         std::thread::Builder::new().name("modbus".into()).spawn(move || modbus(server, bind))?;
+    }
+    {
+        let server = server.clone();
+        std::thread::Builder::new().name("logix".into()).spawn(move || logix(server))?;
     }
     {
         let server = server.clone();
@@ -973,7 +1000,7 @@ fn profinet_controller<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Fil
     }
 }
 
-/// The PLC as the Modbus threads reach it: the memory of one program, between cycles.
+/// The PLC as the Modbus and EtherNet/IP threads reach it: the memory of one program, between cycles.
 struct PiPlc<G: Gpio> {
     server: Arc<Mutex<Server<G, Files>>>,
     /// The program's image checksum: once it is replaced, requests get no PLC.
@@ -1054,6 +1081,33 @@ fn modbus<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: 
             let up = listening.is_some() && ip.is_some();
             let cfg = cfg.clone();
             server.lock().unwrap().with_memory(id, |mem, _| plc_vm::modbus::server_network(mem, &cfg, up, ip.map_or(0, u32::from)));
+        }
+    }
+}
+
+/// Runs the EtherNet/IP clients of the loaded program, restarted for each new program.
+fn logix<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
+    let mut current: Option<u32> = None;
+    let mut clients: Vec<plc_logix::Client> = Vec::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let (id, wanted) = match server.lock().unwrap().logix() {
+            Some((id, _)) if Some(id) == current => continue,
+            Some((id, c)) => (Some(id), c.to_vec()),
+            None => (None, Vec::new()),
+        };
+        // Not under the lock: the threads need it to finish.
+        if !clients.is_empty() {
+            clients.clear();
+            log("EtherNet/IP clients stopped (program replaced)");
+        }
+        current = id;
+        let Some(id) = id else { continue };
+        for (i, c) in wanted.into_iter().enumerate() {
+            let what = format!("EtherNet/IP client {} ({}, {} jobs)", i + 1, c.host, c.jobs.len());
+            log(&format!("{what} started"));
+            let line: plc_modbus::Log = Arc::new(move |m: &str| log(&format!("{what}: {m}")));
+            clients.push(plc_logix::Client::start(c, PiPlc { server: server.clone(), id }, line));
         }
     }
 }

@@ -48,6 +48,16 @@ pub fn modbus_problem(info: &DeviceInfo) -> Option<String> {
     })
 }
 
+/// Why a device can't run a program's EtherNet/IP clients, if it can't: a Pico.
+pub fn logix_problem(info: &DeviceInfo) -> Option<String> {
+    (info.family == 1).then(|| {
+        format!(
+            "This program has an EtherNet/IP client (TPO_LogixClient), which runs only on a Raspberry Pi; the device is a Pico ({}).",
+            info.runtime
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tcp { host: String, port: u16 },
@@ -67,7 +77,10 @@ enum Cmd {
     Connect(Target),
     Disconnect,
     /// Image bytes, and whether to start (cold) afterwards.
-    Download(Vec<u8>, bool),
+    /// The project comes along for a Raspberry Pi to keep.
+    Download { image: Vec<u8>, source: Option<Vec<u8>>, start: bool },
+    /// Reads the project stored on the device.
+    Upload,
     Start(bool),
     Stop,
     /// A watch table "modify": bit address, type, raw value, and the operand for messages.
@@ -103,6 +116,8 @@ pub struct LinkState {
     pub write_error: Option<String>,
     /// The Profinet IO devices' states, while a Raspberry Pi with a program is connected.
     pub profinet: Option<PnOnline>,
+    /// A project read from the device and not yet taken by the UI.
+    pub uploaded: Option<Vec<u8>>,
 }
 
 /// What the device says about its Profinet IO devices.
@@ -145,8 +160,11 @@ impl DeviceLink {
     pub fn disconnect(&self) {
         self.send(Cmd::Disconnect);
     }
-    pub fn download(&self, image: Vec<u8>, start: bool) {
-        self.send(Cmd::Download(image, start));
+    pub fn download(&self, image: Vec<u8>, source: Option<Vec<u8>>, start: bool) {
+        self.send(Cmd::Download { image, source, start });
+    }
+    pub fn upload(&self) {
+        self.send(Cmd::Upload);
     }
     pub fn start(&self, warm: bool) {
         self.send(Cmd::Start(warm));
@@ -222,6 +240,37 @@ fn connect(t: &Target) -> std::io::Result<(Client<Box<dyn Stream>>, DeviceInfo)>
     Ok((c, info))
 }
 
+const NO_SOURCES: &str = "this runtime can't store projects: update it to 0.14 or newer";
+
+/// Whether an answer means that the runtime is too old to know the request.
+fn unknown_request(e: &str) -> bool {
+    e.starts_with("bad request")
+}
+
+/// Gives the device the project its program was made from. The inner error says why it
+/// doesn't keep it, which is no reason for the download to fail.
+fn store_source<T: Read + Write>(c: &mut Client<T>, program: u32, source: &[u8]) -> std::io::Result<Result<(), String>> {
+    if !crate::firmware::knows_v04_requests(&c.hello()?.runtime) {
+        return Ok(Err(NO_SOURCES.into()));
+    }
+    Ok(c.store_source(program, source)?.map_err(|e| if unknown_request(&e) { NO_SOURCES.into() } else { e }))
+}
+
+/// Reads the project stored on the device.
+fn read_source<T: Read + Write>(c: &mut Client<T>, progress: impl FnMut(usize, usize)) -> std::io::Result<Vec<u8>> {
+    let err = |m: &str| std::io::Error::other(format!("Upload: {m}"));
+    if !crate::firmware::knows_v04_requests(&c.hello()?.runtime) {
+        return Err(err(NO_SOURCES));
+    }
+    match c.read_source(progress) {
+        Ok(Some(source)) => Ok(source),
+        Ok(None) => Err(err("there is no project on the device. It is stored with a download from RhubarbPi Studio 0.14 or newer to a runtime 0.14 or newer")),
+        Err(e) if e.kind() != std::io::ErrorKind::Other => Err(e),
+        Err(e) if unknown_request(&e.to_string()) => Err(err(NO_SOURCES)),
+        Err(e) => Err(err(&e.to_string())),
+    }
+}
+
 /// How often a connected device is asked again for its description.
 const INFO_EVERY: Duration = Duration::from_secs(5);
 
@@ -295,7 +344,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                 log("Disconnected".into());
                 Ok(())
             }
-            Some(Cmd::Download(image, start)) => match &mut client {
+            Some(Cmd::Download { image, source, start }) => match &mut client {
                 None => Err(not_connected()),
                 Some(c) => {
                     set(&mut |s| s.busy = Some(("Downloading".into(), 0.0)));
@@ -307,6 +356,13 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                         log(format!("Downloaded {} bytes", image.len()));
                         // The device forgets what it was recording when the program changes.
                         sampling = None;
+                        if let Some(source) = &source {
+                            // The program is there: it runs with or without its project.
+                            match store_source(c, plc_vm::image::checksum(&image), source)? {
+                                Ok(()) => log("Project stored on the device, without passwords".into()),
+                                Err(e) => log(format!("Project not stored on the device: {e}")),
+                            }
+                        }
                         if start {
                             c.ok(&Request::Start { warm: false })?;
                             log("Started (cold restart)".into());
@@ -326,6 +382,17 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                             ""
                         };
                         std::io::Error::other(format!("Download failed: {e}{hint}"))
+                    })
+                }
+            },
+            Some(Cmd::Upload) => match &mut client {
+                None => Err(not_connected()),
+                Some(c) => {
+                    let r = read_source(c, |done, total| set(&mut |s| s.busy = Some(("Reading the project".into(), done as f32 / total.max(1) as f32))));
+                    set(&mut |s| s.busy = None);
+                    r.map(|source| {
+                        log(format!("Read the project from the device ({} bytes)", source.len()));
+                        set(&mut |s| s.uploaded = Some(source.clone()));
                     })
                 }
             },
@@ -591,6 +658,8 @@ pub fn serial_ports() -> Vec<String> {
 pub enum DeviceAction {
     /// Compile and download; start afterwards if true.
     Download(bool),
+    /// Read the project stored on the device and open it.
+    Upload,
     Close,
     Show(plc_link::FaultInfo),
     /// Pick a firmware file and put it on the device.
@@ -799,6 +868,16 @@ pub fn panel(ui: &mut egui::Ui, link: &DeviceLink, p: &mut Project, local_id: Op
             }
             ui.checkbox(start_after, "then start");
         });
+        if p.device.family() == Family::RaspberryPi {
+            let can = st.busy.is_none() && s.state != PlcState::NoProgram;
+            if ui
+                .add_enabled(can, egui::Button::new("📂 Upload from Pi"))
+                .on_hover_text("Open the project that was stored on the Raspberry Pi with its program. The PLC keeps running. Passwords and PINs are not stored there: they must be typed again.")
+                .clicked()
+            {
+                action = Some(DeviceAction::Upload);
+            }
+        }
     }
     if let Some((what, p)) = &st.busy {
         ui.add(egui::ProgressBar::new(*p).text(format!("{what} {:.0}%", p * 100.0)));
@@ -835,5 +914,76 @@ mod web_tests {
         assert!(opcua_problem(&info("RhubarbPi Studio runtime 0.5.0 for Raspberry Pi", 0)).is_none());
         assert!(modbus_problem(&info("RhubarbPi Studio runtime 0.5.0 for Raspberry Pi Pico (RP2040)", 1)).is_some());
         assert!(modbus_problem(&info("RhubarbPi Studio runtime 0.6.0 for Raspberry Pi", 0)).is_none());
+    }
+
+    /// A device that answers what it is asked at once. An `old` one runs a runtime 0.13:
+    /// it doesn't know the requests about projects.
+    struct Device {
+        old: bool,
+        version: &'static str,
+        asked: Vec<u8>,
+        dec: plc_link::frame::Decoder,
+        out: Vec<u8>,
+        source: Vec<u8>,
+    }
+
+    impl Device {
+        fn new(old: bool, version: &'static str) -> Client<Device> {
+            Client::new(Device { old, version, asked: vec![], dec: plc_link::frame::Decoder::new(), out: vec![], source: vec![] })
+        }
+    }
+
+    impl Write for Device {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            for b in buf {
+                let Some(p) = self.dec.push(*b) else { continue };
+                let (seq, req) = Request::decode(&p).unwrap();
+                self.asked.push(p[2]);
+                let r = match req {
+                    Request::Hello => Response::Info(info(self.version, 0)),
+                    _ if self.old => Response::Error("bad request: invalid request".into()),
+                    Request::SourceChunk { data, .. } => {
+                        self.source.extend(data);
+                        Response::Ok
+                    }
+                    Request::ReadSource { offset } => Response::Source { program: 1, size: self.source.len() as u32, data: self.source[offset as usize..].iter().copied().take(4096).collect() },
+                    _ => Response::Ok,
+                };
+                self.out.extend(plc_link::frame::encode(&r.encode(seq)));
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for Device {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.out.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.out[..n]);
+            self.out.drain(..n);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn projects_and_older_runtimes() {
+        let (v3, v13, v14) = ("RhubarbPi Studio runtime 0.3.1 for Raspberry Pi", "RhubarbPi Studio runtime 0.13.0 for Raspberry Pi", "RhubarbPi Studio runtime 0.14.0 for Raspberry Pi");
+        let source = vec![7u8; 9000];
+        // Said, but no reason for the download to fail.
+        let mut c = Device::new(true, v13);
+        assert_eq!(store_source(&mut c, 1, &source).unwrap(), Err(NO_SOURCES.into()));
+        assert!(read_source(&mut c, |_, _| {}).unwrap_err().to_string().contains("0.14"));
+        // Before 0.4 an unknown request gets no answer at all, so nothing but Hello is asked.
+        let mut c = Device::new(true, v3);
+        assert_eq!(store_source(&mut c, 1, &source).unwrap(), Err(NO_SOURCES.into()));
+        assert!(read_source(&mut c, |_, _| {}).is_err());
+        assert_eq!(c.io_mut().asked, [0, 0]);
+
+        let mut c = Device::new(false, v14);
+        assert!(read_source(&mut c, |_, _| {}).unwrap_err().to_string().contains("no project"));
+        assert_eq!(store_source(&mut c, 1, &source).unwrap(), Ok(()));
+        assert_eq!(read_source(&mut c, |_, _| {}).unwrap(), source);
     }
 }

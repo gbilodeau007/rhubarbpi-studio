@@ -26,6 +26,9 @@ const SECTION_MODBUS_SERVER: u8 = 0x4D;
 const SECTION_MODBUS_CLIENT: u8 = 0x43;
 /// Tag of the optional Profinet IO controller section (runtimes before 0.9 stop reading at it).
 const SECTION_PROFINET: u8 = 0x50;
+/// Marks an EtherNet/IP client for Logix tags. Written last: a runtime that doesn't know
+/// a section ignores it and what follows.
+const SECTION_LOGIX_CLIENT: u8 = 0x4C;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +106,8 @@ pub struct Image {
     pub modbus_server: Option<crate::modbus::ModbusServer>,
     /// The program's Modbus clients (TPO_ModbusClient).
     pub modbus_clients: Vec<crate::modbus::ModbusClient>,
+    /// The program's EtherNet/IP clients (TPO_LogixClient).
+    pub logix_clients: Vec<crate::logix::LogixClient>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
 }
@@ -659,6 +664,21 @@ impl Image {
                 }
             }
         }
+        for c in &self.logix_clients {
+            w.u8(SECTION_LOGIX_CLIENT);
+            w.u32(c.addr);
+            w.str(&c.host);
+            w.u32(c.jobs.len() as u32);
+            for j in &c.jobs {
+                w.u8(j.write as u8);
+                w.u16(j.ty.code());
+                w.str(&j.tag);
+                w.bytes(&j.path);
+                w.u32(j.first_bit.unwrap_or(u32::MAX));
+                w.u16(j.count);
+                w.u32(j.local);
+            }
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -788,6 +808,7 @@ impl Image {
         let mut opcua = None;
         let mut modbus_server = None;
         let mut modbus_clients = Vec::new();
+        let mut logix_clients = Vec::new();
         let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
@@ -881,13 +902,37 @@ impl Image {
                     }
                     modbus_clients.push(crate::modbus::ModbusClient { addr, host, high_first, jobs });
                 }
+                SECTION_LOGIX_CLIENT => {
+                    use crate::logix::{Job, LogixClient, TagType, MAX_CLIENTS, MAX_JOBS, SIZE};
+                    let bad = Err(ImageError::BadValue("EtherNet/IP client"));
+                    let addr = r.u32()?;
+                    let host = r.str()?;
+                    let n = r.u32()? as usize;
+                    if n > MAX_JOBS || logix_clients.len() >= MAX_CLIENTS || addr / 8 + SIZE > stack_base {
+                        return bad;
+                    }
+                    let mut jobs = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let write = r.u8()? != 0;
+                        let Some(ty) = TagType::from_code(r.u16()?) else { return bad };
+                        let tag = r.str()?;
+                        let path = r.bytes()?.to_vec();
+                        let first_bit = Some(r.u32()?).filter(|b| *b != u32::MAX);
+                        let job = Job { write, ty, tag, path, first_bit, count: r.u16()?, local: r.u32()? };
+                        if !job.valid(stack_base) {
+                            return bad;
+                        }
+                        jobs.push(job);
+                    }
+                    logix_clients.push(LogixClient { addr, host, jobs });
+                }
                 SECTION_PROFINET => profinet = Some(decode_profinet(&mut r)?),
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, profinet })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, profinet })
     }
 }
 

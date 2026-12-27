@@ -136,7 +136,7 @@ fn be16(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]))
 }
 
-fn put(mem: &mut [u8], at: usize, bytes: &[u8]) {
+pub(crate) fn put(mem: &mut [u8], at: usize, bytes: &[u8]) {
     if let Some(m) = mem.get_mut(at..at + bytes.len()) {
         m.copy_from_slice(bytes);
     }
@@ -166,11 +166,11 @@ pub fn register_byte(base: u32, spans: &[Span], high_first: bool, reg: u32) -> u
     base + 2 * word
 }
 
-fn get_bit(mem: &[u8], base: u32, bit: u32) -> bool {
+pub(crate) fn get_bit(mem: &[u8], base: u32, bit: u32) -> bool {
     mem.get((base + bit / 8) as usize).is_some_and(|b| b >> (bit % 8) & 1 != 0)
 }
 
-fn set_bit(mem: &mut [u8], base: u32, bit: u32, on: bool) {
+pub(crate) fn set_bit(mem: &mut [u8], base: u32, bit: u32, on: bool) {
     if let Some(b) = mem.get_mut((base + bit / 8) as usize) {
         let m = 1u8 << (bit % 8);
         if on { *b |= m } else { *b &= !m }
@@ -415,12 +415,17 @@ impl Job {
     /// the I/Q/M areas consecutive bits; in a DB, where a Bool takes a byte,
     /// consecutive bytes.
     pub fn bit_place(&self, i: u32) -> (u32, u32) {
-        if self.local / 8 >= DB_START {
-            (self.local / 8 + i, 0)
-        } else {
-            let b = self.local + i;
-            (b / 8, b % 8)
-        }
+        bit_place(self.local, i)
+    }
+}
+
+/// Where Bool `i` from the bit address `local` on is, as (byte, bit).
+pub(crate) fn bit_place(local: u32, i: u32) -> (u32, u32) {
+    if local / 8 >= DB_START {
+        (local / 8 + i, 0)
+    } else {
+        let b = local + i;
+        (b / 8, b % 8)
     }
 }
 
@@ -459,12 +464,12 @@ pub fn client_execute(m: &mut impl InstanceMem, at: u32, _now: i64) {
     m.set_i32(at + 16, m.get_i32(at + 16).wrapping_add(new_err));
 }
 
-fn mem_i16(mem: &[u8], at: u32) -> i16 {
+pub(crate) fn mem_i16(mem: &[u8], at: u32) -> i16 {
     let at = at as usize;
     mem.get(at..at + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
 }
 
-fn mem_i32(mem: &[u8], at: u32) -> i32 {
+pub(crate) fn mem_i32(mem: &[u8], at: u32) -> i32 {
     let at = at as usize;
     mem.get(at..at + 4).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
@@ -493,7 +498,10 @@ pub enum Plan {
 }
 
 pub fn client_settings(mem: &[u8], c: &ModbusClient) -> ClientSettings {
-    let at = c.addr / 8;
+    settings_at(mem, c.addr / 8)
+}
+
+fn settings_at(mem: &[u8], at: u32) -> ClientSettings {
     ClientSettings {
         port: (mem_i16(mem, at + 20) as u16).max(1),
         unit: mem_i16(mem, at + 22).clamp(0, 255) as u8,
@@ -507,22 +515,36 @@ pub fn client_settings(mem: &[u8], c: &ModbusClient) -> ClientSettings {
 /// the write jobs now. With Interval 0 it takes the rising edges of Req counted so
 /// far.
 pub fn client_plan(mem: &mut [u8], c: &ModbusClient, running: bool, due: bool) -> Plan {
-    let at = c.addr / 8;
-    if !running || mem.get(at as usize).is_none_or(|b| b & 1 == 0) {
-        return Plan::Off;
+    match round_due(mem, c.addr / 8, running, due) {
+        Due::Off => Plan::Off,
+        Due::Wait(cfg) => Plan::Wait(cfg),
+        Due::Now(cfg) => Plan::Round(cfg, c.jobs.iter().map(|j| request(mem, c, j)).collect()),
     }
-    let cfg = client_settings(mem, c);
+}
+
+/// Whether a client's round is due.
+pub(crate) enum Due {
+    Off,
+    Wait(ClientSettings),
+    Now(ClientSettings),
+}
+
+/// Decides it for the client instance at byte `at`, as [`client_plan`] says.
+pub(crate) fn round_due(mem: &mut [u8], at: u32, running: bool, due: bool) -> Due {
+    if !running || mem.get(at as usize).is_none_or(|b| b & 1 == 0) {
+        return Due::Off;
+    }
+    let cfg = settings_at(mem, at);
     if cfg.interval_ms == 0 {
         let count = mem_i32(mem, at + C_REQ_COUNT);
         if count == mem_i32(mem, at + C_REQ_TAKEN) {
-            return Plan::Wait(cfg);
+            return Due::Wait(cfg);
         }
         put(mem, (at + C_REQ_TAKEN) as usize, &count.to_le_bytes());
     } else if !due {
-        return Plan::Wait(cfg);
+        return Due::Wait(cfg);
     }
-    let pdus = c.jobs.iter().map(|j| request(mem, c, j)).collect();
-    Plan::Round(cfg, pdus)
+    Due::Now(cfg)
 }
 
 /// The request PDU of a job.
@@ -604,7 +626,6 @@ fn take_answer(mem: &mut [u8], c: &ModbusClient, j: &Job, req: &[u8], answer: &[
 /// `Err`: a status such as STATUS_TIMEOUT), in the order of the requests. A round
 /// stops at its first failed job, so there may be fewer answers than jobs.
 pub fn client_done(mem: &mut [u8], c: &ModbusClient, running: bool, requests: &[Vec<u8>], answers: &[Result<Vec<u8>, u32>], connected: bool) {
-    let at = c.addr / 8;
     let mut status = 0;
     for ((j, req), a) in c.jobs.iter().zip(requests).zip(answers) {
         status = match a {
@@ -618,14 +639,23 @@ pub fn client_done(mem: &mut [u8], c: &ModbusClient, running: bool, requests: &[
     if status == 0 && answers.len() < c.jobs.len() {
         status = STATUS_CLOSED;
     }
+    round_done(mem, c.addr / 8, status, connected);
+}
+
+/// Records the outcome of a round in the client instance at byte `at`.
+pub(crate) fn round_done(mem: &mut [u8], at: u32, status: u32, connected: bool) {
     put(mem, (at + C_LAST) as usize, &status.to_le_bytes());
     add_i32(mem, (at + if status == 0 { C_OK_TOTAL } else { C_ERR_TOTAL }) as usize, 1);
-    client_connected(mem, c, connected);
+    set_connected(mem, at, connected);
 }
 
 /// Tells the client block whether it is connected to its server.
 pub fn client_connected(mem: &mut [u8], c: &ModbusClient, connected: bool) {
-    if let Some(b) = mem.get_mut((c.addr / 8 + C_CONNECTED) as usize) {
+    set_connected(mem, c.addr / 8, connected);
+}
+
+pub(crate) fn set_connected(mem: &mut [u8], at: u32, connected: bool) {
+    if let Some(b) = mem.get_mut((at + C_CONNECTED) as usize) {
         *b = connected as u8;
     }
 }

@@ -229,8 +229,8 @@ fn fb_multi_instances_and_timers_in_st() {
     };
     let src = "#tmr(IN := #trig, PT := #t, Q => #q);\n#calls := #calls + 1;\n";
     p.add_block("Delay", 1, BlockKind::Fb { code: CodeBlock { interface: iface, body: Body::St(src.into()) } });
-    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None, opcua: None, modbus: None }));
-    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None, opcua: None, modbus: None }));
+    p.add_block("Dly1", 1, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None }));
+    p.add_block("Dly2", 2, BlockKind::Db(DataBlock::Instance { fb: "Delay".into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None }));
     let mut s = Sim::new(&p);
     assert_eq!(s.get("\"Dly1\".calls"), 7.0, "initial value of a static");
     s.set("\"A\"", 1.0);
@@ -261,7 +261,7 @@ fn ladder_contacts_coils_edges_and_boxes() {
     ] {
         tag(&mut p, n, t, a);
     }
-    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into(), start: Vec::new(), web: None, opcua: None, modbus: None }));
+    p.add_block("Ctr_DB", 1, BlockKind::Db(DataBlock::Instance { fb: "CTU".into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None }));
     let mut add = FuncBox::new(BoxKind::Add);
     for (pin, op) in [("IN1", "\"Pulses\""), ("IN2", "1"), ("OUT", "\"Pulses\"")] {
         add.pins.iter_mut().find(|p| p.name == pin).unwrap().operand = op.into();
@@ -510,6 +510,7 @@ fn rfg_ramps_at_its_rates_and_limits() {
         web: None,
         opcua: None,
         modbus: None,
+        logix: None,
     };
     p.add_block("RFG_1", 1, BlockKind::Db(rfg));
     p.add_block("RFG_2", 2, BlockKind::Db(DataBlock::instance("TPO_RFG")));
@@ -647,11 +648,11 @@ fn tpo_parameters_match_the_vm_layout() {
 #[test]
 fn bad_start_values_are_reported() {
     let mut p = st_project(&[], "");
-    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("AccRate", "fast")], web: None, opcua: None, modbus: None }));
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("AccRate", "fast")], web: None, opcua: None, modbus: None, logix: None }));
     let e = errors(&p);
     assert!(e.iter().any(|e| e.detail.contains("AccRate")), "{e:?}");
     let mut p = st_project(&[], "");
-    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")], web: None, opcua: None, modbus: None }));
+    p.add_block("RFG_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_RFG".into(), start: vec![start("Speed", "1.0")], web: None, opcua: None, modbus: None, logix: None }));
     let d = plc_core::validate::check(&p);
     assert!(d.iter().any(|d| d.message.contains("'Speed'")), "{d:?}");
 }
@@ -747,7 +748,7 @@ fn stepper_positions_exactly_jogs_and_homes() {
     }
     let cfg = ["StepsPerUnit=100.0", "MaxSpeed=10.0", "Acc=20.0", "Dec=20.0", "JogSpeed=1.0", "HomePos=2.0"];
     let start = cfg.iter().map(|kv| kv.split_once('=').map(|(k, v)| start(k, v)).unwrap()).collect();
-    p.add_block("Stepper_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_Stepper".into(), start, web: None, opcua: None, modbus: None }));
+    p.add_block("Stepper_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_Stepper".into(), start, web: None, opcua: None, modbus: None, logix: None }));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
     let mut hw = FastHw::default();
@@ -827,7 +828,7 @@ fn encoder_dial_steps_a_value() {
         tag(&mut p, n, t, a);
     }
     let start = vec![start("Step", "0.5"), start("MinValue", "-1.0"), start("MaxValue", "2.0"), start("Initial", "1.0")];
-    p.add_block("Dial_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncDial".into(), start, web: None, opcua: None, modbus: None }));
+    p.add_block("Dial_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncDial".into(), start, web: None, opcua: None, modbus: None, logix: None }));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
     let mut hw = FastHw::default();
@@ -886,7 +887,7 @@ fn encoder_position_and_speed() {
         tag(&mut p, n, t, a);
     }
     let start = vec![start("CountsPerUnit", "100.0"), start("HomePos", "10.0"), start("VelFilter", "0.0")];
-    p.add_block("EncPos_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncPos".into(), start, web: None, opcua: None, modbus: None }));
+    p.add_block("EncPos_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_EncPos".into(), start, web: None, opcua: None, modbus: None, logix: None }));
     let mut s = Sim::new(&p);
     s.set("\"Cnt\"", -500.0);
     s.run(10);
@@ -925,7 +926,7 @@ fn neopixel_effects_reach_the_string() {
     p.io.push(IoChannel::new(4, IoMode::NeoPixel));
     p.reassign_io();
     let start = vec![start("Count", "4"), start("Brightness", "100.0"), start("Speed", "2.0"), start("Pin", "4")];
-    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start, web: None, opcua: None, modbus: None }));
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start, web: None, opcua: None, modbus: None, logix: None }));
     assert!(plc_core::validate::check(&p).iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{:?}", plc_core::validate::check(&p));
     let mut s = Sim::new(&p);
     let image = crate::build_image(&p, &s.c).unwrap();
@@ -990,9 +991,9 @@ fn neopixel_pins_are_checked() {
     p.io.push(IoChannel::new(4, IoMode::NeoPixel));
     let errors = |p: &Project| validate(p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
     assert!(errors(&p).iter().any(|m| m.contains("no TPO_NeoPixel has Pin = 4")));
-    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None, opcua: None, modbus: None }));
+    p.add_block("Strip_1", 1, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None, opcua: None, modbus: None, logix: None }));
     assert!(errors(&p).is_empty(), "{:?}", errors(&p));
-    p.add_block("Strip_2", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None, opcua: None, modbus: None }));
+    p.add_block("Strip_2", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_NeoPixel".into(), start: vec![start("Pin", "4")], web: None, opcua: None, modbus: None, logix: None }));
     assert!(errors(&p).iter().any(|m| m.contains("2 TPO_NeoPixel objects")));
     // On a Pi, only SPI0 MOSI (GPIO10) can drive a string.
     let pi = plc_core::io::Device::RaspberryPi4;
@@ -1027,7 +1028,7 @@ fn serial_project(settings: &[(&str, &str)]) -> Project {
     }
     let mut sv = vec![start("Pin", "0"), start("Words", "3"), start("SendDB", "1"), start("RecvDB", "2")];
     sv.extend(settings.iter().map(|(n, v)| start(n, v)));
-    p.add_block("Link", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_Serial".into(), start: sv, web: None, opcua: None, modbus: None }));
+    p.add_block("Link", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_Serial".into(), start: sv, web: None, opcua: None, modbus: None, logix: None }));
     let diags = plc_core::validate::check(&p);
     assert!(diags.iter().all(|d| d.severity != plc_core::validate::Severity::Error), "{diags:?}");
     p
@@ -1352,7 +1353,7 @@ fn web_project(device: plc_core::io::Device) -> Project {
         password: "secret123".into(),
         fixed_ip: None,
     };
-    p.add_block("Web", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_WebServer".into(), start: vec![start("PinCode", "4321")], web: Some(page), opcua: None, modbus: None }));
+    p.add_block("Web", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_WebServer".into(), start: vec![start("PinCode", "4321")], web: Some(page), opcua: None, modbus: None, logix: None }));
     p
 }
 
@@ -1647,7 +1648,7 @@ fn opcua_project(device: plc_core::io::Device) -> Project {
         user: "operator".into(),
         password: "plc123".into(),
     };
-    p.add_block("OPCUA", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_OPCUA".into(), start: vec![start("Security", "1")], web: None, opcua: Some(cfg), modbus: None }));
+    p.add_block("OPCUA", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_OPCUA".into(), start: vec![start("Security", "1")], web: None, opcua: Some(cfg), modbus: None, logix: None }));
     p
 }
 
@@ -1728,14 +1729,14 @@ fn modbus_project(device: plc_core::io::Device) -> Project {
     p.add_block("Data", 1, BlockKind::Db(DataBlock::Global { vars }));
     let remote = vec![VarDecl::new("count", "Int"), VarDecl::new("level", "Real"), VarDecl::new("lamps", "Array[0..2] of Bool")];
     p.add_block("Remote", 4, BlockKind::Db(DataBlock::Global { vars: remote }));
-    p.add_block("MBS", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusServer".into(), start: vec![start("HoldDB", "1")], web: None, opcua: None, modbus: None }));
+    p.add_block("MBS", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusServer".into(), start: vec![start("HoldDB", "1")], web: None, opcua: None, modbus: None, logix: None }));
     let jobs = vec![
         ModbusJob { function: F::ReadHoldingRegisters, address: 100, count: 4, operand: "\"Remote\".count".into() },
         ModbusJob { function: F::WriteCoils, address: 0, count: 8, operand: "%M20.0".into() },
         ModbusJob { function: F::ReadCoils, address: 16, count: 3, operand: "\"Remote\".lamps[0]".into() },
     ];
     let cfg = ModbusClientSettings { host: "127.0.0.1".into(), jobs };
-    p.add_block("MBC", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusClient".into(), start: vec![start("Interval", "50")], web: None, opcua: None, modbus: Some(cfg) }));
+    p.add_block("MBC", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusClient".into(), start: vec![start("Interval", "50")], web: None, opcua: None, modbus: Some(cfg), logix: None }));
     p
 }
 
@@ -2299,4 +2300,119 @@ fn functions_do_what_the_help_says() {
         assert!(s.get(&format!("\"D\".n{i}")).is_nan(), "{e}");
     }
     assert_eq!(s.get("\"D\".edges"), 1.0);
+}
+
+fn logix_project() -> Project {
+    use plc_core::project::{LogixJob, LogixSettings, LogixType as T};
+    let mut p = st_project(&[], "\"AB\"(Enable := \"En\", Connected => \"Conn\", Status => \"St\", FailedJob => \"Bad\");\n");
+    p.device = plc_core::io::Device::RaspberryPi4;
+    for (n, t, a) in [("En", "Bool", "%M0.0"), ("Conn", "Bool", "%M0.2"), ("Bad", "Int", "%MW2"), ("St", "DWord", "%MD8"), ("Go", "Bool", "%M20.3")] {
+        tag(&mut p, n, t, a);
+    }
+    let vars = vec![
+        VarDecl::new("speed", "Real"),
+        VarDecl::new("counts", "Array[0..9] of DInt"),
+        VarDecl::new("lamps", "Array[0..39] of Bool"),
+        VarDecl::new("a", "Int"),
+        VarDecl::new("b", "Int"),
+        VarDecl::new("c", "Real"),
+    ];
+    p.add_block("Data", 1, BlockKind::Db(DataBlock::Global { vars }));
+    let job = |write, tag: &str, data_type, count, operand: &str| LogixJob { write, tag: tag.into(), data_type, count, operand: operand.into() };
+    let jobs = vec![
+        job(false, "Speed", T::Real, 1, "\"Data\".speed"),
+        job(false, "Program:Main.Line[2].Counts[300]", T::Dint, 10, "\"Data\".counts"),
+        job(true, "Lamps[5]", T::Bool, 40, "\"Data\".lamps[0]"),
+        job(true, "Start", T::Bool, 1, "\"Go\""),
+        job(true, "Pair", T::Int, 2, "\"Data\".a"),
+        job(true, "Flags", T::Bool, 2, "%M30.0"),
+    ];
+    let cfg = LogixSettings { host: "192.168.1.10".into(), jobs };
+    let kind = DataBlock::Instance { fb: "TPO_LogixClient".into(), start: vec![start("Slot", "2")], web: None, opcua: None, modbus: None, logix: Some(cfg) };
+    p.add_block("AB", 3, BlockKind::Db(kind));
+    p
+}
+
+fn logix_job(p: &mut Project, i: usize) -> &mut plc_core::project::LogixJob {
+    let BlockKind::Db(DataBlock::Instance { logix: Some(m), .. }) = &mut p.blocks.iter_mut().find(|b| b.name == "AB").unwrap().kind else { panic!() };
+    &mut m.jobs[i]
+}
+
+#[test]
+fn logix_client() {
+    use plc_core::validate::{check as validate, Severity};
+    use plc_vm::image::Image;
+    use plc_vm::logix::{self as lx, Plan};
+    let p = logix_project();
+    let diags = validate(&p);
+    assert!(diags.iter().all(|d| d.severity != Severity::Error), "{diags:?}");
+    assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
+    let s = Sim::new(&p);
+    let image = build_image(&p, &s.c).unwrap();
+    let back = Image::decode(&image.encode()).unwrap();
+    assert_eq!(back, image);
+    let c = back.logix_clients[0].clone();
+    let line = [&[0x91, 12][..], b"Program:Main", &[0x91, 4], b"Line", &[0x28, 2, 0x91, 6], b"Counts", &[0x29, 0, 0x2C, 1]].concat();
+    assert_eq!(c.jobs[1].path, line);
+    assert_eq!((c.jobs[1].first_bit, c.jobs[2].first_bit, c.jobs[3].first_bit, c.jobs[5].first_bit), (None, Some(5), None, Some(0)));
+    assert_eq!(c.jobs[2].path, [&[0x91, 5][..], b"Lamps", &[0]].concat());
+
+    // A round through the block.
+    let mut hw = plc_vm::runtime::NoGpio;
+    let mut rt = plc_vm::runtime::Runtime::load(back, 1, 1 << 20).unwrap();
+    rt.start(0, false, &mut hw).unwrap();
+    let at = |op: &str| s.c.resolve(op, None).unwrap();
+    rt.plc.vm.write(plc_vm::Ty::Bool, at("\"En\"").0, 1).unwrap();
+    rt.poll(10, &mut hw);
+    let mem = &mut rt.plc.vm.mem;
+    let Plan::Round(cfg, 2, reqs) = lx::plan(mem, &c, true, true) else { panic!() };
+    assert_eq!((cfg.port, cfg.interval_ms, cfg.timeout_ms), (44818, 100, 1000));
+    // Lamps 5 to 44 take a request for each of two words.
+    assert_eq!(reqs.iter().map(|r| r.job).collect::<Vec<_>>(), [0, 1, 2, 2, 3, 4, 5]);
+    let answers = [Ok([&[0xCC, 0, 0, 0, 0xCA, 0][..], &2.5f32.to_le_bytes()].concat()), Ok(vec![0xCC, 0, 5, 0])];
+    assert_eq!(lx::done(mem, &c, true, &reqs, &answers, true), Some((1, 5)));
+    rt.poll(20, &mut hw);
+    let peek = |op: &str| rt.plc.vm.read(at(op).1.vm_ty().unwrap(), at(op).0).unwrap();
+    assert_eq!(f64::from_bits(peek("\"Data\".speed")), 2.5);
+    assert_eq!((peek("\"Conn\""), peek("\"St\""), peek("\"Bad\"")), (1, 5, 2));
+}
+
+#[test]
+fn logix_settings_are_checked() {
+    use plc_core::project::LogixType as T;
+    use plc_core::validate::{check as validate, Severity};
+    let error = |change: &dyn Fn(&mut Project)| {
+        let mut p = logix_project();
+        change(&mut p);
+        let e: Vec<String> = validate(&p).into_iter().filter(|d| d.severity == Severity::Error).map(|d| format!("{} {}", d.detail, d.message)).collect();
+        // Type and size errors come from the build.
+        if e.is_empty() { build_image(&p, &Sim::new(&p).c).err().unwrap_or_default() } else { e.join("; ") }
+    };
+    type Case<'a> = (&'a dyn Fn(&mut Project), &'a str);
+    let cases: [Case; 11] = [
+        (&|p| p.device = plc_core::io::Device::Pico2W, "needs a Raspberry Pi"),
+        (&|p| logix_job(p, 0).tag = "Speed.3".into(), "job 1 Speed.3 is one bit of an integer"),
+        (&|p| logix_job(p, 0).tag = "".into(), "no AB tag"),
+        (&|p| logix_job(p, 2).tag = "Lamps[1,2]".into(), "a BOOL array has one index"),
+        (&|p| logix_job(p, 1).count = 101, "count must be 1 to 100 for DINT"),
+        (&|p| logix_job(p, 0).data_type = T::Dint, "is a Real; DINT values go to"),
+        (&|p| logix_job(p, 1).data_type = T::Real, "REAL values go to or come from Real"),
+        (&|p| logix_job(p, 1).count = 11, "not 11 consecutive"),
+        (&|p| logix_job(p, 4).count = 3, "not 3 consecutive"),
+        (&|p| logix_job(p, 5).count = 3000, ""),
+        (&|p| logix_job(p, 5).operand = "%M2047.7".into(), "past the end of its area"),
+    ];
+    for (change, want) in cases {
+        let e = error(change);
+        assert!(if want.is_empty() { e.is_empty() } else { e.contains(want) }, "{want:?}: {e}");
+    }
+    // What the IDE allows is what the runtime takes.
+    for (t, v) in T::ALL.into_iter().zip(plc_vm::logix::TagType::ALL) {
+        assert_eq!(t.max_count(), v.max_count(), "{t:?}");
+    }
+    assert_eq!((plc_core::validate::MAX_LOGIX_CLIENTS, plc_core::validate::MAX_LOGIX_JOBS), (plc_vm::logix::MAX_CLIENTS, plc_vm::logix::MAX_JOBS));
+    // Renaming a block follows into the operands.
+    let mut p = logix_project();
+    p.rename("Data", "Values");
+    assert_eq!(logix_job(&mut p, 0).operand, "\"Values\".speed");
 }

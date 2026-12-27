@@ -42,6 +42,8 @@ pub enum Pending {
     NewProject { name: String, device: Device },
     Example,
     Open(PathBuf),
+    /// A project read from a device, and the passwords left out of it.
+    Uploaded(Box<Project>, Vec<String>),
     Quit,
 }
 
@@ -61,6 +63,8 @@ pub struct App {
     /// typed: F1 then is about it, not about the editor it opened.
     pub tree_pick: Option<Tab>,
     pub dialog: Option<Dialog>,
+    /// The project came from a device and was never saved.
+    uploaded: bool,
     status: String,
     allow_close: bool,
     title: String,
@@ -157,6 +161,7 @@ impl App {
             show_libraries: false,
             left_collapsed: false,
             right_collapsed: false,
+            uploaded: false,
         }
     }
 
@@ -177,7 +182,24 @@ impl App {
     }
 
     pub fn dirty(&self) -> bool {
-        self.project != self.saved
+        self.uploaded || self.project != self.saved
+    }
+
+    /// Opens a project read from the device, asking first about unsaved changes.
+    fn take_uploaded(&mut self) {
+        // One question at a time.
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(data) = self.device.as_ref().and_then(|d| d.state.lock().unwrap().uploaded.take()) else { return };
+        match plc_core::source::unpack(&data) {
+            Ok((mut project, left_out)) => {
+                // The address that works from here, not from where it was downloaded.
+                project.connection = self.project.connection.clone();
+                self.request(Pending::Uploaded(Box::new(project), left_out));
+            }
+            Err(e) => self.dialog = Some(Dialog::Error(format!("Could not open the project from the device:\n{e}"))),
+        }
     }
 
     // ---- File commands -------------------------------------------------------------
@@ -202,6 +224,17 @@ impl App {
                 self.status = "Loaded the example project.".into();
             }
             Pending::Open(path) => self.open_path(path),
+            Pending::Uploaded(project, left_out) => {
+                // The device stays connected: it is the one this project runs on.
+                let device = self.device.take();
+                self.replace_project(*project, None);
+                self.device = device;
+                self.uploaded = true;
+                self.status = format!("Opened '{}' from the Raspberry Pi. Save it to keep it.", self.project.name);
+                if !left_out.is_empty() {
+                    self.dialog = Some(Dialog::LeftOut(left_out));
+                }
+            }
             Pending::Quit => {
                 self.allow_close = true;
                 self.quit_requested = true;
@@ -250,6 +283,7 @@ impl App {
             Ok(()) => {
                 self.status = format!("Saved {}", path.display());
                 self.saved = self.project.clone();
+                self.uploaded = false;
                 self.path = Some(path);
                 true
             }
@@ -654,6 +688,11 @@ impl App {
 
     fn device_action(&mut self, a: DeviceAction) {
         match a {
+            DeviceAction::Upload => {
+                if let Some(d) = &self.device {
+                    d.upload();
+                }
+            }
             DeviceAction::OpenProfinet => self.open_tab(Tab::Profinet),
             DeviceAction::Close => {
                 if let Some(d) = &self.device {
@@ -684,7 +723,15 @@ impl App {
                                 self.status = problem;
                                 return;
                             }
-                            d.download(img.encode(), start);
+                            if !img.logix_clients.is_empty()
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::logix_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
+                            // A Raspberry Pi keeps the project too, without its passwords.
+                            let source = (img.family == plc_vm::image::Family::RaspberryPi).then(|| plc_core::source::pack(&self.project).ok()).flatten();
+                            d.download(img.encode(), source, start);
                             self.status = "Download sent to the device; see the Device panel.".into();
                         }
                     }
@@ -1105,6 +1152,7 @@ impl eframe::App for App {
             self.toolbar(ui);
         });
         self.refresh_online();
+        self.take_uploaded();
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status);

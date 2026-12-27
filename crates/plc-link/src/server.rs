@@ -10,6 +10,9 @@ use plc_vm::image::{checksum, Family, Image};
 use plc_vm::runtime::{outputs_off, Gpio, Runtime};
 use plc_vm::Ty;
 
+/// Bytes of the stored project in one answer.
+const SOURCE_PIECE: usize = 4096;
+
 /// Where the program survives a power cycle.
 pub trait Storage {
     fn load(&mut self) -> Option<Vec<u8>>;
@@ -18,6 +21,18 @@ pub trait Storage {
     /// Whether the PLC was in RUN when power was lost; it then starts by itself.
     fn run_on_boot(&mut self) -> bool;
     fn set_run_on_boot(&mut self, run: bool);
+    /// The largest project this device keeps beside the program; 0 if it keeps none.
+    fn max_source(&self) -> u32 {
+        0
+    }
+    /// The stored project, with the checksum of the program it belongs to.
+    fn load_source(&mut self) -> Option<(u32, Vec<u8>)> {
+        None
+    }
+    fn save_source(&mut self, _program: u32, _source: &[u8]) -> Result<(), String> {
+        Err("this device doesn't store projects".into())
+    }
+    fn erase_source(&mut self) {}
 }
 
 pub struct Config {
@@ -92,11 +107,15 @@ pub struct Server<G: Gpio, S: Storage> {
     /// Profinet IO device states, set by the runtime, with the program they are for.
     profinet_status: (u32, Vec<PnDeviceStatus>),
     after_reply: Option<AfterReply>,
+    /// The project being received.
+    source_in: Option<(u32, Vec<u8>)>,
+    /// The project the loaded program was made from, if it is stored here.
+    source: Option<Vec<u8>>,
 }
 
 impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn new(hw: G, storage: S, cfg: Config) -> Self {
-        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, network_until: None, firmware: None, profinet_status: (0, Vec::new()), after_reply: None };
+        let mut s = Server { rt: None, hw, storage, cfg, download: None, cycle_us: 0, max_cycle_us: 0, events: Vec::new(), sampler: Sampler::default(), net: (false, 0), note: String::new(), wall_offset: None, network_until: None, firmware: None, profinet_status: (0, Vec::new()), after_reply: None, source_in: None, source: None };
         s.boot();
         s
     }
@@ -112,6 +131,9 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         };
         match self.load_image(&bytes) {
             Ok(()) => {
+                // Only the project of this very program: not one left by an earlier one.
+                let id = self.rt.as_ref().map(|rt| rt.id);
+                self.source = self.storage.load_source().filter(|s| Some(s.0) == id).map(|s| s.1);
                 if self.storage.run_on_boot() {
                     let r = self.start(true);
                     self.events.push(match r {
@@ -264,6 +286,7 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 }
                 self.rt = None;
                 self.storage.set_run_on_boot(false);
+                self.forget_source();
                 self.install(new);
                 match self.storage.save(&buf) {
                     Ok(()) => Response::Ok,
@@ -276,6 +299,7 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 }
                 self.rt = None;
                 self.storage.erase();
+                self.forget_source();
                 self.storage.set_run_on_boot(false);
                 self.events.push("program erased".into());
                 Response::Ok
@@ -328,6 +352,46 @@ impl<G: Gpio, S: Storage> Server<G, S> {
                 let (id, list) = &self.profinet_status;
                 let current = self.rt.as_ref().filter(|rt| rt.id == *id && rt.profinet.is_some());
                 Response::Profinet(if current.is_some() { list.clone() } else { Vec::new() })
+            }
+            Request::SourceBegin { size } => match self.storage.max_source() {
+                0 => err("this device doesn't store projects"),
+                max if size > max => Response::Error(format!("the project is {size} bytes; this device stores at most {max}")),
+                _ => {
+                    self.source_in = Some((size, Vec::with_capacity(size as usize)));
+                    Response::Ok
+                }
+            },
+            Request::SourceChunk { offset, data } => {
+                let Some((size, buf)) = &mut self.source_in else { return err("no project transfer in progress") };
+                if offset as usize != buf.len() || buf.len() + data.len() > *size as usize {
+                    self.source_in = None;
+                    return err("project chunks out of order; start again");
+                }
+                buf.extend_from_slice(&data);
+                Response::Ok
+            }
+            Request::SourceEnd { program } => {
+                let Some((size, buf)) = self.source_in.take() else { return err("no project transfer in progress") };
+                if buf.len() != size as usize || buf.is_empty() {
+                    return err("project transfer incomplete");
+                }
+                if self.rt.as_ref().map(|rt| rt.id) != Some(program) {
+                    return err("the project belongs to another program than the one loaded");
+                }
+                match self.storage.save_source(program, &buf) {
+                    Ok(()) => {
+                        self.source = Some(buf);
+                        self.events.push("project stored with the program".into());
+                        Response::Ok
+                    }
+                    Err(e) => Response::Error(e),
+                }
+            }
+            Request::ReadSource { offset } => {
+                let source = self.source.as_deref().unwrap_or(&[]);
+                let from = (offset as usize).min(source.len());
+                let to = (from + SOURCE_PIECE).min(source.len());
+                Response::Source { program: self.rt.as_ref().map_or(0, |rt| rt.id), size: source.len() as u32, data: source[from..to].to_vec() }
             }
             Request::SetClock { unix_ms } => {
                 self.set_wall_clock(unix_ms as i64);
@@ -397,6 +461,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         }
     }
 
+    fn forget_source(&mut self) {
+        self.source_in = None;
+        self.source = None;
+        self.storage.erase_source();
+    }
+
     /// The web server of the loaded program, if it has one: its port and Wi-Fi.
     pub fn web(&self) -> Option<&plc_vm::web::WebServer> {
         self.rt.as_ref()?.web.as_ref()
@@ -429,6 +499,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
     pub fn modbus(&self) -> Option<(u32, Option<&plc_vm::modbus::ModbusServer>, &[plc_vm::modbus::ModbusClient])> {
         let rt = self.rt.as_ref()?;
         Some((rt.id, rt.modbus_server.as_ref(), &rt.modbus_clients))
+    }
+
+    /// The EtherNet/IP clients of the loaded program, with the image's checksum.
+    pub fn logix(&self) -> Option<(u32, &[plc_vm::logix::LogixClient])> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, &rt.logix_clients))
     }
 
     /// The Profinet IO devices of the loaded program, with the image's checksum.

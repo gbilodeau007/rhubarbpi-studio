@@ -119,6 +119,49 @@ impl<T: Read + Write> Client<T> {
         r.map_err(|e| other(e.to_string()))
     }
 
+    /// Gives the device the project its loaded program was made from, to keep. The inner
+    /// error is the device's answer when it doesn't: a Pico, or a runtime older than 0.14.
+    /// Only ask runtimes 0.4.0 or newer, as with [`Client::profinet_status`].
+    pub fn store_source(&mut self, program: u32, source: &[u8]) -> io::Result<Result<(), String>> {
+        let mut step = |req: Request| match self.call(&req)? {
+            Response::Ok => Ok(Ok(())),
+            Response::Error(e) => Ok(Err(e)),
+            r => Err(other(format!("unexpected answer {r:?}"))),
+        };
+        if let Err(e) = step(Request::SourceBegin { size: source.len() as u32 })? {
+            return Ok(Err(e));
+        }
+        for (i, chunk) in source.chunks(CHUNK).enumerate() {
+            if let Err(e) = step(Request::SourceChunk { offset: (i * CHUNK) as u32, data: chunk.to_vec() })? {
+                return Ok(Err(e));
+            }
+        }
+        step(Request::SourceEnd { program })
+    }
+
+    /// Reads the project stored on the device; None if it has none for its program.
+    pub fn read_source(&mut self, mut progress: impl FnMut(usize, usize)) -> io::Result<Option<Vec<u8>>> {
+        let mut source: Vec<u8> = Vec::new();
+        let mut first = None;
+        loop {
+            match self.call(&Request::ReadSource { offset: source.len() as u32 })? {
+                Response::Source { size: 0, .. } if first.is_none() => return Ok(None),
+                Response::Source { program, size, data } => {
+                    if *first.get_or_insert((program, size)) != (program, size) || data.is_empty() {
+                        return Err(other("the program on the device changed meanwhile; try again"));
+                    }
+                    source.extend(data);
+                    progress(source.len(), size as usize);
+                    if source.len() >= size as usize {
+                        return Ok(Some(source));
+                    }
+                }
+                Response::Error(e) => return Err(other(e)),
+                r => return Err(other(format!("unexpected answer {r:?}"))),
+            }
+        }
+    }
+
     /// Sends a new runtime program (Raspberry Pi). The device checks and installs it,
     /// then restarts into it once it has answered.
     pub fn firmware(&mut self, program: &[u8], mut progress: impl FnMut(usize, usize)) -> io::Result<()> {

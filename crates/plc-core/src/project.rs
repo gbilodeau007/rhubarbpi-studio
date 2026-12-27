@@ -465,6 +465,9 @@ pub enum DataBlock {
         /// A TPO_ModbusClient's server and jobs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modbus: Option<ModbusClientSettings>,
+        /// A TPO_LogixClient's controller and jobs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        logix: Option<LogixSettings>,
     },
 }
 
@@ -496,6 +499,86 @@ pub struct ModbusJob {
 impl Default for ModbusJob {
     fn default() -> Self {
         ModbusJob { function: ModbusFunction::ReadHoldingRegisters, address: 0, count: 1, operand: String::new() }
+    }
+}
+
+/// The Allen-Bradley controller a TPO_LogixClient connects to, and the tags it reads
+/// and writes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LogixSettings {
+    /// The controller's (or its Ethernet module's) IPv4 address or host name.
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub jobs: Vec<LogixJob>,
+}
+
+/// One tag, or part of an array, read or written every round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogixJob {
+    /// Written to the controller, rather than read from it.
+    #[serde(default)]
+    pub write: bool,
+    /// The tag in the controller: `Speed`, `Line[2].Run`, `Program:Main.Count`.
+    #[serde(default)]
+    pub tag: String,
+    pub data_type: LogixType,
+    /// Values: more than 1 for an array.
+    pub count: u16,
+    /// Where the values go or come from, as in watch tables.
+    #[serde(default)]
+    pub operand: String,
+}
+
+impl Default for LogixJob {
+    fn default() -> Self {
+        LogixJob { write: false, tag: String::new(), data_type: LogixType::Dint, count: 1, operand: String::new() }
+    }
+}
+
+/// The data type of a tag in a Logix controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogixType {
+    Bool,
+    Sint,
+    Int,
+    Dint,
+    Real,
+}
+
+impl LogixType {
+    pub const ALL: [LogixType; 5] = [LogixType::Bool, LogixType::Sint, LogixType::Int, LogixType::Dint, LogixType::Real];
+
+    /// Its name in Studio 5000.
+    pub fn label(self) -> &'static str {
+        match self {
+            LogixType::Bool => "BOOL",
+            LogixType::Sint => "SINT",
+            LogixType::Int => "INT",
+            LogixType::Dint => "DINT",
+            LogixType::Real => "REAL",
+        }
+    }
+
+    /// Most values one job moves.
+    pub fn max_count(self) -> u16 {
+        match self {
+            LogixType::Bool => 3169,
+            LogixType::Sint => 400,
+            LogixType::Int => 200,
+            LogixType::Dint | LogixType::Real => 100,
+        }
+    }
+
+    /// The PLC types its values go to or come from.
+    pub fn local(self) -> &'static str {
+        match self {
+            LogixType::Bool => "Bool",
+            LogixType::Sint => "SInt, USInt, Byte or Char",
+            LogixType::Int => "Int, UInt or Word",
+            LogixType::Dint => "DInt, UDInt, DWord or Time",
+            LogixType::Real => "Real",
+        }
     }
 }
 
@@ -677,13 +760,22 @@ impl DataBlock {
         let web = (tpo == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
         let opcua = (tpo == Some(crate::tpo::TpoType::OpcUa)).then(OpcUaSettings::default);
         let modbus = (tpo == Some(crate::tpo::TpoType::ModbusClient)).then(ModbusClientSettings::default);
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus }
+        let logix = (tpo == Some(crate::tpo::TpoType::LogixClient)).then(LogixSettings::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix }
     }
 
     /// The server and jobs of a TPO_ModbusClient.
     pub fn modbus(&self) -> Option<&ModbusClientSettings> {
         match self {
             DataBlock::Instance { modbus, .. } => modbus.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The controller and jobs of a TPO_LogixClient.
+    pub fn logix(&self) -> Option<&LogixSettings> {
+        match self {
+            DataBlock::Instance { logix, .. } => logix.as_ref(),
             _ => None,
         }
     }
@@ -933,7 +1025,7 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb, web, opcua, modbus, .. }) => {
+                BlockKind::Db(DataBlock::Instance { fb, web, opcua, modbus, logix, .. }) => {
                     if fb == old {
                         *fb = new.to_string();
                     }
@@ -941,6 +1033,9 @@ impl Project {
                         fix_text(&mut t.operand);
                     }
                     for j in modbus.iter_mut().flat_map(|m| m.jobs.iter_mut()) {
+                        fix_text(&mut j.operand);
+                    }
+                    for j in logix.iter_mut().flat_map(|m| m.jobs.iter_mut()) {
                         fix_text(&mut j.operand);
                     }
                 }
@@ -1067,6 +1162,11 @@ impl Project {
     /// The TPO_ModbusClient instance DBs.
     pub fn modbus_clients(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::ModbusClient))).collect()
+    }
+
+    /// The TPO_LogixClient instance DBs.
+    pub fn logix_clients(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::LogixClient))).collect()
     }
 
     /// The DB with this number.

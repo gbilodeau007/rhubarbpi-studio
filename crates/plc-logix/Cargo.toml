@@ -1,0 +1,10 @@
+[package]
+name = "plc-logix"
+version = "0.13.0"
+edition = "2024"
+license = "MIT"
+description = "RhubarbPi Studio: EtherNet/IP client of a program for Allen-Bradley Logix tags (TPO_LogixClient)"
+
+[dependencies]
+plc-modbus = { path = "../plc-modbus" }
+plc-vm = { path = "../plc-vm" }

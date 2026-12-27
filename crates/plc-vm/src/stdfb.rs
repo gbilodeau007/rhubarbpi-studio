@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 21] = [
+    pub const ALL: [StdFb; 22] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -210,6 +210,7 @@ impl StdFb {
         StdFb::OpcUa,
         StdFb::ModbusServer,
         StdFb::ModbusClient,
+        StdFb::LogixClient,
     ];
 
     pub fn name(self) -> &'static str {
@@ -236,6 +237,7 @@ impl StdFb {
             StdFb::OpcUa => "TPO_OPCUA",
             StdFb::ModbusServer => "TPO_ModbusServer",
             StdFb::ModbusClient => "TPO_ModbusClient",
+            StdFb::LogixClient => "TPO_LogixClient",
         }
     }
 
@@ -262,6 +264,7 @@ impl StdFb {
             StdFb::OpcUa => crate::opcua::SIZE,
             StdFb::ModbusServer => crate::modbus::SERVER_SIZE,
             StdFb::ModbusClient => crate::modbus::CLIENT_SIZE,
+            StdFb::LogixClient => crate::logix::SIZE,
         }
     }
 
@@ -285,6 +288,7 @@ impl StdFb {
             StdFb::OpcUa => crate::opcua::FIELDS,
             StdFb::ModbusServer => crate::modbus::SERVER_FIELDS,
             StdFb::ModbusClient => crate::modbus::CLIENT_FIELDS,
+            StdFb::LogixClient => crate::logix::FIELDS,
         }
     }
 
@@ -301,7 +305,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient | StdFb::LogixClient => "Enable",
             StdFb::System | StdFb::Clock => "",
         }
     }
@@ -317,7 +321,7 @@ impl StdFb {
             StdFb::NeoPixel => "Active",
             StdFb::Serial => "Valid",
             StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer => "Active",
-            StdFb::ModbusClient => "Connected",
+            StdFb::ModbusClient | StdFb::LogixClient => "Connected",
             _ => "Q",
         }
     }
@@ -378,6 +382,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::OpcUa => crate::opcua::execute(m, at, now),
         StdFb::ModbusServer => crate::modbus::server_execute(m, at, now),
         StdFb::ModbusClient => crate::modbus::client_execute(m, at, now),
+        StdFb::LogixClient => crate::logix::execute(m, at, now),
     }
 }
 

@@ -32,6 +32,8 @@ pub enum TpoType {
     ModbusServer,
     /// Modbus TCP client (master): reads and writes another device (Raspberry Pi).
     ModbusClient,
+    /// EtherNet/IP client reading and writing Allen-Bradley Logix tags.
+    LogixClient,
 }
 
 /// One configuration value of a TPO.
@@ -304,6 +306,25 @@ const MBCLIENT_OUTPUTS: &[TpoPin] = &[
     pin("Rounds", "DInt", "Rounds of jobs that succeeded."),
     pin("Errors", "DInt", "Rounds that failed."),
 ];
+const LOGIX_PARAMS: &[TpoParam] = &[
+    param("Port", "DInt", "44818", "TCP", "TCP port of the controller: 44818 is EtherNet/IP's."),
+    param("Slot", "Int", "0", "", "Slot of the controller in its rack: 0 for a CompactLogix, 0 to 16 for a ControlLogix (the CPU's slot, not the Ethernet module's). -1: no rack, the device at the address is asked itself."),
+    param("Interval", "DInt", "100", "ms", "Time between rounds of jobs. 0: one round for each rising edge of Req."),
+    param("Timeout", "DInt", "1000", "ms", "How long to wait for each answer (10 to 60000)."),
+];
+const LOGIX_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: connect and run the jobs (in RUN). FALSE: disconnect."),
+    pin("Req", "Bool", "With Interval 0: a rising edge runs the jobs once."),
+];
+const LOGIX_OUTPUTS: &[TpoPin] = &[
+    pin("Connected", "Bool", "TRUE when enabled and connected to the controller."),
+    pin("Done", "Bool", "TRUE for one call after a round of jobs succeeded."),
+    pin("Error", "Bool", "TRUE while the last round failed: see Status and FailedJob."),
+    pin("Status", "DWord", "0 OK. Low word 16#0001 to 16#00FF: the controller's CIP status, e.g. 4 or 5 tag not found, 16#0F no permission; the high word is its extended status. 16#8001 cannot connect, 16#8002 no answer in time, 16#8003 connection closed, 16#8004 bad answer, 16#8005 host not found, 16#8006 session refused, 16#8007 the tag has another data type."),
+    pin("Rounds", "DInt", "Rounds of jobs that succeeded."),
+    pin("Errors", "DInt", "Rounds that failed."),
+    pin("FailedJob", "Int", "The job that failed in the last round, counted from 1; 0 if none did, or if the connection failed."),
+];
 const WEB_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the page works. FALSE: it says the server is off, and refuses changes.")];
 const WEB_OUTPUTS: &[TpoPin] = &[
     pin("Active", "Bool", "TRUE when enabled and the device is on the network."),
@@ -314,7 +335,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 11] = [
+    pub const ALL: [TpoType; 12] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -326,6 +347,7 @@ impl TpoType {
         TpoType::OpcUa,
         TpoType::ModbusServer,
         TpoType::ModbusClient,
+        TpoType::LogixClient,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -333,7 +355,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -357,6 +379,7 @@ impl TpoType {
             TpoType::OpcUa => "TPO_OPCUA",
             TpoType::ModbusServer => "TPO_ModbusServer",
             TpoType::ModbusClient => "TPO_ModbusClient",
+            TpoType::LogixClient => "TPO_LogixClient",
         }
     }
 
@@ -377,6 +400,7 @@ impl TpoType {
             TpoType::OpcUa => "OPC UA server",
             TpoType::ModbusServer => "Modbus TCP server (slave)",
             TpoType::ModbusClient => "Modbus TCP client (master)",
+            TpoType::LogixClient => "EtherNet/IP client for AB Logix tags",
         }
     }
 
@@ -394,6 +418,7 @@ impl TpoType {
             TpoType::OpcUa => "OPCUA",
             TpoType::ModbusServer => "MBServer",
             TpoType::ModbusClient => "MBClient",
+            TpoType::LogixClient => "Logix",
         }
     }
 
@@ -455,6 +480,14 @@ impl TpoType {
                  while the PLC is in RUN and Enable is TRUE. Raspberry Pi only (and the simulator, which connects from \
                  this computer)."
             }
+            TpoType::LogixClient => {
+                "Reads and writes tags of an Allen-Bradley Logix controller (ControlLogix, CompactLogix) by name, over \
+                 EtherNet/IP. List the jobs below: each reads or writes one tag, or part of an array, to or from a tag \
+                 or DB member of this PLC. Nothing is configured in Studio 5000, but the tags' External Access must \
+                 allow it. All jobs run one after the other every Interval ms (or once per rising edge of Req), while \
+                 the PLC is in RUN and Enable is TRUE. Raspberry Pi only (and the simulator, which connects from this \
+                 computer)."
+            }
         }
     }
 
@@ -471,6 +504,7 @@ impl TpoType {
             TpoType::OpcUa => OPCUA_PARAMS,
             TpoType::ModbusServer => MBSERVER_PARAMS,
             TpoType::ModbusClient => MBCLIENT_PARAMS,
+            TpoType::LogixClient => LOGIX_PARAMS,
         }
     }
 
@@ -491,6 +525,7 @@ impl TpoType {
             TpoType::OpcUa => OPCUA_INPUTS,
             TpoType::ModbusServer => MBSERVER_INPUTS,
             TpoType::ModbusClient => MBCLIENT_INPUTS,
+            TpoType::LogixClient => LOGIX_INPUTS,
         }
     }
 
@@ -507,6 +542,7 @@ impl TpoType {
             TpoType::OpcUa => OPCUA_OUTPUTS,
             TpoType::ModbusServer => MBSERVER_OUTPUTS,
             TpoType::ModbusClient => MBCLIENT_OUTPUTS,
+            TpoType::LogixClient => LOGIX_OUTPUTS,
         }
     }
 
@@ -522,7 +558,8 @@ impl TpoType {
             | TpoType::WebServer
             | TpoType::OpcUa
             | TpoType::ModbusServer
-            | TpoType::ModbusClient => "Enable",
+            | TpoType::ModbusClient
+            | TpoType::LogixClient => "Enable",
         }
     }
 
@@ -536,7 +573,7 @@ impl TpoType {
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
             TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer => "Active",
-            TpoType::ModbusClient => "Connected",
+            TpoType::ModbusClient | TpoType::LogixClient => "Connected",
         }
     }
 
@@ -565,6 +602,9 @@ impl TpoType {
             TpoType::ModbusServer => format!("\"{instance}\"(Enable := TRUE, Active => \"Modbus_OK\", Written => \"New_Setpoints\");"),
             TpoType::ModbusClient => format!(
                 "// Runs the jobs every Interval ms; Error and Status say why a round failed:\n\"{instance}\"(Enable := TRUE, Connected => \"Drive_Online\",\n    Error => \"Drive_Comm_Error\", Status => \"Drive_Comm_Status\");"
+            ),
+            TpoType::LogixClient => format!(
+                "// Runs the jobs every Interval ms; FailedJob and Status say what went wrong:\n\"{instance}\"(Enable := TRUE, Connected => \"AB_Online\",\n    Error => \"AB_Comm_Error\", Status => \"AB_Comm_Status\", FailedJob => \"AB_Failed_Job\");"
             ),
         }
     }

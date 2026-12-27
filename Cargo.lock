@@ -3435,6 +3435,7 @@ dependencies = [
  "plc-compiler",
  "plc-core",
  "plc-link",
+ "plc-logix",
  "plc-modbus",
  "plc-opcua",
  "plc-vm",
@@ -3449,6 +3450,14 @@ dependencies = [
 name = "plc-link"
 version = "0.13.0"
 dependencies = [
+ "plc-vm",
+]
+
+[[package]]
+name = "plc-logix"
+version = "0.13.0"
+dependencies = [
+ "plc-modbus",
  "plc-vm",
 ]
 
@@ -3475,6 +3484,7 @@ dependencies = [
  "fieldlink-core",
  "libc",
  "plc-link",
+ "plc-logix",
  "plc-modbus",
  "plc-opcua",
  "plc-vm",

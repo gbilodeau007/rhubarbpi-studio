@@ -55,6 +55,8 @@ pub fn message(text: &str) {
 pub struct Info {
     pub name: String,
     pub kind: String,
+    /// Version of this runtime program.
+    pub version: &'static str,
     /// The port the IDE connects to.
     pub plc_port: u16,
     /// Tells the page that the runtime restarted, so its messages start over.
@@ -68,6 +70,7 @@ impl Info {
             name: name.or_else(|| read("/proc/sys/kernel/hostname")).unwrap_or_else(|| "PLC".into()),
             // e.g. "Raspberry Pi 5 Model B Rev 1.0"
             kind: read("/proc/device-tree/model").unwrap_or_else(|| format!("Linux computer ({})", std::env::consts::ARCH)),
+            version: crate::VERSION,
             plc_port,
             boot: unix_ms(),
         }
@@ -232,12 +235,13 @@ fn status_json(s: &Status, info: &Info, since: u64) -> String {
     let messages: Vec<String> =
         m.list.iter().skip(since.saturating_sub(first) as usize).map(|(t, text)| format!("{{\"t\":{t},\"text\":{}}}", quote(text))).collect();
     format!(
-        "{{\"boot\":{},\"next\":{},\"name\":{},\"address\":{},\"type\":{},\"state\":\"{state}\",\"program\":{},\"fault\":{},\"messages\":[{}]}}",
+        "{{\"boot\":{},\"next\":{},\"name\":{},\"address\":{},\"type\":{},\"version\":{},\"state\":\"{state}\",\"program\":{},\"fault\":{},\"messages\":[{}]}}",
         info.boot,
         m.next,
         quote(&info.name),
         quote(&address),
         quote(&info.kind),
+        quote(info.version),
         quote(s.program.as_ref().map_or("", |p| &p.name)),
         quote(s.fault.as_ref().map_or("", |f| &f.text)),
         messages.join(",")
@@ -447,9 +451,10 @@ mod tests {
             max_cycle_us: 0,
             uptime_ms: 0,
         };
-        let info = Info { name: "PLC_1".into(), kind: "Raspberry Pi 5".into(), plc_port: 7878, boot: 9 };
+        let info = Info { name: "PLC_1".into(), kind: "Raspberry Pi 5".into(), version: "1.2.3", plc_port: 7878, boot: 9 };
         let j = status_json(&s, &info, 0);
         assert!(j.contains(r#""name":"PLC_1""#) && j.contains(r#""state":"run""#), "{j}");
+        assert!(j.contains(r#""version":"1.2.3""#), "{j}");
         assert!(j.contains(r#""program":"Pump \"A\"\u000a""#), "{j}");
     }
 

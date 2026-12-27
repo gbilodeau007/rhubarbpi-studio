@@ -32,10 +32,18 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 
 ### Operational panel on the Pi
 - [ ] `sudo plc-runtime --install` when the installed runtime is already up to date: the PLC must keep running.
+- [ ] The "Runtime Version" line on the Pi's own screen, and the open panel reloading itself after a runtime update (both ends newer than v0.13.0).
+- [ ] Download to the Pi and **Upload from Pi** on another computer, also after a power cycle and a runtime update.
 
 ### Network and protocols
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
 - [ ] Modbus TCP on the armv7 runtime.
+- [ ] EtherNet/IP client (`TPO_LogixClient`) with a real Logix controller; so far only against our own simulated one
+      (`cargo run -p plc-logix --example logix_sim`) and cpppo 6.1.0, a Logix simulator by others (test `foreign_controller`
+      in `plc-logix`: BOOL, SINT, INT, DINT, REAL, parts of arrays, a structure member, the route to a slot). cpppo has no
+      BOOL arrays, no Read Modify Write and no program tags, so those are only checked against our own. Each type read and
+      written, a BOOL array from the middle of a word (its other bits must not change), a UDT member, a program tag, a wrong
+      slot, a missing tag, External Access Read Only and None, and unplugging the cable. Start with tags nothing depends on.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
 - [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
 - [ ] CommTest's Network scan from Windows with Npcap, and with real devices in another subnet than the PC. The development VM is behind NAT: use a PC on the devices' network.

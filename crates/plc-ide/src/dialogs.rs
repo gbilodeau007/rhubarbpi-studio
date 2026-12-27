@@ -16,6 +16,8 @@ pub enum Dialog {
     ConfirmDelete(Tab),
     Discard(Pending),
     Error(String),
+    /// A project came from a device without these passwords.
+    LeftOut(Vec<String>),
     About,
     Shortcuts,
 }
@@ -241,7 +243,7 @@ impl NewBlock {
             BlockType::Db => BlockKind::Db(match &self.db {
                 DbChoice::OfType(udt) => DataBlock::of_type(udt),
                 DbChoice::Global => DataBlock::Global { vars: Vec::new() },
-                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None },
+                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None },
             }),
         };
         p.add_block(&self.name, self.number, kind)
@@ -514,6 +516,17 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                         keep = false;
                     }
                 });
+            }
+            Dialog::LeftOut(what) => {
+                ui.heading("Type the passwords again");
+                ui.label("Passwords and PINs are not stored on the Raspberry Pi. Before you download this project again, set:");
+                for w in what.iter() {
+                    ui.label(format!("•  {w}"));
+                }
+                ui.add_space(8.0);
+                if ui.button("OK").clicked() {
+                    keep = false;
+                }
             }
             Dialog::Error(msg) => {
                 ui.heading("Error");

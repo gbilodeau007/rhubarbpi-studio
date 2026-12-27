@@ -2,12 +2,13 @@
 
 use super::EditCtx;
 use crate::app::Tab;
+use crate::complete;
 use crate::style::palette;
 use crate::trend::{self, TrendCmd};
 use crate::widgets::editor_header;
 use egui::{RichText, TextEdit};
 use plc_core::types::{DataType, Elementary};
-use plc_core::{BlockKind, DataBlock, Id, Project, TrendTrigger, TriggerCondition, VarDecl, WatchRow, TREND_TAGS};
+use plc_core::{BlockKind, Id, Project, TrendTrigger, TriggerCondition, WatchRow, TREND_TAGS};
 
 /// Says where live values come from, or how to get some.
 pub(super) fn online_note(ui: &mut egui::Ui, ctx: &EditCtx) {
@@ -125,34 +126,11 @@ pub fn watch_table(ui: &mut egui::Ui, p: &mut Project, id: Id, ctx: &mut EditCtx
 }
 
 /// Values a trend can record (and a watch table can show), grouped for the picker: (group, operand, type).
-/// Tags and the numeric and Bool members of global and instance DBs
-/// (structures one level deep). System tags are left out: they only exist online when the
-/// program uses them, so they can still be typed in.
+/// Tags, and every single value in global and instance DBs, through structures, block
+/// instances and short arrays at any depth. System tags are left out: they only exist
+/// online when the program uses them, so they can still be typed in.
 pub(super) fn trendable_operands(p: &Project) -> Vec<(String, String, String)> {
     let mut v = Vec::new();
-    // Adds `prefix.name` if it is a single value, or its members if it is a structure.
-    let add = |v: &mut Vec<(String, String, String)>, group: &str, prefix: &str, d: &VarDecl| {
-        match d.data_type.parse::<DataType>() {
-            Ok(DataType::Elementary(e)) if !matches!(e, Elementary::String | Elementary::Char) => {
-                v.push((group.to_string(), format!("{prefix}.{}", d.name), d.data_type.clone()));
-            }
-            Ok(DataType::Named(n)) => {
-                if let Some(members) = std_fb_members(&n) {
-                    // A timer or counter kept inside a function block (multi-instance).
-                    for (m, ty) in members {
-                        v.push((group.to_string(), format!("{prefix}.{}.{m}", d.name), ty.to_string()));
-                    }
-                } else if let Some(u) = p.udt_by_name(n.trim_matches('"')) {
-                    for m in &u.members {
-                        if matches!(m.data_type.parse::<DataType>(), Ok(DataType::Elementary(e)) if !matches!(e, Elementary::String | Elementary::Char)) {
-                            v.push((group.to_string(), format!("{prefix}.{}.{}", d.name, m.name), m.data_type.clone()));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    };
     for t in &p.tags {
         if !matches!(t.data_type.parse::<DataType>(), Ok(DataType::Elementary(Elementary::String | Elementary::Char))) {
             v.push(("Tags".into(), format!("\"{}\"", t.name), format!("{} · {}", t.data_type, t.address)));
@@ -161,43 +139,22 @@ pub(super) fn trendable_operands(p: &Project) -> Vec<(String, String, String)> {
     for b in &p.blocks {
         let BlockKind::Db(db) = &b.kind else { continue };
         let group = format!("\"{}\"", b.name);
-        match db {
-            DataBlock::Global { .. } | DataBlock::OfType { .. } => {
-                for d in p.global_vars(db).unwrap_or_default() {
-                    add(&mut v, &group, &group, d);
-                }
-            }
-            DataBlock::Instance { fb, .. } => {
-                if let Some(tpo) = db.tpo() {
-                    for pin in tpo.inputs().iter().chain(tpo.outputs()) {
-                        add(&mut v, &group, &group, &VarDecl::new(pin.name, pin.data_type));
-                    }
-                } else if let Some(members) = std_fb_members(fb) {
-                    for (name, ty) in members {
-                        add(&mut v, &group, &group, &VarDecl::new(name, ty));
-                    }
-                } else if let Some(code) = p.block_by_name(fb).and_then(|f| f.code()) {
-                    let i = &code.interface;
-                    for d in i.input.iter().chain(&i.output).chain(&i.in_out).chain(&i.stat) {
-                        add(&mut v, &group, &group, d);
-                    }
-                }
-            }
+        let members = match db.tpo() {
+            // A technology object's settings are on its own page.
+            Some(tpo) => tpo.inputs().iter().chain(tpo.outputs()).map(|pin| (format!(".{}", pin.name), pin.data_type.to_string())).collect(),
+            None => complete::db_members(p, db),
+        };
+        let mut found = Vec::new();
+        for (m, ty) in members {
+            complete::values_below(p, &format!("{group}{m}"), &ty, &mut found);
+        }
+        v.extend(found.into_iter().map(|(op, ty)| (group.clone(), op, ty)));
+        if v.len() >= complete::MAX_VALUES {
+            v.truncate(complete::MAX_VALUES);
+            break;
         }
     }
     v
-}
-
-/// The members of a standard timer, counter or edge instance.
-fn std_fb_members(fb: &str) -> Option<&'static [(&'static str, &'static str)]> {
-    Some(match fb.to_ascii_uppercase().as_str() {
-        "TON" | "TOF" | "TP" => &[("IN", "Bool"), ("PT", "Time"), ("Q", "Bool"), ("ET", "Time")],
-        "CTU" => &[("CU", "Bool"), ("R", "Bool"), ("PV", "Int"), ("Q", "Bool"), ("CV", "Int")],
-        "CTD" => &[("CD", "Bool"), ("LD", "Bool"), ("PV", "Int"), ("Q", "Bool"), ("CV", "Int")],
-        "CTUD" => &[("CU", "Bool"), ("CD", "Bool"), ("R", "Bool"), ("LD", "Bool"), ("PV", "Int"), ("QU", "Bool"), ("QD", "Bool"), ("CV", "Int")],
-        "R_TRIG" | "F_TRIG" => &[("CLK", "Bool"), ("Q", "Bool")],
-        _ => return None,
-    })
 }
 
 /// A ⏷ button that lists the operands of [`trendable_operands`]; picking one replaces `text`.
@@ -231,6 +188,9 @@ pub(super) fn pick_operand(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::
                         picked = Some(op.clone());
                         ui.close();
                     }
+                }
+                if list.len() >= complete::MAX_VALUES {
+                    ui.label(RichText::new("There are more: type the name of one that isn't here.").weak());
                 }
             });
         })

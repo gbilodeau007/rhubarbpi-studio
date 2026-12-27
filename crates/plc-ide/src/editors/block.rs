@@ -84,7 +84,13 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState,
         Some(Language::St) => {
             let iface = p.block(id).unwrap().code().unwrap().interface.clone();
             let Body::St(src) = &mut p.block_mut(id).unwrap().code_mut().unwrap().body else { unreachable!() };
-            super::st::show(ui, src, &iface, ctx.diags, &mut state.st, ctx.online.map(|o| (o, id)));
+            // Each block's code is a text field of its own, or the next one opened would take
+            // over the focus, the selection and the undo steps of this one.
+            let online = ctx.online.map(|o| (o, id));
+            let clicked = ui.push_id(("st", id), |ui| super::st::show(ui, src, &iface, ctx.diags, &mut state.st, online)).inner;
+            if let Some(name) = clicked.and_then(|at| super::st::called_block(p, id, at)) {
+                super::open_block(p, &name, ctx);
+            }
         }
         Some(Language::Lad) => super::ladder::show(ui, p, id, &mut state.ladder, ctx),
         None => {}
@@ -249,4 +255,46 @@ fn start_values(ui: &mut egui::Ui, id: Id, members: &[VarDecl], start: &mut Vec<
         start.remove(i);
     }
     remove.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2};
+
+    #[test]
+    fn a_block_opened_from_a_call_is_not_typed_over() {
+        let mut p = plc_core::example::example_project();
+        let code = |src: &str| CodeBlock { interface: Interface::default(), body: Body::St(src.into()) };
+        let callee = p.add_block("Callee_Block", 80, BlockKind::Fc { code: code("// keep this text") });
+        let caller = p.add_block("Caller", 81, BlockKind::Fc { code: code("\"Callee_Block\"();") });
+        let ctx = egui::Context::default();
+        let mut states = [EditorState::default(), EditorState::default()];
+        let mut t = 0.0;
+        let mut frame = |p: &mut Project, id: Id, events: Vec<Event>| {
+            t += 0.03;
+            let mut ec = EditCtx::new(&[]);
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 900.0))), time: Some(t), events, ..Default::default() };
+            let state = &mut states[(id == callee) as usize];
+            ctx.run_ui(input, |ui| show(ui, p, id, state, &mut ec)).textures_delta.clear();
+            ec.open
+        };
+        let mut opened = None;
+        'search: for y in (60..700).step_by(8) {
+            let pos = Pos2::new(90.0, y as f32);
+            for _ in 0..20 {
+                frame(&mut p, caller, vec![Event::PointerMoved(pos)]);
+            }
+            for pressed in [true, false, true, false] {
+                opened = frame(&mut p, caller, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+                if opened.is_some() {
+                    break 'search;
+                }
+            }
+        }
+        assert_eq!(opened, Some(Tab::Block(callee)));
+        frame(&mut p, callee, vec![]);
+        frame(&mut p, callee, vec![Event::Text("X".into())]);
+        assert!(matches!(&p.block(callee).unwrap().code().unwrap().body, Body::St(s) if s == "// keep this text"));
+    }
 }

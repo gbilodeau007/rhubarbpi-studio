@@ -842,6 +842,7 @@ struct Leaf {
     at: u32,
     size: u32,
     bool: bool,
+    real: bool,
 }
 
 /// The elementary values of a type placed at byte `base`.
@@ -849,7 +850,7 @@ fn leaves(ty: &CType, layouts: &[Layout], base: u32, out: &mut Vec<Leaf>) {
     match ty {
         CType::Elem(_) => {
             if let Some(t) = ty.vm_ty() {
-                out.push(Leaf { at: base, size: t.bytes(), bool: t == Ty::Bool });
+                out.push(Leaf { at: base, size: t.bytes(), bool: t == Ty::Bool, real: t == Ty::F32 });
             }
         }
         CType::Array { lo, hi, elem } => {
@@ -861,7 +862,7 @@ fn leaves(ty: &CType, layouts: &[Layout], base: u32, out: &mut Vec<Leaf>) {
         CType::Struct(id) | CType::Fb(FbKind::User(id)) => {
             for f in &layouts[*id].fields {
                 if f.is_ptr {
-                    out.push(Leaf { at: base + f.offset, size: 4, bool: false });
+                    out.push(Leaf { at: base + f.offset, size: 4, bool: false, real: false });
                 } else {
                     leaves(&f.ty, layouts, base + f.offset, out);
                 }
@@ -869,7 +870,7 @@ fn leaves(ty: &CType, layouts: &[Layout], base: u32, out: &mut Vec<Leaf>) {
         }
         CType::Fb(FbKind::Std(fb)) => {
             for &(_, t, off, _) in fb.fields() {
-                out.push(Leaf { at: base + off, size: t.bytes(), bool: t == Ty::Bool });
+                out.push(Leaf { at: base + off, size: t.bytes(), bool: t == Ty::Bool, real: t == Ty::F32 });
             }
         }
         CType::AnyInt | CType::AnyReal => {}
@@ -1018,6 +1019,82 @@ fn modbus_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::modbus::Modbu
     Ok(out)
 }
 
+/// The program's EtherNet/IP clients: their controllers and jobs, resolved.
+fn logix_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::logix::LogixClient>, String> {
+    use plc_core::logix::{parse_tag, Segment};
+    use plc_core::project::LogixType as T;
+    use plc_vm::logix::{push_index, push_name, Job, LogixClient, TagType, MAX_REQUEST};
+    let mut out = Vec::new();
+    for b in p.logix_clients() {
+        let err = |m: String| format!("\"{}\": {m}", b.name);
+        let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let empty = plc_core::project::LogixSettings::default();
+        let cfg = db.logix().unwrap_or(&empty);
+        let mut jobs = Vec::new();
+        for (i, j) in cfg.jobs.iter().enumerate() {
+            let err = |m: String| err(format!("job {}: {m}", i + 1));
+            let ty = match j.data_type {
+                T::Bool => TagType::Bool,
+                T::Sint => TagType::Sint,
+                T::Int => TagType::Int,
+                T::Dint => TagType::Dint,
+                T::Real => TagType::Real,
+            };
+            let n = j.count as u32;
+            if n == 0 || j.count > ty.max_count() {
+                return Err(err(format!("count {n} must be 1 to {}", ty.max_count())));
+            }
+            // The path. A BOOL array is addressed by its 32-bit words, so its index stays out.
+            let mut tag = parse_tag(&j.tag).map_err(&err)?;
+            let first_bit = match tag.last() {
+                Some(Segment::Index(i)) if ty == TagType::Bool => Some(*i),
+                _ if ty == TagType::Bool && n > 1 => Some(0),
+                _ => None,
+            };
+            if matches!(tag.last(), Some(Segment::Index(_))) && first_bit.is_some() {
+                tag.pop();
+            }
+            let mut path = Vec::new();
+            for s in &tag {
+                match s {
+                    Segment::Name(name) => push_name(&mut path, name),
+                    Segment::Index(i) => push_index(&mut path, *i),
+                }
+            }
+            // The local values: single ones, or arrays, of the type's size and kind.
+            let operand = j.operand.trim();
+            let (addr, local_ty) = c.resolve(operand, None).map_err(|e| err(format!("{operand}: {e}")))?;
+            let (_, hi, values) = area_of(p, c, addr / 8).ok_or_else(|| err(format!("{operand} is not in the I, Q, M area or a DB")))?;
+            let fits = |l: &Leaf| l.size == ty.size() && l.bool == (ty == TagType::Bool) && l.real == (ty == TagType::Real);
+            let mut own = Vec::new();
+            leaves(&local_ty, &c.layouts, addr / 8, &mut own);
+            if !own.first().is_some_and(fits) {
+                return Err(err(format!("{operand} is a {}; {} values go to or come from {}", local_ty.name(&c.layouts), j.data_type.label(), j.data_type.local())));
+            }
+            if addr / 8 < DB_START {
+                let size = if ty == TagType::Bool { n } else { 8 * ty.size() * n };
+                if addr + size > bits(hi) {
+                    return Err(err(format!("{n} values from {operand} go past the end of its area")));
+                }
+            } else {
+                let at = |i: u32| addr / 8 + i * ty.size();
+                let places: std::collections::HashSet<u32> = values.iter().filter(|l| fits(l)).map(|l| l.at).collect();
+                if !(0..n).all(|i| places.contains(&at(i))) {
+                    return Err(err(format!("there are not {n} consecutive {} values from {operand} on in its DB", j.data_type.local())));
+                }
+            }
+            let job = Job { write: j.write, ty, tag: j.tag.trim().to_string(), path, first_bit, count: j.count, local: addr };
+            if job.longest_request() > MAX_REQUEST {
+                return Err(err("the tag name and its values are too long for one request; use fewer values".into()));
+            }
+            jobs.push(job);
+        }
+        out.push(LogixClient { addr: base, host: cfg.host.trim().to_string(), jobs });
+    }
+    Ok(out)
+}
+
 /// The Profinet IO devices of the image, from the project's configuration.
 fn profinet(p: &Project) -> Result<Option<plc_vm::profinet::Profinet>, String> {
     use plc_vm::profinet as pn;
@@ -1124,6 +1201,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         opcua: opcua_server(p, c)?,
         modbus_server: modbus_server(p, c)?,
         modbus_clients: modbus_clients(p, c)?,
+        logix_clients: logix_clients(p, c)?,
         profinet: profinet(p)?,
         name: p.name.clone(),
         family: match p.device.family() {

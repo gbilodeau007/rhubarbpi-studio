@@ -19,6 +19,8 @@ use std::vec::Vec;
 struct Mem {
     image: Option<Vec<u8>>,
     run: bool,
+    source: Option<(u32, Vec<u8>)>,
+    max_source: u32,
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +42,19 @@ impl Storage for Shared {
     }
     fn set_run_on_boot(&mut self, run: bool) {
         self.0.borrow_mut().run = run;
+    }
+    fn max_source(&self) -> u32 {
+        self.0.borrow().max_source
+    }
+    fn load_source(&mut self) -> Option<(u32, Vec<u8>)> {
+        self.0.borrow().source.clone()
+    }
+    fn save_source(&mut self, program: u32, source: &[u8]) -> Result<(), String> {
+        self.0.borrow_mut().source = Some((program, source.to_vec()));
+        Ok(())
+    }
+    fn erase_source(&mut self) {
+        self.0.borrow_mut().source = None;
     }
 }
 
@@ -101,7 +116,7 @@ fn counter_image(family: Family, size_pad: usize) -> Vec<u8> {
         mem_size: stack_base + 1024,
         trace_slots: 0,
     };
-    Image { name: "counter".into(), family, device: "test".into(), io: vec![], program, web: None, opcua: None, modbus_server: None, modbus_clients: vec![], profinet: None }.encode()
+    Image { name: "counter".into(), family, device: "test".into(), io: vec![], program, web: None, opcua: None, modbus_server: None, modbus_clients: vec![], logix_clients: vec![], profinet: None }.encode()
 }
 
 #[test]
@@ -282,4 +297,45 @@ fn profinet_status_is_for_the_loaded_program() {
     let got = c.profinet_status().unwrap().unwrap();
     assert_eq!((got.len(), &got[0]), (32, &running));
     assert_eq!(pn_state::label(got[0].state), "running");
+}
+
+#[test]
+fn project_is_stored_with_its_program() {
+    let storage = Shared::default();
+    storage.0.borrow_mut().max_source = 20_000;
+    let connect = || Client::new(Loop { server: server(storage.clone()), dec: Decoder::new(), out: vec![] });
+    let mut c = connect();
+    assert_eq!(c.read_source(|_, _| {}).unwrap(), None);
+    let image = counter_image(Family::Pico, 0);
+    let id = plc_vm::image::checksum(&image);
+    let source: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
+    // Without a program, or with another one, there is nothing it belongs to.
+    assert!(c.store_source(id, &source).unwrap().is_err());
+    c.download(&image, |_, _| {}).unwrap();
+    assert!(c.store_source(id ^ 1, &source).unwrap().is_err());
+    assert!(c.store_source(id, &vec![0; 20_001]).unwrap().unwrap_err().contains("at most"));
+    assert_eq!(c.read_source(|_, _| {}).unwrap(), None);
+
+    assert_eq!(c.store_source(id, &source).unwrap(), Ok(()));
+    assert_eq!(c.read_source(|_, _| {}).unwrap().as_ref(), Some(&source));
+    // Still there after a power cut.
+    let mut c = connect();
+    assert_eq!(c.read_source(|_, _| {}).unwrap().as_ref(), Some(&source));
+    // An older IDE downloads another program without its project: the old one goes.
+    c.download(&counter_image(Family::Pico, 64), |_, _| {}).unwrap();
+    assert_eq!(c.read_source(|_, _| {}).unwrap(), None);
+    assert!(storage.0.borrow().source.is_none());
+    // One left behind on disk for another program is not given out either.
+    storage.0.borrow_mut().source = Some((id, source));
+    assert_eq!(connect().read_source(|_, _| {}).unwrap(), None);
+}
+
+#[test]
+fn devices_without_room_for_projects_say_so() {
+    let mut c = Client::new(Loop { server: server(Shared::default()), dec: Decoder::new(), out: vec![] });
+    let image = counter_image(Family::Pico, 0);
+    c.download(&image, |_, _| {}).unwrap();
+    assert!(c.store_source(plc_vm::image::checksum(&image), b"x").unwrap().is_err());
+    // The program is not affected.
+    c.ok(&Request::Start { warm: false }).unwrap();
 }

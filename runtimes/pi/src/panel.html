@@ -42,6 +42,7 @@ h2 { margin:0; padding:8px; text-align:center; font-size:18px; font-weight:600; 
 <dt>PLC Name:</dt><dd id="name">–</dd>
 <dt>PLC Address:</dt><dd id="address">–</dd>
 <dt>PLC Type:</dt><dd id="type">–</dd>
+<dt>Runtime Version:</dt><dd id="version">–</dd>
 <dt>Program Name:</dt><dd id="program">–</dd>
 </dl>
 <div id="alert" role="alert" hidden></div>
@@ -56,7 +57,7 @@ h2 { margin:0; padding:8px; text-align:center; font-size:18px; font-weight:600; 
 "use strict";
 const $ = id => document.getElementById(id);
 const MAX = 200;
-let boot = 0, since = 0, state = "", asking = 0, refused = "";
+let boot = 0, since = 0, version = "", state = "", asking = 0, refused = "";
 
 function text(id, s) { if ($(id).textContent !== s) $(id).textContent = s; }
 
@@ -65,6 +66,9 @@ function alertText(s) { text("alert", s); $("alert").hidden = !s; }
 function stopAsking() { clearTimeout(asking); asking = 0; $("run").classList.remove("ask"); }
 
 function show(s) {
+  // The runtime was updated while the panel was open: load the new one's page.
+  if (version && s.version !== version) { location.reload(); return; }
+  version = s.version;
   document.body.classList.remove("lost");
   if (s.boot !== boot) { $("msgs").replaceChildren(); boot = s.boot; }
   since = s.next;
@@ -73,6 +77,7 @@ function show(s) {
   text("name", s.name);
   text("address", s.address || "no network");
   text("type", s.type);
+  text("version", s.version);
   text("program", s.state === "none" ? "no program loaded" : s.program);
   $("run").classList.toggle("on", state === "run");
   $("stop").classList.toggle("on", state === "stop");

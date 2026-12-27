@@ -6,7 +6,8 @@ use egui::{FontId, RichText, TextEdit};
 use plc_core::st_lexer::{lex, TokenKind};
 use plc_core::validate::{Diagnostic, Severity};
 use crate::online::{LiveValue, Online};
-use plc_core::{Id, Interface};
+use plc_core::types::DataType;
+use plc_core::{BlockKind, BlockType, Body, DataBlock, Id, Interface, Project};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -35,6 +36,7 @@ const SNIPPETS: &[(&str, &str)] = &[
     ("COM_Write", "#status := COM_Write(LADDR := %QB4, LEN := 12, RECORD := \"\"); // LEN is optional: the whole DB\n"),
 ];
 
+/// Shows the editor. Returns where in the code (in chars) it was double-clicked, if it was.
 pub fn show(
     ui: &mut egui::Ui,
     src: &mut String,
@@ -42,7 +44,8 @@ pub fn show(
     diags: &[Diagnostic],
     state: &mut StState,
     online: Option<(&dyn Online, Id)>,
-) {
+) -> Option<usize> {
+    let mut clicked = None;
     let pal = palette(ui);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Insert:").weak());
@@ -124,6 +127,10 @@ pub fn show(
             if let Some(r) = out.cursor_range {
                 state.cursor = Some(r.primary.index.0);
                 state.selection = Some((r.primary.index.0, r.secondary.index.0));
+                // The double-click has just selected the word there.
+                if out.response.double_clicked() {
+                    clicked = Some(r.primary.index.0.min(r.secondary.index.0));
+                }
             }
             if let Some((on, block)) = online {
                 // Monitor column: the values of the variables on each line, shortened to fit.
@@ -167,6 +174,38 @@ pub fn show(
             }
         });
     });
+    clicked
+}
+
+/// The FC or FB called at `at` (in chars) of block `id`'s code, if the name there is a call:
+/// `"Function"(…)`, or `"Instance_DB"(…)` and `#instance(…)` for the FB they belong to.
+pub fn called_block(p: &Project, id: Id, at: usize) -> Option<String> {
+    let code = p.block(id)?.code()?;
+    let Body::St(src) = &code.body else { return None };
+    let at = src.char_indices().nth(at)?.0;
+    let toks: Vec<_> = lex(src).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
+    let i = toks.iter().position(|t| t.start <= at && at < t.end)?;
+    if toks.get(i + 1)?.text(src) != "(" {
+        return None;
+    }
+    let text = toks[i].text(src);
+    let local = |n: &str| match code.interface.find(n)?.1.parsed_type() {
+        Ok(DataType::Named(fb)) => Some(fb),
+        _ => None,
+    };
+    let global = |n: &str| match &p.block_by_name(n)?.kind {
+        BlockKind::Db(DataBlock::Instance { fb, .. }) => Some(fb.clone()),
+        BlockKind::Db(_) => None,
+        _ => Some(n.to_string()),
+    };
+    let name = match toks[i].kind {
+        TokenKind::LocalRef => local(&text[1..]),
+        TokenKind::GlobalRef => global(&text[1..text.len() - 1]),
+        TokenKind::Ident => local(text).or_else(|| global(text)),
+        _ => None,
+    }?;
+    // Timers and the other standard blocks have no code to open.
+    p.block_by_name(&name).filter(|b| matches!(b.block_type(), BlockType::Fc | BlockType::Fb)).map(|b| b.name.clone())
 }
 
 /// `"Data".level_pct` → `level_pct`, `#motor.speed` → `speed`, `"Start"` → `Start`; `#a` and `%MW2` stay.
@@ -332,5 +371,73 @@ mod tests {
         let mut u = String::from("äö");
         insert_at(&mut u, Some(1), "-");
         assert_eq!(u, "ä-ö");
+    }
+
+    /// The example with FC "Scale", FB "Conveyor" and an FB in ST with this code.
+    fn st_project(src: &str) -> (Project, Id) {
+        let mut p = plc_core::example::example_project();
+        let mut code = |name: &str, fb: bool, iface: Interface, src: &str| {
+            let code = plc_core::CodeBlock { interface: iface, body: Body::St(src.into()) };
+            p.add_block(name, 90, if fb { BlockKind::Fb { code } } else { BlockKind::Fc { code } })
+        };
+        code("Scale", false, Interface::default(), "");
+        let stat = vec![plc_core::VarDecl::new("belt", "\"Conveyor\""), plc_core::VarDecl::new("tmr", "TON")];
+        let id = code("Caller", true, Interface { stat, ..Default::default() }, src);
+        (p, id)
+    }
+
+    #[test]
+    fn the_block_of_a_call() {
+        let src = "// é\n\"Scale\"(x := 1);\n\"Conveyor_DB\" (start := TRUE);\n#belt(start := TRUE);\n#tmr(IN := TRUE);\n\"Data\".level_pct := 1.0;\nx := ABS(1); Scale();";
+        let (p, id) = st_project(src);
+        let at = |word: &str| {
+            let byte = src.find(word).unwrap() + 1;
+            called_block(&p, id, src[..byte].chars().count())
+        };
+        assert_eq!(at("\"Scale").as_deref(), Some("Scale"));
+        // An instance opens the FB, not its data block.
+        assert_eq!(at("\"Conveyor_DB").as_deref(), Some("Conveyor"));
+        assert_eq!(at("#belt").as_deref(), Some("Conveyor"));
+        assert_eq!(at(" Scale();").as_deref(), Some("Scale"));
+        for other in ["#tmr", "\"Data", "ABS", "start", "level"] {
+            assert_eq!(at(other), None, "{other}");
+        }
+        assert_eq!(called_block(&p, id, 10_000), None);
+    }
+
+    #[test]
+    fn double_click_tells_where() {
+        let mut src = String::from("\"Scale\"(x := 1);");
+        let (ctx, mut st) = (egui::Context::default(), StState::default());
+        let iface = Interface::default();
+        let mut t = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            t += 0.03;
+            let mut got = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| got = show(ui, &mut src, &iface, &[], &mut st, None));
+            out.textures_delta.clear();
+            got
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let mut found = Vec::new();
+        for y in (20..120).step_by(8) {
+            let pos = egui::pos2(75.0, y as f32);
+            for _ in 0..30 {
+                frame(vec![egui::Event::PointerMoved(pos)]);
+            }
+            for pressed in [true, false, true, false] {
+                found.extend(frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]));
+            }
+        }
+        // On the first line it is the name; below the text the end of it.
+        assert!(found.contains(&1), "{found:?}");
     }
 }

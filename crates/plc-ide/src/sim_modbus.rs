@@ -1,10 +1,12 @@
 //! The simulated PLC's Modbus objects. The server of a TPO_ModbusServer listens on
 //! this computer (127.0.0.1); the clients of TPO_ModbusClients connect from this
-//! computer to their servers, which may be real devices on the network.
+//! computer to their servers, which may be real devices on the network. So do the
+//! EtherNet/IP clients of TPO_LogixClients.
 //!
 //! Their threads reach the PLC memory through a queue that the simulator works
 //! off between cycles ([`SimModbus::serve`]), as a device does.
 
+use plc_vm::logix::LogixClient;
 use plc_vm::modbus::{ModbusClient, ModbusServer};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -39,8 +41,11 @@ impl plc_modbus::Plc for SimPlc {
 /// A client of the simulation and its last message.
 pub struct SimClient {
     pub host: String,
+    /// "Modbus client 1", "EtherNet/IP client 1".
+    pub what: String,
     pub last: Arc<Mutex<String>>,
-    _client: plc_modbus::Client,
+    /// Stops when dropped.
+    _client: Box<dyn std::any::Any>,
 }
 
 pub struct SimModbus {
@@ -52,7 +57,7 @@ pub struct SimModbus {
 }
 
 impl SimModbus {
-    pub fn start(server: Option<ModbusServer>, clients: Vec<ModbusClient>) -> SimModbus {
+    pub fn start(server: Option<ModbusServer>, clients: Vec<ModbusClient>, logix: Vec<LogixClient>) -> SimModbus {
         let (tx, rx) = channel::<Job>();
         let wake: Wake = Default::default();
         let plc = SimPlc { jobs: tx, wake: wake.clone() };
@@ -71,20 +76,27 @@ impl SimModbus {
             }
             (cfg, started.map_err(|_: String| format!("no free port ({last})")))
         });
-        let clients = clients
-            .into_iter()
-            .map(|c| {
-                let last = Arc::new(Mutex::new("starting…".to_string()));
-                let l = last.clone();
-                let host = c.host.clone();
-                let log: plc_modbus::Log = Arc::new(move |m: &str| {
-                    if let Ok(mut s) = l.lock() {
-                        *s = m.to_string();
-                    }
-                });
-                SimClient { host, last, _client: plc_modbus::Client::start(c, plc.clone(), log) }
-            })
-            .collect();
+        // The last message of a client, and where it writes it.
+        let line = || {
+            let last = Arc::new(Mutex::new("starting…".to_string()));
+            let l = last.clone();
+            let log: plc_modbus::Log = Arc::new(move |m: &str| {
+                if let Ok(mut s) = l.lock() {
+                    *s = m.to_string();
+                }
+            });
+            (last, log)
+        };
+        let mut list = Vec::new();
+        for (i, c) in clients.into_iter().enumerate() {
+            let ((last, log), host) = (line(), c.host.clone());
+            list.push(SimClient { host, what: format!("Modbus client {}", i + 1), last, _client: Box::new(plc_modbus::Client::start(c, plc.clone(), log)) });
+        }
+        for (i, c) in logix.into_iter().enumerate() {
+            let ((last, log), host) = (line(), c.host.clone());
+            list.push(SimClient { host, what: format!("EtherNet/IP client {}", i + 1), last, _client: Box::new(plc_logix::Client::start(c, plc.clone(), log)) });
+        }
+        let clients = list;
         SimModbus { server, clients, jobs: Some(rx), wake }
     }
 
@@ -132,7 +144,7 @@ mod tests {
     fn serves_on_a_fallback_port_and_answers_between_cycles() {
         // 502 needs root on Linux, so this lands on 5020.. unless run as root.
         let cfg = ModbusServer { addr: 8 * (M_START + 512), port: 502, hold: (DB_START, 4), high_first: true, spans: vec![] };
-        let sim = SimModbus::start(Some(cfg), Vec::new());
+        let sim = SimModbus::start(Some(cfg), Vec::new(), Vec::new());
         let addr = sim.server_address().unwrap().unwrap();
         assert!(sim.server_up());
         let port: u16 = addr.rsplit(':').next().unwrap().parse().unwrap();

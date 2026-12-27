@@ -64,6 +64,14 @@ impl<'a> EditCtx<'a> {
     }
 }
 
+/// Opens the FC or FB called `name` in a tab of its own.
+fn open_block(p: &Project, name: &str, ctx: &mut EditCtx) {
+    match p.block_by_name(name) {
+        Some(b) => ctx.open = Some(Tab::Block(b.id)),
+        None => ctx.status = Some(format!("There is no block \"{name}\" in this project.")),
+    }
+}
+
 /// Per-tab editor state that is not part of the project (selection, scroll requests...).
 #[derive(Default)]
 pub struct EditorState {
