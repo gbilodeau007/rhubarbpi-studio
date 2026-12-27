@@ -957,7 +957,7 @@ fn tpo(ty: TpoType) -> Topic {
                 .note("AB tags are named as in Studio 5000: `Speed`, `Line[2].Motor.Run`, `Program:MainProgram.Count`. BOOL, SINT, INT, DINT and REAL, and arrays of them; not strings, whole structures, or single bits of an integer.")
                 .note("One job moves up to 100 DINT or REAL, 200 INT, 400 SINT, or 3169 BOOL. Of a BOOL array only the bits of the job are written.")
                 .note("EtherNet/IP has no login: use it on a network you trust.")
-                .note(format!("{pi_only} Needs a runtime v0.14.0 or newer."));
+                .note(format!("{pi_only} Needs a runtime v0.15.0 or newer."));
         }
     }
     let instance = format!("{}_1", ty.short_name());
@@ -1344,7 +1344,7 @@ fn ide_topics() -> Vec<Topic> {
         Topic::new(DEVICE, "Device panel", g)
             .text("Connects to the PLC: a Raspberry Pi over the network (port 7878), a Pico over USB. Then Download loads the program and Run starts it.")
             .note("The device keeps the program, and after a power cut comes back in RUN or STOP as it was.")
-            .note("A Raspberry Pi (runtime v0.14 or newer) also keeps the project itself. Upload from Pi opens it on any computer: first connect from a project for a Raspberry Pi, with its address.")
+            .note("A Raspberry Pi (runtime v0.15 or newer) also keeps the project itself. Upload from Pi opens it on any computer: first connect from a project for a Raspberry Pi, with its address.")
             .note("Anyone who can reach the Pi over the network can read that project. Passwords (OPC UA, Wi-Fi) and the web page's PinCode are therefore left out and must be typed again after an upload, but not one written in the program's code or in a comment.")
             .note("When the device runs this project's program, the editors, watch tables and trends show its values.")
             .note("Update runtime… installs a newer firmware or runtime (from v0.4.0 on; for an older Pico, hold BOOTSEL while plugging it in).")

@@ -240,7 +240,7 @@ fn connect(t: &Target) -> std::io::Result<(Client<Box<dyn Stream>>, DeviceInfo)>
     Ok((c, info))
 }
 
-const NO_SOURCES: &str = "this runtime can't store projects: update it to 0.14 or newer";
+const NO_SOURCES: &str = "this runtime can't store projects: update it to 0.15 or newer";
 
 /// Whether an answer means that the runtime is too old to know the request.
 fn unknown_request(e: &str) -> bool {
@@ -264,7 +264,7 @@ fn read_source<T: Read + Write>(c: &mut Client<T>, progress: impl FnMut(usize, u
     }
     match c.read_source(progress) {
         Ok(Some(source)) => Ok(source),
-        Ok(None) => Err(err("there is no project on the device. It is stored with a download from RhubarbPi Studio 0.14 or newer to a runtime 0.14 or newer")),
+        Ok(None) => Err(err("there is no project on the device. It is stored with a download from RhubarbPi Studio 0.15 or newer to a runtime 0.15 or newer")),
         Err(e) if e.kind() != std::io::ErrorKind::Other => Err(e),
         Err(e) if unknown_request(&e.to_string()) => Err(err(NO_SOURCES)),
         Err(e) => Err(err(&e.to_string())),
@@ -969,19 +969,19 @@ mod web_tests {
 
     #[test]
     fn projects_and_older_runtimes() {
-        let (v3, v13, v14) = ("RhubarbPi Studio runtime 0.3.1 for Raspberry Pi", "RhubarbPi Studio runtime 0.13.0 for Raspberry Pi", "RhubarbPi Studio runtime 0.14.0 for Raspberry Pi");
+        let (v3, v14, v15) = ("RhubarbPi Studio runtime 0.3.1 for Raspberry Pi", "RhubarbPi Studio runtime 0.14.0 for Raspberry Pi", "RhubarbPi Studio runtime 0.15.0 for Raspberry Pi");
         let source = vec![7u8; 9000];
         // Said, but no reason for the download to fail.
-        let mut c = Device::new(true, v13);
+        let mut c = Device::new(true, v14);
         assert_eq!(store_source(&mut c, 1, &source).unwrap(), Err(NO_SOURCES.into()));
-        assert!(read_source(&mut c, |_, _| {}).unwrap_err().to_string().contains("0.14"));
+        assert!(read_source(&mut c, |_, _| {}).unwrap_err().to_string().contains("0.15"));
         // Before 0.4 an unknown request gets no answer at all, so nothing but Hello is asked.
         let mut c = Device::new(true, v3);
         assert_eq!(store_source(&mut c, 1, &source).unwrap(), Err(NO_SOURCES.into()));
         assert!(read_source(&mut c, |_, _| {}).is_err());
         assert_eq!(c.io_mut().asked, [0, 0]);
 
-        let mut c = Device::new(false, v14);
+        let mut c = Device::new(false, v15);
         assert!(read_source(&mut c, |_, _| {}).unwrap_err().to_string().contains("no project"));
         assert_eq!(store_source(&mut c, 1, &source).unwrap(), Ok(()));
         assert_eq!(read_source(&mut c, |_, _| {}).unwrap(), source);

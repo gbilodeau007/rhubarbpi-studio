@@ -120,7 +120,7 @@ impl<T: Read + Write> Client<T> {
     }
 
     /// Gives the device the project its loaded program was made from, to keep. The inner
-    /// error is the device's answer when it doesn't: a Pico, or a runtime older than 0.14.
+    /// error is the device's answer when it doesn't: a Pico, or a runtime older than 0.15.
     /// Only ask runtimes 0.4.0 or newer, as with [`Client::profinet_status`].
     pub fn store_source(&mut self, program: u32, source: &[u8]) -> io::Result<Result<(), String>> {
         let mut step = |req: Request| match self.call(&req)? {

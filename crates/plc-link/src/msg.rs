@@ -57,7 +57,7 @@ pub enum Request {
     /// newer; older ones answer "bad request").
     ProfinetStatus,
     /// Starts sending the project the loaded program was made from, for the device to
-    /// keep (Raspberry Pi, runtime 0.14 or newer; older ones answer "bad request").
+    /// keep (Raspberry Pi, runtime 0.15 or newer; older ones answer "bad request").
     SourceBegin { size: u32 },
     SourceChunk { offset: u32, data: Vec<u8> },
     /// Stores it with the program that has this checksum, which must be the loaded one.
