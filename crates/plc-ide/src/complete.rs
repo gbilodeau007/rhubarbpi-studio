@@ -254,7 +254,7 @@ pub fn values_below(p: &Project, prefix: &str, ty: &str, out: &mut Vec<(String, 
         }
         let Ok(t) = ty.parse::<DataType>() else { return };
         match &t {
-            DataType::Elementary(Elementary::String | Elementary::Char) => return,
+            DataType::Elementary(Elementary::String | Elementary::Char | Elementary::HwIo) => return,
             DataType::Elementary(_) => return out.push((prefix.to_string(), ty.to_string())),
             DataType::Array { lo, hi, .. } if hi.saturating_sub(*lo) >= MAX_LISTED_ELEMENTS => return,
             DataType::Array { .. } => {}

@@ -87,6 +87,9 @@ impl Subslot {
 /// and 16#80A1, as DPRD_DAT and DPWR_DAT.
 pub const COM_READ_FAULT: i16 = 0x80A0u16 as i16;
 pub const COM_WRITE_FAULT: i16 = 0x80A1u16 as i16;
+/// COM_Read and COM_Write through an HW_IO input that has no address a call gives it
+/// (16#8090, as DPRD_DAT and DPWR_DAT): nothing was copied.
+pub const COM_ADDRESS_FAULT: i16 = 0x8090u16 as i16;
 
 /// One bit per byte of the inputs and outputs, set while the byte belongs to a device
 /// that isn't exchanging good data.

@@ -5,7 +5,7 @@ use crate::app::Tab;
 use crate::dialogs::Dialog;
 use crate::widgets::{diag_list, editor_header, type_choices, VarTable};
 use egui::{CollapsingHeader, RichText, TextEdit};
-use plc_core::types::DataType;
+use plc_core::types::{DataType, Elementary};
 use plc_core::*;
 
 pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState, ctx: &mut EditCtx) {
@@ -41,6 +41,8 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState,
 
     let choices_fb = type_choices(p, true);
     let choices = type_choices(p, false);
+    let mut choices_in = choices.clone();
+    choices_in.push(Elementary::HwIo.name().to_string());
     egui::Panel::top(("iface_panel", id))
         .resizable(true)
         .default_size(200.0)
@@ -62,7 +64,11 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, state: &mut EditorState,
                                     read_only: false,
                                     allow_fb: ty == BlockType::Fb && s == Section::Static,
                                 };
-                                let ch = if table.allow_fb { &choices_fb } else { &choices };
+                                let ch = match s {
+                                    _ if table.allow_fb => &choices_fb,
+                                    Section::Input => &choices_in,
+                                    _ => &choices,
+                                };
                                 ctx.discrete |= table.show(ui, vars, ch);
                             });
                         }

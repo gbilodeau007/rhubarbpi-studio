@@ -84,7 +84,7 @@ pub fn tags(ui: &mut egui::Ui, p: &mut Project, ctx: &mut EditCtx) {
                     r.on_hover_text(problems.join("\n"));
                 }
                 egui::ComboBox::from_id_salt(("tag_ty", i)).width(80.0).selected_text(t.data_type.clone()).show_ui(ui, |ui| {
-                    for e in Elementary::ALL.iter().filter(|e| **e != Elementary::String && **e != Elementary::Char) {
+                    for e in Elementary::ALL.iter().filter(|e| !matches!(e, Elementary::String | Elementary::Char | Elementary::HwIo)) {
                         ui.selectable_value(&mut t.data_type, e.name().to_string(), e.name());
                     }
                 });
