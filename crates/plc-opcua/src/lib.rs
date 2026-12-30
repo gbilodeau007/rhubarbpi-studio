@@ -15,9 +15,14 @@ use plc_vm::Ty;
 use plc_vm::opcua::OpcUaServer;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The folder of the tags: their NodeIds are `ns=2;s=Tags.<name>`.
 pub const FOLDER: &str = "Tags";
+
+/// Longest time between two updates of the server's `_Diagnostics`, also when no tag
+/// changes.
+const DIAG_PERIOD: Duration = Duration::from_secs(1);
 
 /// Where and as what the server runs.
 #[derive(Debug, Clone)]
@@ -37,8 +42,9 @@ pub struct Bridge {
     server: Option<TagServer>,
     tokio: Option<tokio::runtime::Runtime>,
     tys: Vec<Ty>,
-    /// The values last published, to send only the ones that changed.
-    last: Mutex<Vec<Option<u64>>>,
+    /// The values last published, to send only the ones that changed, and when the
+    /// server was last updated.
+    last: Mutex<(Vec<Option<u64>>, Instant)>,
     /// The endpoint URL clients use.
     pub url: String,
     pub port: u16,
@@ -88,7 +94,7 @@ impl Bridge {
             server: Some(server),
             tokio: Some(tokio),
             tys: cfg.tags.iter().map(|t| t.ty).collect(),
-            last: Mutex::new(Vec::new()),
+            last: Mutex::new((Vec::new(), Instant::now())),
             url,
             port,
         })
@@ -101,11 +107,14 @@ impl Bridge {
         s.take_writes().into_iter().filter_map(|(i, v)| Some((i, slot(*self.tys.get(i)?, &v)?))).collect()
     }
 
-    /// Publishes the PLC's values (by tag index) and whether writes are taken.
+    /// Publishes the PLC's values (by tag index) and whether writes are taken. Only
+    /// changed values are sent; every update also brings `_Diagnostics` up to date, so
+    /// there is one at least every [`DIAG_PERIOD`].
     pub fn publish(&self, values: &[Option<u64>], accepting: bool) {
         let Some(s) = &self.server else { return };
         s.set_accepting(accepting);
-        let Ok(mut last) = self.last.lock() else { return };
+        let Ok(mut guard) = self.last.lock() else { return };
+        let (last, updated) = &mut *guard;
         let first = last.len() != values.len();
         let changed: Vec<(usize, Variant)> = values
             .iter()
@@ -114,7 +123,8 @@ impl Bridge {
             .filter_map(|(i, v)| Some((i, variant(*self.tys.get(i)?, s.types()[i], (*v)?))))
             .collect();
         *last = values.to_vec();
-        if !changed.is_empty() || first {
+        if !changed.is_empty() || first || updated.elapsed() >= DIAG_PERIOD {
+            *updated = Instant::now();
             s.set_values(changed);
         }
     }
@@ -247,6 +257,56 @@ mod bridge_tests {
     use pi_opcua::client::{ConnectOptions, Connection, SecurityMode};
     use pi_opcua::opcua::types::{NodeId, StatusCode};
     use plc_vm::web::WebTag;
+
+    /// The diagnostics go on while no tag changes, and stop when the PLC no longer
+    /// publishes, so clients can see that it is alive.
+    #[test]
+    fn diagnostics_go_on_without_changes() {
+        let dir = std::env::temp_dir().join(format!("plc_opcua_diag_{}", std::process::id()));
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = OpcUaServer {
+            addr: 0,
+            port,
+            security: 0,
+            user: String::new(),
+            password: String::new(),
+            tags: vec![WebTag { name: "Run".into(), type_name: "Bool".into(), ty: Ty::Bool, addr: 8, writable: false }],
+        };
+        let opts = Options { host: "127.0.0.1".into(), port: None, pki_dir: dir.join("server"), plc_name: "Test PLC".into() };
+        let b = Bridge::start(&cfg, &opts).unwrap();
+        // The same value again and again, like the runtime does it.
+        let publish_for = |time: Duration| {
+            let end = Instant::now() + time;
+            while Instant::now() < end {
+                b.publish(&[Some(0)], true);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        publish_for(Duration::from_millis(100));
+
+        let client = tokio::runtime::Runtime::new().unwrap();
+        let mut o = ConnectOptions::new(b.url.clone());
+        o.mode = SecurityMode::None;
+        o.pki_dir = dir.join("client");
+        let conn = client.block_on(Connection::connect(&o)).unwrap();
+        let read = || {
+            let ids = [NodeId::new(2, "_Diagnostics.Uptime_s"), NodeId::new(2, "Tags.Run")];
+            let r = client.block_on(conn.read_values(&ids)).unwrap();
+            let Some(Variant::Double(uptime)) = r[0].value else { panic!("{r:?}") };
+            (uptime, r[1].source_timestamp)
+        };
+        let (up1, tag1) = read();
+        publish_for(DIAG_PERIOD * 2);
+        let (up2, tag2) = read();
+        assert!(up2 - up1 >= DIAG_PERIOD.as_secs_f64() * 0.9, "{up1} s, then {up2} s");
+        assert_eq!(tag1, tag2, "a tag that did not change keeps its time");
+        // Nothing published: the PLC hangs.
+        std::thread::sleep(DIAG_PERIOD * 3 / 2);
+        assert_eq!(read().0, up2);
+        client.block_on(conn.disconnect());
+        drop(b);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn clients_read_and_write_plc_memory() {
