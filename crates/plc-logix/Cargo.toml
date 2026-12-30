@@ -1,6 +1,6 @@
 [package]
 name = "plc-logix"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio: EtherNet/IP client of a program for Allen-Bradley Logix tags (TPO_LogixClient)"

@@ -3388,7 +3388,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plc-commtest"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "plc-compiler"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "plc-core",
  "plc-vm",
@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "plc-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "plc-ide"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "eframe",
  "egui",
@@ -3448,14 +3448,14 @@ dependencies = [
 
 [[package]]
 name = "plc-link"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "plc-vm",
 ]
 
 [[package]]
 name = "plc-logix"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "plc-modbus",
  "plc-vm",
@@ -3463,14 +3463,14 @@ dependencies = [
 
 [[package]]
 name = "plc-modbus"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "plc-vm",
 ]
 
 [[package]]
 name = "plc-opcua"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "pi_opcua",
  "plc-vm",
@@ -3479,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "plc-runtime-pi"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "fieldlink-core",
  "libc",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "plc-vm"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "libm",
  "serde",
