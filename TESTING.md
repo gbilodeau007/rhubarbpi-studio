@@ -54,7 +54,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 
 ### Updates
 - [ ] Updating a Pico from 0.3.x firmware through the IDE (the BOOTSEL path).
-- [ ] The 0.15.0 firmware on a Pico (only the version number changed since 0.13.0), and the armv7 runtime on a real Pi.
+- [ ] The 0.15.1 firmware on a Pico (only the version number changed since 0.13.0), and the armv7 runtime on a real Pi.
 
 ### IDE, clicked through by hand
 - [ ] Box › Date & time › SET_CLOCK in the ladder editor, and the SET_CLOCK snippet in the ST editor.
@@ -149,5 +149,10 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
   - all 15 files downloaded from the release page match the checksums in its notes.
 - [x] v0.15.0 release (2026-12-26):
   - the plain Linux IDE and CommTest opened on a virtual screen (software graphics); the IDE loaded the Conveyor demo without errors;
+  - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
+  - all 15 files downloaded from the release page match the checksums in its notes.
+- [x] v0.15.1 release (2026-12-29):
+  - the OPC UA server's `_Diagnostics` go on while no tag changes: the runtime built for a Linux PC, demo in STOP, read with `pi_opcua_client`;
+  - the plain Linux IDE and CommTest opened (software graphics); the IDE loaded the Conveyor demo;
   - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
   - all 15 files downloaded from the release page match the checksums in its notes.
