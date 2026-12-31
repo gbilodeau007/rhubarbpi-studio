@@ -3426,6 +3426,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "plc-csv"
+version = "0.15.1"
+dependencies = [
+ "libc",
+ "plc-vm",
+]
+
+[[package]]
 name = "plc-ide"
 version = "0.15.1"
 dependencies = [
@@ -3434,6 +3442,7 @@ dependencies = [
  "fieldlink-core",
  "plc-compiler",
  "plc-core",
+ "plc-csv",
  "plc-link",
  "plc-logix",
  "plc-modbus",
@@ -3483,6 +3492,7 @@ version = "0.15.1"
 dependencies = [
  "fieldlink-core",
  "libc",
+ "plc-csv",
  "plc-link",
  "plc-logix",
  "plc-modbus",

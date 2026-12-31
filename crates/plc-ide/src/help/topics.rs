@@ -12,7 +12,7 @@ use plc_core::ladder::*;
 use plc_core::system::SYSTEM_TAGS;
 use plc_core::tpo::TpoType;
 use plc_core::types::{DataType, Elementary};
-use plc_core::validate::{MAX_LOGIX_CLIENTS, MAX_LOGIX_JOBS, MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_WEB_TAGS};
+use plc_core::validate::{MAX_CSV_OBJECTS, MAX_LOGIX_CLIENTS, MAX_LOGIX_JOBS, MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_WEB_TAGS};
 use plc_core::*;
 use plc_vm::stdfb::Param;
 use plc_vm::StdFb;
@@ -959,6 +959,17 @@ fn tpo(ty: TpoType) -> Topic {
                 .note("EtherNet/IP has no login: use it on a network you trust.")
                 .note(format!("{pi_only} Needs a runtime v0.15.0 or newer."));
         }
+        TpoType::Csv => {
+            t = t
+                .note("A record is a row: choose a DB, or a member of one, on the object's page. An array gives a row per element, and each member of the data type is a column. An `Array of Char` is a text.")
+                .note("The file name can have parts that change: `{date}`, `{time}`, `{no}` (the FileNo input) and `{name}` (text of the program). `log_{date}.csv` starts a new file every day. A name with a folder in it, or any character but letters, digits, `_` `-` `.` and spaces, is refused with Status 16#8002.")
+                .note("Read is all or nothing: if a value doesn't fit its member, no record is changed, and ErrorRow says where. To go through a long file, read Rows records from Row on, until Row is more than FileRows.")
+                .note("Req works on its rising edge, and a request takes some cycles. Wait for Done or Error before the next one; Missed counts those that came too early.")
+                .note("Excel with a decimal comma (French, German…) needs a semicolon as separator and Decimal comma.")
+                .note("A row appended just before a power cut can be lost, since Linux writes it to the card some seconds later. Overwrite is safe: there is always the old file or the new one.")
+                .note(format!("Up to {MAX_CSV_OBJECTS} per program, each with up to 10,000 records, 256 KB and 256 columns. Files of up to 10 MB, 100 MB and 1000 files in all; 100 MB of the disk is left free. Two objects can use the same file."))
+                .note(format!("{pi_only} Needs a runtime v0.16.0 or newer."));
+        }
     }
     let instance = format!("{}_1", ty.short_name());
     let pins = ty
@@ -979,6 +990,7 @@ fn tpo(ty: TpoType) -> Topic {
         TpoType::ModbusServer => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::ModbusClient => &[TPOS, "TPO_MODBUSSERVER", "TPO_LOGIXCLIENT", PROFINET],
         TpoType::LogixClient => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
+        TpoType::Csv => &[TPOS, TYPES, "TPO_SERIAL"],
         TpoType::WebServer => &[TPOS, "TPO_OPCUA"],
         TpoType::RcServo | TpoType::NeoPixel | TpoType::Serial => &[TPOS, IO],
     })

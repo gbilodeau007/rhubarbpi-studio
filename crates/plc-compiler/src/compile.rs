@@ -355,15 +355,10 @@ pub fn compile(p: &Project) -> Result<Compiled, Vec<CompileError>> {
     image.resize(stack_base as usize, 0);
     if let Some(at) = cx.clock {
         // The time zone, read by the clock block.
-        use plc_core::DstRule;
         use plc_vm::stdfb::{CLOCK_DST, CLOCK_OFFSET};
         let (at, c) = (at as usize, &p.clock);
         image[at + CLOCK_OFFSET as usize..][..4].copy_from_slice(&c.utc_offset_min.to_le_bytes());
-        image[at + CLOCK_DST as usize] = match c.dst {
-            DstRule::None => plc_vm::stdfb::DstRule::None,
-            DstRule::Europe => plc_vm::stdfb::DstRule::Europe,
-            DstRule::NorthAmerica => plc_vm::stdfb::DstRule::NorthAmerica,
-        } as u8;
+        image[at + CLOCK_DST as usize] = dst_code(c.dst);
     }
     for (b, at, ty) in &dbs {
         write_init(&cx, &mut image, *at, ty, "", &mut errors);
@@ -1173,6 +1168,156 @@ fn logix_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::logix::LogixCl
     Ok(out)
 }
 
+/// The device's number for a summer time rule.
+fn dst_code(d: plc_core::DstRule) -> u8 {
+    use plc_core::DstRule;
+    (match d {
+        DstRule::None => plc_vm::stdfb::DstRule::None,
+        DstRule::Europe => plc_vm::stdfb::DstRule::Europe,
+        DstRule::NorthAmerica => plc_vm::stdfb::DstRule::NorthAmerica,
+    }) as u8
+}
+
+/// The columns of a record of type `ty` that starts `at` bytes into the record.
+fn csv_columns(ty: &CType, layouts: &[Layout], name: &str, at: u32, out: &mut Vec<plc_vm::csv::Column>) -> Result<(), String> {
+    use plc_core::types::Elementary as E;
+    use plc_vm::csv::{ColType, Column, MAX_COLUMNS};
+    let mut push = |ty: ColType| {
+        if out.len() >= MAX_COLUMNS {
+            return Err(format!("a record has more than {MAX_COLUMNS} columns"));
+        }
+        out.push(Column { name: name.to_string(), ty, offset: at });
+        Ok(())
+    };
+    match ty {
+        CType::Elem(E::Char) => push(ColType::Text(1)),
+        CType::Elem(E::Date) => push(ColType::Date),
+        CType::Elem(E::Tod) => push(ColType::Tod),
+        CType::Elem(_) => push(match ty.vm_ty().ok_or_else(|| format!("{name} is a {}, which can't be in a file", ty.name(layouts)))? {
+            Ty::Bool => ColType::Bool,
+            Ty::I8 => ColType::I8,
+            Ty::I16 => ColType::I16,
+            Ty::I32 => ColType::I32,
+            Ty::I64 => ColType::I64,
+            Ty::U8 => ColType::U8,
+            Ty::U16 => ColType::U16,
+            Ty::U32 => ColType::U32,
+            Ty::U64 => ColType::U64,
+            Ty::F32 => ColType::F32,
+            Ty::F64 => ColType::F64,
+        }),
+        CType::Array { lo, hi, .. } if is_text(ty) => push(ColType::Text(u16::try_from(hi - lo + 1).map_err(|_| format!("the text {name} is too long"))?)),
+        CType::Array { lo, hi, elem } => {
+            for (n, i) in (*lo..=*hi).enumerate() {
+                csv_columns(elem, layouts, &format!("{name}[{i}]"), at + n as u32 * stride(elem, layouts), out)?;
+            }
+            Ok(())
+        }
+        CType::Struct(id) => {
+            for f in &layouts[*id].fields {
+                let path = if name.is_empty() { f.name.clone() } else { format!("{name}.{}", f.name) };
+                csv_columns(&f.ty, layouts, &path, at + f.offset, out)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!("{} is a {}, which can't be in a file", if name.is_empty() { "the record" } else { name }, ty.name(layouts))),
+    }
+}
+
+/// Whether a type is an array of characters: a text.
+fn is_text(ty: &CType) -> bool {
+    matches!(ty, CType::Array { elem, .. } if **elem == CType::Elem(plc_core::types::Elementary::Char))
+}
+
+/// What a TPO_CSV's records are: how many, bytes from one to the next, and the columns.
+fn csv_records(operand: &str, ty: &CType, layouts: &[Layout]) -> Result<(u32, u32, Vec<plc_vm::csv::Column>), String> {
+    let (rows, record) = match ty {
+        CType::Array { lo, hi, elem } if !is_text(ty) => ((hi - lo + 1) as u32, &**elem),
+        _ => (1, ty),
+    };
+    // A single value has the name of its member or tag.
+    let name = match record {
+        CType::Struct(_) => String::new(),
+        _ => operand.rsplit('.').next().unwrap_or(operand).split('[').next().unwrap_or("").trim_matches(['"', '#', ' ']).to_string(),
+    };
+    let mut columns = Vec::new();
+    csv_columns(record, layouts, &name, 0, &mut columns)?;
+    Ok((rows, stride(record, layouts), columns))
+}
+
+/// The columns and the number of records of a TPO_CSV's operand, for its page.
+pub fn csv_layout(c: &Compiled, operand: &str) -> Result<(u32, Vec<plc_vm::csv::Column>), String> {
+    let (_, ty) = c.resolve(operand.trim(), None)?;
+    csv_records(operand.trim(), &ty, &c.layouts).map(|(rows, _, columns)| (rows, columns))
+}
+
+/// The program's CSV file objects: their file names and records, resolved.
+fn csv_objects(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::csv::CsvObject>, String> {
+    use plc_core::csv::NamePart as N;
+    use plc_vm::csv::{CsvObject, NamePart, MAX_DATA, MAX_NAME_CHARS, MAX_ROWS};
+    let mut out = Vec::new();
+    for b in p.csv_objects() {
+        let err = |m: String| format!("\"{}\": {m}", b.name);
+        let addr = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let empty = plc_core::project::CsvSettings::default();
+        let cfg = db.csv().unwrap_or(&empty);
+        let parts = plc_core::csv::parse_name(&cfg.file).map_err(&err)?;
+        let in_db = |operand: &str| -> Result<(u32, CType), String> {
+            let (addr, ty) = c.resolve(operand, None).map_err(|e| err(format!("{operand}: {e}")))?;
+            if addr / 8 < DB_START {
+                return Err(err(format!("{operand} is not in a DB")));
+            }
+            Ok((addr / 8, ty))
+        };
+        let mut name_chars = (0, 0);
+        if parts.contains(&N::Name) {
+            let operand = cfg.name_operand.trim();
+            let (at, ty) = in_db(operand)?;
+            let n = size_align(&ty, &c.layouts).0;
+            if !is_text(&ty) || n > MAX_NAME_CHARS as u32 {
+                return Err(err(format!("{operand} is a {}; the text for {{name}} is an Array of Char, of up to {MAX_NAME_CHARS}", ty.name(&c.layouts))));
+            }
+            name_chars = (at, n as u16);
+        }
+        let operand = cfg.operand.trim();
+        let (base, ty) = in_db(operand)?;
+        let (rows, stride, columns) = csv_records(operand, &ty, &c.layouts).map_err(|e| err(format!("{operand}: {e}")))?;
+        if columns.is_empty() {
+            return Err(err(format!("{operand} has no members")));
+        }
+        if rows > MAX_ROWS || rows as u64 * stride as u64 > MAX_DATA as u64 {
+            return Err(err(format!("{operand} has {rows} records of {stride} bytes; at most {MAX_ROWS} records and {} KB", MAX_DATA / 1024)));
+        }
+        let name = parts
+            .into_iter()
+            .map(|p| match p {
+                N::Text(t) => NamePart::Text(t),
+                N::No(d) => NamePart::No(d),
+                N::Date => NamePart::Date,
+                N::Time => NamePart::Time,
+                N::Name => NamePart::Name,
+            })
+            .collect();
+        out.push(CsvObject {
+            addr,
+            name,
+            name_chars,
+            separator: cfg.separator.byte(),
+            decimal_comma: cfg.decimal_comma,
+            header: cfg.header,
+            timestamp: cfg.timestamp,
+            utc_offset_min: p.clock.utc_offset_min,
+            dst: dst_code(p.clock.dst),
+            base,
+            stride,
+            rows,
+            columns,
+        });
+    }
+    Ok(out)
+}
+
 /// The Profinet IO devices of the image, from the project's configuration.
 fn profinet(p: &Project) -> Result<Option<plc_vm::profinet::Profinet>, String> {
     use plc_vm::profinet as pn;
@@ -1280,6 +1425,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         modbus_server: modbus_server(p, c)?,
         modbus_clients: modbus_clients(p, c)?,
         logix_clients: logix_clients(p, c)?,
+        csv: csv_objects(p, c)?,
         profinet: profinet(p)?,
         name: p.name.clone(),
         family: match p.device.family() {

@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 22] = [
+    pub const ALL: [StdFb; 23] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -211,6 +211,7 @@ impl StdFb {
         StdFb::ModbusServer,
         StdFb::ModbusClient,
         StdFb::LogixClient,
+        StdFb::Csv,
     ];
 
     pub fn name(self) -> &'static str {
@@ -238,6 +239,7 @@ impl StdFb {
             StdFb::ModbusServer => "TPO_ModbusServer",
             StdFb::ModbusClient => "TPO_ModbusClient",
             StdFb::LogixClient => "TPO_LogixClient",
+            StdFb::Csv => "TPO_CSV",
         }
     }
 
@@ -265,6 +267,7 @@ impl StdFb {
             StdFb::ModbusServer => crate::modbus::SERVER_SIZE,
             StdFb::ModbusClient => crate::modbus::CLIENT_SIZE,
             StdFb::LogixClient => crate::logix::SIZE,
+            StdFb::Csv => crate::csv::SIZE,
         }
     }
 
@@ -289,6 +292,7 @@ impl StdFb {
             StdFb::ModbusServer => crate::modbus::SERVER_FIELDS,
             StdFb::ModbusClient => crate::modbus::CLIENT_FIELDS,
             StdFb::LogixClient => crate::logix::FIELDS,
+            StdFb::Csv => crate::csv::FIELDS,
         }
     }
 
@@ -306,6 +310,7 @@ impl StdFb {
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
             StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient | StdFb::LogixClient => "Enable",
+            StdFb::Csv => "Req",
             StdFb::System | StdFb::Clock => "",
         }
     }
@@ -322,6 +327,7 @@ impl StdFb {
             StdFb::Serial => "Valid",
             StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer => "Active",
             StdFb::ModbusClient | StdFb::LogixClient => "Connected",
+            StdFb::Csv => "Done",
             _ => "Q",
         }
     }
@@ -383,6 +389,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::ModbusServer => crate::modbus::server_execute(m, at, now),
         StdFb::ModbusClient => crate::modbus::client_execute(m, at, now),
         StdFb::LogixClient => crate::logix::execute(m, at, now),
+        StdFb::Csv => crate::csv::execute(m, at, now),
     }
 }
 

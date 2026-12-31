@@ -44,6 +44,12 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
       BOOL arrays, no Read Modify Write and no program tags, so those are only checked against our own. Each type read and
       written, a BOOL array from the middle of a word (its other bits must not change), a UDT member, a program tag, a wrong
       slot, a missing tag, External Access Read Only and None, and unplugging the cable. Start with tags nothing depends on.
+- [ ] CSV files (`TPO_CSV`) on a real Pi: so far only the runtime on a PC (all five modes, refused names and links, the
+      scan during reads of a 10 MB file, a killed runtime) and the simulator. On the SD card: the scan while a log is
+      appended every second and a big file read, a pulled power plug while appending and overwriting, and the
+      daily file changing at local midnight.
+- [ ] CSV files in Excel or LibreOffice: a log opened, and an edited recipe saved there and read back, with a comma and
+      with a semicolon and decimal comma.
 - [ ] OPC UA with a third-party client (for example UaExpert); so far only `pi_opcua_client`.
 - [ ] Profinet: a non-zero speed setpoint and actual speed through COM_Write / COM_Read (with the G210 motor run).
 - [ ] HW_IO (0.14.0) with a real Profinet device: an FB with HW_IO inputs reading and writing the G210's telegram, better still one FB for two devices.

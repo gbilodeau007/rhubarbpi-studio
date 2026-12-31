@@ -13,6 +13,7 @@ path = "src/main.rs"
 plc-link = { path = "../../crates/plc-link" }
 plc-vm = { path = "../../crates/plc-vm" }
 plc-opcua = { path = "../../crates/plc-opcua" }
+plc-csv = { path = "../../crates/plc-csv" }
 plc-logix = { path = "../../crates/plc-logix" }
 plc-modbus = { path = "../../crates/plc-modbus" }
 fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.4" }

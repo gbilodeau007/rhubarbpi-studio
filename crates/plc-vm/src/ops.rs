@@ -173,6 +173,8 @@ pub enum StdFb {
     ModbusClient,
     /// Technology object: EtherNet/IP client for Allen-Bradley Logix tags (Raspberry Pi).
     LogixClient,
+    /// Technology object: CSV files on the device (Raspberry Pi).
+    Csv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

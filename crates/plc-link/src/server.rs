@@ -507,6 +507,25 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some((rt.id, &rt.logix_clients))
     }
 
+    /// The CSV file objects of the loaded program, with the image's checksum.
+    pub fn csv(&self) -> Option<(u32, &[plc_vm::csv::CsvObject])> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, &rt.csv))
+    }
+
+    /// The CSV requests made since the last call, if the program with checksum `id` is
+    /// loaded, with the run they are from: see [`plc_vm::runtime::Runtime::csv_take`].
+    pub fn csv_take(&mut self, id: u32) -> Option<(u32, Vec<plc_vm::csv::Job>)> {
+        self.rt.as_mut().filter(|rt| rt.id == id).map(|rt| rt.csv_take())
+    }
+
+    /// Gives a CSV object the result of its request, between two cycles.
+    pub fn csv_finish(&mut self, id: u32, run: u32, object: usize, request: i32, r: &plc_vm::csv::Outcome) {
+        if let Some(rt) = self.rt.as_mut().filter(|rt| rt.id == id) {
+            rt.csv_finish(run, object, request, r);
+        }
+    }
+
     /// The Profinet IO devices of the loaded program, with the image's checksum.
     pub fn profinet(&self) -> Option<(u32, &plc_vm::profinet::Profinet)> {
         let rt = self.rt.as_ref()?;

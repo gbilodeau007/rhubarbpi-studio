@@ -20,6 +20,7 @@ pub mod web;
 pub mod opcua;
 pub mod modbus;
 pub mod logix;
+pub mod csv;
 pub mod profinet;
 
 pub use ops::*;

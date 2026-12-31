@@ -11,6 +11,7 @@ pub mod ladder;
 pub mod profinet;
 pub mod project;
 pub mod library;
+pub mod csv;
 pub mod logix;
 pub mod source;
 pub mod st_lexer;

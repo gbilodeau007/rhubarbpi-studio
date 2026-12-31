@@ -42,14 +42,16 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             });
         });
         ui.add_space(10.0);
-        ui.heading("Configuration");
-        ui.label(
-            RichText::new("Start values of the object's DB: they apply at the next download. While online, Write sets a value in the running PLC now.")
-                .weak()
-                .small(),
-        );
-        ui.add_space(4.0);
-        config_table(ui, &pal, p, id, t, &name, ctx);
+        if !t.params().is_empty() {
+            ui.heading("Configuration");
+            ui.label(
+                RichText::new("Start values of the object's DB: they apply at the next download. While online, Write sets a value in the running PLC now.")
+                    .weak()
+                    .small(),
+            );
+            ui.add_space(4.0);
+            config_table(ui, &pal, p, id, t, &name, ctx);
+        }
         if t == TpoType::WebServer {
             ui.add_space(10.0);
             web_page(ui, &pal, p, id, &name, ctx);
@@ -69,6 +71,9 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
         if t == TpoType::LogixClient {
             ui.add_space(10.0);
             logix_page(ui, &pal, p, id, &name, ctx);
+        }
+        if t == TpoType::Csv {
+            csv_page(ui, &pal, p, id, ctx);
         }
         let wiring = if matches!(t, TpoType::NeoPixel | TpoType::Serial) {
             ui.add_space(10.0);
@@ -311,6 +316,28 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
             }
             let note = if logix { "tags by name · port 44818" } else if server { "requests in · port 502" } else { "requests out · port 502" };
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, note, FontId::proportional(8.0), pal.muted);
+        }
+        TpoType::Csv => {
+            // The PLC, and a sheet of rows both ways.
+            let plc = Rect::from_center_size(Pos2::new(pic.left() + pic.width() * 0.18, pic.center().y), Vec2::new(pic.width() * 0.26, pic.height() * 0.7));
+            painter.rect_stroke(plc, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            painter.text(plc.center(), Align2::CENTER_CENTER, "DB", FontId::proportional(10.0), pal.text);
+            let sheet = Rect::from_center_size(Pos2::new(pic.right() - pic.width() * 0.2, pic.center().y), Vec2::new(pic.width() * 0.4, pic.height() * 0.9));
+            painter.rect_stroke(sheet, 1.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+            for i in 1..4 {
+                let y = sheet.top() + sheet.height() * i as f32 / 4.0;
+                painter.line_segment([Pos2::new(sheet.left(), y), Pos2::new(sheet.right(), y)], Stroke::new(1.0, pal.muted));
+            }
+            for i in 1..3 {
+                let x = sheet.left() + sheet.width() * i as f32 / 3.0;
+                painter.line_segment([Pos2::new(x, sheet.top()), Pos2::new(x, sheet.bottom())], Stroke::new(1.0, pal.muted));
+            }
+            for (from, to, dy) in [(plc.right_center(), sheet.left_center(), -6.0), (sheet.left_center(), plc.right_center(), 6.0)] {
+                let (from, to) = (from + Vec2::new(0.0, dy), to + Vec2::new(0.0, dy));
+                painter.line_segment([from, to], stroke);
+                let dir = (to - from).normalized() * 7.0;
+                painter.arrow(to - dir, dir, stroke);
+            }
         }
         TpoType::NeoPixel => {
             // A strip of LEDs in rainbow colours, with the data line in.
@@ -807,6 +834,130 @@ fn logix_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &
             .small(),
         );
     });
+}
+
+/// What a CSV object's records can be (or, with `text`, the characters of its file name):
+/// the global DBs and their members, as the operand lists are made.
+fn csv_operands(p: &Project, text: bool) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for b in &p.blocks {
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let (vars, ty) = match db {
+            DataBlock::Global { vars } => (vars.as_slice(), "all of it, one row".to_string()),
+            DataBlock::OfType { udt, .. } => (p.udt_by_name(udt).map_or(&[][..], |u| u.members.as_slice()), format!("\"{udt}\", one row")),
+            DataBlock::Instance { .. } => continue,
+        };
+        if !text {
+            out.push((b.name.clone(), format!("\"{}\"", b.name), ty));
+        }
+        for v in vars {
+            let chars = matches!(v.data_type.parse(), Ok(types::DataType::Array { elem, .. }) if *elem == types::DataType::Elementary(types::Elementary::Char));
+            if chars || !text {
+                out.push((b.name.clone(), format!("\"{}\".{}", b.name, v.name), v.data_type.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The file of a CSV object, and the records that are its rows.
+fn csv_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, ctx: &mut EditCtx) {
+    use plc_core::project::{CsvSeparator, CsvSettings};
+    let device = p.device;
+    let (records, texts) = (csv_operands(p, false), csv_operands(p, true));
+    let Some(BlockKind::Db(DataBlock::Instance { csv, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let cfg = csv.get_or_insert_with(Box::<CsvSettings>::default);
+    let before = cfg.clone();
+    let width = ui.available_width().min(680.0);
+    let note = |ui: &mut egui::Ui, text: &str| {
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.label(RichText::new(text).weak().small());
+        });
+    };
+
+    ui.heading("File");
+    if device.family() != plc_core::io::Family::RaspberryPi {
+        ui.label(RichText::new(format!("⚠ The {} cannot keep CSV files. Pick a Raspberry Pi in the device configuration; the object still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    ui.horizontal(|ui| {
+        ui.label("File name");
+        ui.add(TextEdit::singleline(&mut cfg.file).font(FontId::monospace(13.0)).desired_width(240.0).hint_text("log_{date}.csv"));
+    });
+    note(ui, "The PLC fills in {date} (2026-01-31), {time} (235959), {no} (the FileNo input; {no:4} with leading zeros: 0007) and {name} (text of your program). A new name starts a new file: log_{date}.csv makes one a day. Letters, digits, _ - . and spaces; no folders. Dates and times are in the time zone of the project properties.");
+    if cfg.file.contains("{name}") || !cfg.name_operand.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label("{name} is the text in");
+            ui.add(TextEdit::singleline(&mut cfg.name_operand).font(FontId::monospace(13.0)).desired_width(180.0).hint_text("\"DB\".batch"));
+            ctx.discrete |= super::tools::pick_operand(ui, "csv_name", &mut cfg.name_operand, &texts);
+            ui.label(RichText::new("an Array of Char").weak());
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Separator");
+        egui::ComboBox::from_id_salt(("csv_sep", id)).selected_text(cfg.separator.label()).show_ui(ui, |ui| {
+            for s in CsvSeparator::ALL {
+                ui.selectable_value(&mut cfg.separator, s, s.label());
+            }
+        });
+        ui.checkbox(&mut cfg.decimal_comma, "Decimal comma").on_hover_text("1,5 rather than 1.5, with a semicolon or a tab as the separator: what Excel expects where Windows is set to a decimal comma (French, German…).");
+    });
+    ui.checkbox(&mut cfg.header, "First row holds the column names").on_hover_text("Reading then finds each column by its name, in any order, and ignores other columns. Appending checks that the file has these columns.");
+    ui.checkbox(&mut cfg.timestamp, "First column is the date and time of the request").on_hover_text("Local time, as the _Date and _TOD system tags. Empty if the device doesn't know the time. Not read back.");
+
+    ui.add_space(8.0);
+    ui.heading("Records");
+    let shown = egui::Id::unique(("csv_columns", id));
+    let mut check = false;
+    ui.horizontal(|ui| {
+        ui.label("Records");
+        ui.add(TextEdit::singleline(&mut cfg.operand).font(FontId::monospace(13.0)).desired_width(220.0).hint_text("\"DB\".samples"));
+        ctx.discrete |= super::tools::pick_operand(ui, "csv_operand", &mut cfg.operand, &records);
+        check = ui.button("Show columns").on_hover_text("Compiles the program and lists the columns of the file").clicked();
+    });
+    note(ui, "A DB or a member of one. An array gives one row per element, anything else a single row. Each member of the data type is a column (inner ones as motor.speed or values[3]). An Array of Char is a text; a Date is 2026-01-31, a Time_Of_Day 23:59:59.999, a Time its ms, a Bool 0 or 1.");
+    let operand = cfg.operand.clone();
+    if *cfg != before {
+        ctx.discrete |= (cfg.separator, cfg.decimal_comma, cfg.header, cfg.timestamp) != (before.separator, before.decimal_comma, before.header, before.timestamp);
+        ui.data_mut(|d| d.remove::<Result<String, String>>(shown));
+    }
+    if check {
+        let r = plc_compiler::compile(p)
+            .map_err(|e| e.first().map_or(String::new(), |e| format!("{} {}", e.detail, e.message)))
+            .and_then(|c| plc_compiler::csv_layout(&c, &operand))
+            .map(|(rows, columns)| {
+                let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+                format!("{rows} record{} of {} columns: {}", if rows == 1 { "" } else { "s" }, names.len(), names.join(" · "))
+            });
+        ui.data_mut(|d| d.insert_temp(shown, r));
+    }
+    match ui.data(|d| d.get_temp::<Result<String, String>>(shown)) {
+        Some(Ok(s)) => {
+            ui.label(RichText::new(s).monospace());
+        }
+        Some(Err(e)) => {
+            ui.label(RichText::new(format!("⛔ {e}")).color(pal.error));
+        }
+        None => {}
+    }
+
+    ui.add_space(8.0);
+    ui.heading("Where the files are");
+    note(ui, "On the Raspberry Pi, in the folder csv of the runtime's data: /var/lib/plc-runtime/csv when it runs as a service. Anyone who can log in to the Pi can copy them from there, for example with:");
+    let host = p.connection.host.trim().to_string();
+    let mut command = format!("scp \"pi@{}:/var/lib/plc-runtime/csv/*.csv\" .", if host.is_empty() { "raspberrypi.local" } else { &host });
+    ui.add(TextEdit::singleline(&mut command).font(FontId::monospace(13.0)).desired_width(width));
+    note(ui, "Putting a file there needs administrator rights (sudo). A file can have 10 MB, the folder 100 MB and 1000 files; the PLC deletes nothing by itself, so delete old files with Mode 5 or by hand.");
+    if let Some(dir) = crate::sim_csv::folder() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("The simulator uses {}", dir.display())).weak().small());
+            if ui.small_button("📂 Open folder").clicked()
+                && let Err(e) = crate::sim_csv::open_folder(&dir)
+            {
+                ctx.status = Some(e);
+            }
+        });
+    }
 }
 
 /// Picks the channel this object works on (its Pin start value): a NeoPixel string,

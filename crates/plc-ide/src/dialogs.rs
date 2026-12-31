@@ -245,7 +245,7 @@ impl NewBlock {
             BlockType::Db => BlockKind::Db(match &self.db {
                 DbChoice::OfType(udt) => DataBlock::of_type(udt),
                 DbChoice::Global => DataBlock::Global { vars: Vec::new() },
-                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None },
+                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None },
             }),
         };
         p.add_block(&self.name, self.number, kind)

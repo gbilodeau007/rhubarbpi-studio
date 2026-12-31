@@ -43,6 +43,7 @@ pub struct Sim {
     pub opcua: Option<crate::sim_opcua::SimOpcUa>,
     /// The Modbus server (on this computer) and clients (from this computer).
     pub modbus: Option<crate::sim_modbus::SimModbus>,
+    pub csv: Option<crate::sim_csv::SimCsv>,
 }
 
 /// A serial port in the simulation. With loopback on, its telegrams come back to it,
@@ -128,6 +129,7 @@ impl Sim {
             web: None,
             opcua: None,
             modbus: None,
+            csv: None,
         };
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled) {
             s.leds = image.io.iter().filter(|p| p.kind == plc_vm::image::IoKind::NeoPixel).map(|p| (p.gpio, p.addr)).collect();
@@ -142,6 +144,12 @@ impl Sim {
             if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() {
                 s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients));
             }
+        }
+        if let Ok(image) = plc_compiler::build_image(project, &s.compiled)
+            && !image.csv.is_empty()
+            && let Some(dir) = crate::sim_csv::folder()
+        {
+            s.csv = Some(crate::sim_csv::SimCsv::start(image.csv, dir));
         }
         // Encoder counts and stepper positions carry over a download, as in the field.
         for ch in &project.io {
@@ -194,8 +202,16 @@ impl Sim {
     pub fn start(&mut self, warm: bool) {
         let now = self.now();
         self.fault = None;
+        if let Some(c) = &mut self.csv {
+            c.restart();
+        }
         match self.plc.start(now, warm) {
-            Ok(()) => self.next_cycle = now,
+            Ok(()) => {
+                self.next_cycle = now;
+                if let Some(c) = &mut self.csv {
+                    c.requests(&mut self.plc.vm.mem);
+                }
+            }
             Err(f) => self.record_fault(f),
         }
     }
@@ -296,6 +312,9 @@ impl Sim {
         }
         let mut n = 0;
         while self.next_cycle <= now && n < 200 {
+            if let Some(c) = &mut self.csv {
+                c.results(&mut self.plc.vm.mem);
+            }
             self.fast_inputs();
             if let Some(w) = &self.web {
                 // On this computer: up, at 127.0.0.1.
@@ -316,6 +335,9 @@ impl Sim {
                 self.record_fault(f);
                 self.stop();
                 return;
+            }
+            if let Some(c) = &mut self.csv {
+                c.requests(&mut self.plc.vm.mem);
             }
             self.fast_outputs(self.period_ms as f64 / 1000.0);
             self.serial_outputs();
@@ -490,6 +512,17 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                 ui.label(RichText::new(last).weak());
             });
         }
+    }
+    if let Some(c) = &sim.csv {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("📄 CSV files:").on_hover_text(format!("The simulation keeps its files on this computer, in {}", c.dir().display()));
+            ui.label(RichText::new(&c.last).weak());
+            if ui.small_button("📂 Open folder").on_hover_text(c.dir().display().to_string()).clicked()
+                && let Err(e) = crate::sim_csv::open_folder(c.dir())
+            {
+                eprintln!("{e}");
+            }
+        });
     }
     if let Some(w) = &sim.web {
         ui.horizontal_wrapped(|ui| {

@@ -26,9 +26,12 @@ const SECTION_MODBUS_SERVER: u8 = 0x4D;
 const SECTION_MODBUS_CLIENT: u8 = 0x43;
 /// Tag of the optional Profinet IO controller section (runtimes before 0.9 stop reading at it).
 const SECTION_PROFINET: u8 = 0x50;
-/// Marks an EtherNet/IP client for Logix tags. Written last: a runtime that doesn't know
-/// a section ignores it and what follows.
+/// Marks an EtherNet/IP client for Logix tags. Written after those above: a runtime that
+/// doesn't know a section ignores it and what follows.
 const SECTION_LOGIX_CLIENT: u8 = 0x4C;
+/// Tag of a CSV file object section, one per object (runtimes before 0.16 stop reading at it,
+/// and refuse a program that calls the object).
+const SECTION_CSV: u8 = 0x56;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +111,8 @@ pub struct Image {
     pub modbus_clients: Vec<crate::modbus::ModbusClient>,
     /// The program's EtherNet/IP clients (TPO_LogixClient).
     pub logix_clients: Vec<crate::logix::LogixClient>,
+    /// The program's CSV file objects (TPO_CSV).
+    pub csv: Vec<crate::csv::CsvObject>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
 }
@@ -679,6 +684,9 @@ impl Image {
                 w.u32(j.local);
             }
         }
+        for o in &self.csv {
+            encode_csv(&mut w, o);
+        }
         let crc = crc32(&w.buf);
         w.u32(crc);
         w.buf
@@ -809,6 +817,7 @@ impl Image {
         let mut modbus_server = None;
         let mut modbus_clients = Vec::new();
         let mut logix_clients = Vec::new();
+        let mut csv = Vec::new();
         let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
@@ -927,13 +936,91 @@ impl Image {
                     logix_clients.push(LogixClient { addr, host, jobs });
                 }
                 SECTION_PROFINET => profinet = Some(decode_profinet(&mut r)?),
+                SECTION_CSV => {
+                    let o = decode_csv(&mut r)?;
+                    if !o.valid(stack_base) || csv.len() >= crate::csv::MAX_OBJECTS {
+                        return Err(ImageError::BadValue("CSV file object"));
+                    }
+                    csv.push(o);
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, profinet })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, profinet })
     }
+}
+
+fn encode_csv(w: &mut Writer, o: &crate::csv::CsvObject) {
+    use crate::csv::NamePart;
+    w.u8(SECTION_CSV);
+    w.u32(o.addr);
+    w.u32(o.name.len() as u32);
+    for p in &o.name {
+        match p {
+            NamePart::Text(t) => {
+                w.u8(0);
+                w.str(t);
+            }
+            NamePart::No(digits) => {
+                w.u8(1);
+                w.u8(*digits);
+            }
+            NamePart::Date => w.u8(2),
+            NamePart::Time => w.u8(3),
+            NamePart::Name => w.u8(4),
+        }
+    }
+    w.u32(o.name_chars.0);
+    w.u16(o.name_chars.1);
+    w.u8(o.separator);
+    w.u8(o.decimal_comma as u8 | (o.header as u8) << 1 | (o.timestamp as u8) << 2);
+    w.i32(o.utc_offset_min);
+    w.u8(o.dst);
+    w.u32(o.base);
+    w.u32(o.stride);
+    w.u32(o.rows);
+    w.u32(o.columns.len() as u32);
+    for c in &o.columns {
+        w.str(&c.name);
+        w.u32(c.ty.code());
+        w.u32(c.offset);
+    }
+}
+
+fn decode_csv(r: &mut Reader) -> Result<crate::csv::CsvObject, ImageError> {
+    use crate::csv::*;
+    let bad = || ImageError::BadValue("CSV file object");
+    let addr = r.u32()?;
+    let n = r.u32()? as usize;
+    let mut name = Vec::with_capacity(n.min(16));
+    for _ in 0..n {
+        name.push(match r.u8()? {
+            0 => NamePart::Text(r.str()?),
+            1 => NamePart::No(r.u8()?),
+            2 => NamePart::Date,
+            3 => NamePart::Time,
+            4 => NamePart::Name,
+            _ => return Err(bad()),
+        });
+    }
+    let name_chars = (r.u32()?, r.u16()?);
+    let (separator, flags) = (r.u8()?, r.u8()?);
+    let (utc_offset_min, dst) = (r.i32()?, r.u8()?);
+    let (base, stride, rows) = (r.u32()?, r.u32()?, r.u32()?);
+    let n = r.u32()? as usize;
+    if n > MAX_COLUMNS {
+        return Err(bad());
+    }
+    let mut columns = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.str()?;
+        let ty = ColType::from_code(r.u32()?).ok_or_else(bad)?;
+        columns.push(Column { name, ty, offset: r.u32()? });
+    }
+    let (decimal_comma, header, timestamp) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+    Ok(CsvObject { addr, name, name_chars, separator, decimal_comma, header, timestamp, utc_offset_min, dst, base, stride, rows, columns })
 }
 
 fn decode_profinet(r: &mut Reader) -> Result<crate::profinet::Profinet, ImageError> {

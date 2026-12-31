@@ -22,6 +22,7 @@ mod recent;
 mod sim;
 #[cfg(not(target_os = "macos"))]
 mod single_instance;
+mod sim_csv;
 mod sim_modbus;
 mod sim_opcua;
 mod sim_web;

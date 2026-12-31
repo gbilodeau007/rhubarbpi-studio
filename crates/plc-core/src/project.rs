@@ -468,7 +468,82 @@ pub enum DataBlock {
         /// A TPO_LogixClient's controller and jobs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         logix: Option<LogixSettings>,
+        /// A TPO_CSV's file and records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        csv: Option<Box<CsvSettings>>,
     },
+}
+
+/// The file of a TPO_CSV, and the records that are its rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvSettings {
+    /// The file name, which may have parts the PLC fills in: see [`crate::csv::parse_name`].
+    #[serde(default)]
+    pub file: String,
+    /// The array of characters for `{name}` in the file name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_operand: String,
+    /// The records: a DB, or a member of one. An array is one row per element; the
+    /// members of a data type are the columns.
+    #[serde(default)]
+    pub operand: String,
+    #[serde(default)]
+    pub separator: CsvSeparator,
+    /// 1,5 rather than 1.5.
+    #[serde(default)]
+    pub decimal_comma: bool,
+    /// The first row holds the column names.
+    #[serde(default = "yes")]
+    pub header: bool,
+    /// The first column is the time of the request.
+    #[serde(default)]
+    pub timestamp: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for CsvSettings {
+    fn default() -> Self {
+        CsvSettings {
+            file: "log.csv".into(),
+            name_operand: String::new(),
+            operand: String::new(),
+            separator: CsvSeparator::Comma,
+            decimal_comma: false,
+            header: true,
+            timestamp: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CsvSeparator {
+    #[default]
+    Comma,
+    Semicolon,
+    Tab,
+}
+
+impl CsvSeparator {
+    pub const ALL: [CsvSeparator; 3] = [CsvSeparator::Comma, CsvSeparator::Semicolon, CsvSeparator::Tab];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CsvSeparator::Comma => "Comma ,",
+            CsvSeparator::Semicolon => "Semicolon ;",
+            CsvSeparator::Tab => "Tab",
+        }
+    }
+
+    pub fn byte(self) -> u8 {
+        match self {
+            CsvSeparator::Comma => b',',
+            CsvSeparator::Semicolon => b';',
+            CsvSeparator::Tab => b'\t',
+        }
+    }
 }
 
 /// What a TPO_ModbusClient connects to, and what it reads and writes there.
@@ -761,7 +836,8 @@ impl DataBlock {
         let opcua = (tpo == Some(crate::tpo::TpoType::OpcUa)).then(OpcUaSettings::default);
         let modbus = (tpo == Some(crate::tpo::TpoType::ModbusClient)).then(ModbusClientSettings::default);
         let logix = (tpo == Some(crate::tpo::TpoType::LogixClient)).then(LogixSettings::default);
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix }
+        let csv = (tpo == Some(crate::tpo::TpoType::Csv)).then(Box::<CsvSettings>::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix, csv }
     }
 
     /// The server and jobs of a TPO_ModbusClient.
@@ -776,6 +852,14 @@ impl DataBlock {
     pub fn logix(&self) -> Option<&LogixSettings> {
         match self {
             DataBlock::Instance { logix, .. } => logix.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The file and records of a TPO_CSV.
+    pub fn csv(&self) -> Option<&CsvSettings> {
+        match self {
+            DataBlock::Instance { csv, .. } => csv.as_deref(),
             _ => None,
         }
     }
@@ -1025,7 +1109,7 @@ impl Project {
                 b.name = new.to_string();
             }
             match &mut b.kind {
-                BlockKind::Db(DataBlock::Instance { fb, web, opcua, modbus, logix, .. }) => {
+                BlockKind::Db(DataBlock::Instance { fb, web, opcua, modbus, logix, csv, .. }) => {
                     if fb == old {
                         *fb = new.to_string();
                     }
@@ -1037,6 +1121,10 @@ impl Project {
                     }
                     for j in logix.iter_mut().flat_map(|m| m.jobs.iter_mut()) {
                         fix_text(&mut j.operand);
+                    }
+                    if let Some(c) = csv {
+                        fix_text(&mut c.operand);
+                        fix_text(&mut c.name_operand);
                     }
                 }
                 BlockKind::Db(DataBlock::Global { vars }) => fix_vars(vars),
@@ -1162,6 +1250,11 @@ impl Project {
     /// The TPO_ModbusClient instance DBs.
     pub fn modbus_clients(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::ModbusClient))).collect()
+    }
+
+    /// The TPO_CSV instance DBs.
+    pub fn csv_objects(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::Csv))).collect()
     }
 
     /// The TPO_LogixClient instance DBs.

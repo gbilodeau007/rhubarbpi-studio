@@ -58,6 +58,16 @@ pub fn logix_problem(info: &DeviceInfo) -> Option<String> {
     })
 }
 
+/// Why a device can't keep a program's CSV files, if it can't: a Pico.
+pub fn csv_problem(info: &DeviceInfo) -> Option<String> {
+    (info.family == 1).then(|| {
+        format!(
+            "This program keeps CSV files (TPO_CSV), which only a Raspberry Pi can; the device is a Pico ({}).",
+            info.runtime
+        )
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tcp { host: String, port: u16 },
@@ -191,6 +201,16 @@ impl DeviceLink {
     /// Image id of the program on the device, if it has one.
     pub fn program_id(&self) -> Option<u32> {
         self.state.lock().unwrap().status.as_ref()?.program.as_ref().map(|p| p.id)
+    }
+}
+
+/// What to add to a refused download when the runtime is older than the program needs:
+/// it doesn't know a newer instruction, or a newer block.
+fn older_runtime_hint(e: &str) -> &'static str {
+    if e.contains("unknown instruction") || e.contains("invalid function block") {
+        ". The program uses something this runtime is too old for (SET_CLOCK needs runtime 0.7 or later, RET_VAL of COM_Read and COM_Write 0.10, TPO_LogixClient 0.15, TPO_CSV 0.16): update it with ⬆ Update runtime…"
+    } else {
+        ""
     }
 }
 
@@ -374,13 +394,7 @@ fn worker(rx: Receiver<Cmd>, st: Arc<Mutex<LinkState>>, ctx: egui::Context) {
                         s.snapshot = None;
                     });
                     r.map_err(|e| {
-                        // A runtime older than the IDE doesn't know newer instructions
-                        // (SET_CLOCK needs 0.7, COM_Read's RET_VAL 0.10).
-                        let hint = if e.to_string().contains("unknown instruction") {
-                            ". The program uses an instruction this runtime is too old for (SET_CLOCK needs runtime 0.7 or later, RET_VAL of COM_Read and COM_Write 0.10): update it with ⬆ Update runtime…"
-                        } else {
-                            ""
-                        };
+                        let hint = older_runtime_hint(&e.to_string());
                         std::io::Error::other(format!("Download failed: {e}{hint}"))
                     })
                 }
@@ -901,6 +915,23 @@ mod web_tests {
 
     fn info(runtime: &str, family: u8) -> DeviceInfo {
         DeviceInfo { protocol: 2, runtime: runtime.into(), family, max_image: 0, max_mem: 0 }
+    }
+
+    #[test]
+    fn a_program_too_new_for_the_runtime_says_so() {
+        // The end of the block list, as an older runtime sees a newer block.
+        let mut image = plc_compiler::build_image(&Project::new("t", plc_core::io::Device::RaspberryPi4), &plc_compiler::compile(&Project::new("t", plc_core::io::Device::RaspberryPi4)).ok().unwrap()).unwrap();
+        image.program.code.push(plc_vm::Op::StdFb(plc_vm::StdFb::Csv));
+        let mut bytes = image.encode();
+        let code = plc_vm::StdFb::ALL.len() as u8 - 1;
+        let at = bytes.iter().rposition(|b| *b == code).unwrap();
+        bytes[at] = code + 1;
+        let n = bytes.len() - 4;
+        let crc = plc_vm::image::crc32(&bytes[..n]);
+        bytes[n..].copy_from_slice(&crc.to_le_bytes());
+        let e = plc_vm::image::Image::decode(&bytes).unwrap_err().to_string();
+        assert!(older_runtime_hint(&e).contains("TPO_CSV 0.16"), "{e}");
+        assert_eq!(older_runtime_hint("the program needs more memory than this device has"), "");
     }
 
     #[test]

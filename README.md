@@ -438,6 +438,25 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     session refused, 16#8007 other data type). Up to 8 clients per program, on a Raspberry Pi only (runtime v0.15.0 or
     newer; an older one refuses the program). EtherNet/IP has no login: use it on a network you trust. **Not tested with
     a real controller yet**, only with simulated ones (ours and cpppo); `cargo run -p plc-logix --example logix_sim` starts a simulated one.
+  - **CSV files (`TPO_CSV`):** writes records of a DB to CSV files on the Pi and reads them back: a log for a
+    spreadsheet, or recipes from one. On its page you choose the records: a DB or a member of one. An array gives a row
+    per element, anything else one row, and each member of the data type is a column (inner ones as `motor.speed`; an
+    Array of Char is a text). A rising edge of Req does what Mode says: 1 Create (a new file with the column names;
+    an error if it exists), 2 Append (makes the file if there is none), 3 Overwrite, 4 Read (Rows records from Row
+    on; 0 = as many as the DB holds), 5 Delete. The file name can hold `{date}`, `{time}`, `{no}` (the FileNo input;
+    `{no:4}` with leading zeros) and `{name}` (an Array of Char of the program), so `log_{date}.csv` starts a file
+    every day. Separator comma, semicolon or tab; decimal comma; header row or not; a date and time column if wanted.
+    With a header, columns are read by name in any order, and appending checks them. A read is all or nothing: a value
+    that doesn't fit changes no record. The records written are those at the end of the cycle of Req, and the
+    file work is done beside the scan: Busy, Done, Error, Status, RowsDone, FileRows, ErrorRow, and Missed (requests that
+    came while Busy, not carried out). Status: 16#8001 bad Mode, 8002 bad file name, 8003 no such file, 8004 it exists,
+    8005 over 10 MB, 8006 folder full (100 MB or 1000 files), 8007 disk nearly full (100 MB are left free), 8008 other
+    columns, 8009 a value doesn't fit, 800A bad Row or Rows, 800B date not known, 800C refused by the system (its error
+    number in the high word), 800D not a regular file. All files are in one folder, `csv` in the runtime's data
+    (`/var/lib/plc-runtime/csv` as a service; copy them with `scp`); names with a folder in them and links are refused. The
+    PLC never deletes a file by itself. A row appended in the last seconds before a power cut can be lost. In the
+    simulator the files are in a folder of your computer, which the panel opens. Up to 16 per program, on a Raspberry Pi
+    only (runtime v0.16.0 or newer; an older one refuses the program).
   - **Profinet IO (the Pi as IO controller):** the **🌐 Profinet IO** item under the PLC (Raspberry Pi projects
     only) is the hardware configuration for Profinet devices, as in TIA Portal. Install a device's GSDML file
     (or use FieldLink's library and its built-in sample device), add the device from the catalog, give it its
@@ -601,11 +620,14 @@ crates/
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
     logix.rs     TPO_LogixClient: the block, CIP requests for its jobs, answers into memory
+    csv.rs       TPO_CSV: the block, its requests after a cycle and their results before one
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
     profinet.rs  Profinet devices in the program image, and copying their IO data to and from %I/%Q
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
   plc-logix/  EtherNet/IP transport: sessions and the client threads (Pi runtime and simulator), and a simulated
               Logix controller for tests
+  plc-csv/    the files of TPO_CSV: names and limits (lib.rs), rows to and from records (format.rs) (Pi runtime and
+              simulator)
   plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
   plc-commtest/  CommTest, the standalone Modbus TCP, OPC UA and Profinet test tool (values.rs: word orders and
               formats, mbproto.rs: requests and answers, modbus.rs, opcua.rs and profinet.rs: the tabs, log.rs: the

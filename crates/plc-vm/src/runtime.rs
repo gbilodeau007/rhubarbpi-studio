@@ -188,6 +188,12 @@ pub struct Runtime {
     pub modbus_clients: alloc::vec::Vec<crate::modbus::ModbusClient>,
     /// The program's EtherNet/IP clients for Logix tags.
     pub logix_clients: alloc::vec::Vec<crate::logix::LogixClient>,
+    /// The program's CSV file objects, and the requests they made, for the device to
+    /// carry out outside the scan: see [`Runtime::csv_finish`].
+    pub csv: alloc::vec::Vec<crate::csv::CsvObject>,
+    csv_jobs: alloc::vec::Vec<crate::csv::Job>,
+    /// Counts the starts of the program: a request from before the last one is over.
+    csv_run: u32,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
     /// Whether the OPC UA server listens, and the IPv4 address, as last reported.
@@ -203,7 +209,7 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, logix_clients, .. } = image;
+        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, logix_clients, csv, .. } = image;
         let mut plc = Plc::new(program);
         plc.vm.io_faults = profinet.as_ref().map(crate::profinet::IoFaults::all).unwrap_or_default();
         Ok(Runtime {
@@ -218,6 +224,9 @@ impl Runtime {
             modbus_server,
             modbus_clients,
             logix_clients,
+            csv,
+            csv_jobs: alloc::vec::Vec::new(),
+            csv_run: 0,
             profinet,
             net: (false, 0),
             opcua_net: (false, 0),
@@ -276,14 +285,37 @@ impl Runtime {
 
     pub fn start(&mut self, now: i64, warm: bool, hw: &mut impl Gpio) -> Result<(), PlcFault> {
         read_inputs(&mut self.plc, &self.io, hw, now);
+        self.csv_jobs.clear();
+        self.csv_run += 1;
         let r = self.plc.start(now, warm);
         self.next_cycle = now;
         if r.is_err() {
             outputs_off(&self.io, hw);
         } else {
             write_outputs(&mut self.plc, &self.io, hw);
+            self.csv_requests();
         }
         r
+    }
+
+    /// Notes the requests the CSV objects made in this cycle, with their records.
+    fn csv_requests(&mut self) {
+        for i in 0..self.csv.len() {
+            self.csv_jobs.extend(crate::csv::take(&mut self.plc.vm.mem, &self.csv, i));
+        }
+    }
+
+    /// Hands over the CSV requests made so far, and the run of the program they are from.
+    pub fn csv_take(&mut self) -> (u32, alloc::vec::Vec<crate::csv::Job>) {
+        (self.csv_run, core::mem::take(&mut self.csv_jobs))
+    }
+
+    /// Between cycles: gives an object the result of its request, unless the program was
+    /// stopped or started again since.
+    pub fn csv_finish(&mut self, run: u32, object: usize, request: i32, r: &crate::csv::Outcome) {
+        if run == self.csv_run && self.running() && let Some(o) = self.csv.get(object) {
+            crate::csv::finish(&mut self.plc.vm.mem, o, request, r);
+        }
     }
 
     pub fn stop(&mut self, hw: &mut impl Gpio) {
@@ -301,7 +333,10 @@ impl Runtime {
             read_inputs(&mut self.plc, &self.io, hw, now);
             self.show_network();
             match self.plc.cycle(now) {
-                Ok(()) => write_outputs(&mut self.plc, &self.io, hw),
+                Ok(()) => {
+                    write_outputs(&mut self.plc, &self.io, hw);
+                    self.csv_requests();
+                }
                 Err(_) => outputs_off(&self.io, hw),
             }
             self.next_cycle += self.period_ms;

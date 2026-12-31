@@ -47,8 +47,10 @@ pub const MAX_MODBUS_JOBS: usize = 32;
 /// Most EtherNet/IP client objects in a program, and jobs in one.
 pub const MAX_LOGIX_CLIENTS: usize = 8;
 pub const MAX_LOGIX_JOBS: usize = 32;
+/// Most CSV file objects in a program.
+pub const MAX_CSV_OBJECTS: usize = 16;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV"];
 
 /// Where the type HW_IO can be used.
 pub const HW_IO_PLACE: &str = "HW_IO can only be the type of an Input of an FC or FB";
@@ -389,6 +391,35 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The file of a TPO_CSV. Its records are checked by the compiler, which knows their type.
+    fn csv_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::CsvSettings>) {
+        use crate::csv::{parse_name, NamePart};
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot keep CSV files; it needs a Raspberry Pi", dev.label()));
+        }
+        let all = self.p.csv_objects();
+        if all.len() > MAX_CSV_OBJECTS && all.iter().position(|c| c.id == b.id) == Some(MAX_CSV_OBJECTS) {
+            self.err(loc.clone(), "", format!("a program can have at most {MAX_CSV_OBJECTS} CSV objects"));
+        }
+        let empty = crate::project::CsvSettings::default();
+        let cfg = cfg.unwrap_or(&empty);
+        match parse_name(&cfg.file) {
+            Err(e) => self.err(loc.clone(), "File name", e),
+            Ok(parts) => {
+                if parts.contains(&NamePart::Name) && cfg.name_operand.trim().is_empty() {
+                    self.err(loc.clone(), "File name", "set where the text for {name} comes from: an Array of Char in a DB");
+                }
+            }
+        }
+        if cfg.operand.trim().is_empty() {
+            self.err(loc.clone(), "Records", "set the records on the object's page: a DB, or a member of one");
+        }
+        if cfg.decimal_comma && cfg.separator == crate::project::CsvSeparator::Comma {
+            self.err(loc.clone(), "Decimal comma", "the separator can't be a comma too; use a semicolon or a tab");
+        }
+    }
+
     /// The settings and jobs of a TPO_LogixClient.
     fn logix_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::LogixSettings>) {
         use crate::logix::{parse_tag, Segment};
@@ -676,7 +707,11 @@ impl<'a> Checker<'a> {
         let is_fb = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(n))
             || matches!(self.p.block_by_name(n).map(|b| b.block_type()), Some(BlockType::Fb));
         if self.p.udt_by_name(n).is_some() || (is_fb && fb_ok) {
-            // A UDT, or an FB multi-instance where one is allowed.
+            // A UDT, or an FB multi-instance where one is allowed. A CSV object's file is set on
+            // the page of its DB.
+            if n.eq_ignore_ascii_case("TPO_CSV") {
+                self.err(loc.clone(), detail, "a TPO_CSV needs a DB of its own: add it under Technology objects");
+            }
         } else if is_fb {
             self.err(loc.clone(), detail, format!("FB instance \"{n}\" is only allowed in the Static section of an FB"));
         } else {
@@ -699,7 +734,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
-            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus, logix }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus, logix, csv }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -752,6 +787,11 @@ impl<'a> Checker<'a> {
                     self.logix_object(b, &loc, logix.as_ref());
                 } else if logix.is_some() {
                     self.err(loc.clone(), "", "only an EtherNet/IP client has AB tags");
+                }
+                if tpo == Some(crate::tpo::TpoType::Csv) {
+                    self.csv_object(b, &loc, csv.as_deref());
+                } else if csv.is_some() {
+                    self.err(loc.clone(), "", "only a CSV object has a file");
                 }
             }
             BlockKind::Ob { event, code } => {

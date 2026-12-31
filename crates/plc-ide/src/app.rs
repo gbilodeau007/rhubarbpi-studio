@@ -768,6 +768,12 @@ impl App {
                                 self.status = problem;
                                 return;
                             }
+                            if !img.csv.is_empty()
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::csv_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
                             // A Raspberry Pi keeps the project too, without its passwords.
                             let source = (img.family == plc_vm::image::Family::RaspberryPi).then(|| plc_core::source::pack(&self.project).ok()).flatten();
                             d.download(img.encode(), source, start);

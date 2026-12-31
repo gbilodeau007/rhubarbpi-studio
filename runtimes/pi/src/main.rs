@@ -638,6 +638,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         std::thread::Builder::new().name("logix".into()).spawn(move || logix(server))?;
     }
     {
+        let (server, dir) = (server.clone(), args.data.join("csv"));
+        std::thread::Builder::new().name("csv".into()).spawn(move || csv_files(server, dir))?;
+    }
+    {
         let server = server.clone();
         std::thread::Builder::new().name("profinet".into()).spawn(move || profinet_controller(server))?;
     }
@@ -1109,6 +1113,49 @@ fn logix<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
             let line: plc_modbus::Log = Arc::new(move |m: &str| log(&format!("{what}: {m}")));
             clients.push(plc_logix::Client::start(c, PiPlc { server: server.clone(), id }, line));
         }
+    }
+}
+
+/// Carries out the file requests of the program's CSV objects, one after the other. The
+/// PLC runs on meanwhile: it is only held to fetch the requests and to give the results.
+fn csv_files<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, dir: PathBuf) {
+    let store = plc_csv::Store::new(dir);
+    let mut current: Option<u32> = None;
+    let mut objects = Vec::new();
+    // The last error of each object, logged once.
+    let mut errors: Vec<Option<String>> = Vec::new();
+    loop {
+        let id = {
+            let s = server.lock().unwrap();
+            let id = s.csv().map(|(id, _)| id);
+            if id != current {
+                current = id;
+                objects = s.csv().map(|(_, o)| o.to_vec()).unwrap_or_default();
+                errors = vec![None; objects.len()];
+            }
+            id
+        };
+        let Some(id) = id.filter(|_| !objects.is_empty()) else {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        };
+        let taken = server.lock().unwrap().csv_take(id);
+        for (run, job) in taken.into_iter().flat_map(|(run, jobs)| jobs.into_iter().map(move |j| (run, j))) {
+            let o = &objects[job.object];
+            let r = store.run(o, &job);
+            server.lock().unwrap().csv_finish(id, run, job.object, job.request, &r);
+            let error = (r.status != 0).then(|| {
+                let name = plc_csv::file_name(o, &job).unwrap_or_else(|_| "?".into());
+                format!("CSV file {name}: {} (16#{:X})", plc_vm::csv::status_text(r.status), r.status)
+            });
+            if error != errors[job.object] {
+                if let Some(e) = &error {
+                    log(e);
+                }
+                errors[job.object] = error;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

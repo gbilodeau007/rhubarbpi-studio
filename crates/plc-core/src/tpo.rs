@@ -34,6 +34,8 @@ pub enum TpoType {
     ModbusClient,
     /// EtherNet/IP client reading and writing Allen-Bradley Logix tags.
     LogixClient,
+    /// CSV files on the device (Raspberry Pi).
+    Csv,
 }
 
 /// One configuration value of a TPO.
@@ -325,6 +327,23 @@ const LOGIX_OUTPUTS: &[TpoPin] = &[
     pin("Errors", "DInt", "Rounds that failed."),
     pin("FailedJob", "Int", "The job that failed in the last round, counted from 1; 0 if none did, or if the connection failed."),
 ];
+const CSV_INPUTS: &[TpoPin] = &[
+    pin("Req", "Bool", "A rising edge does what Mode says, once. The records are taken as they are at the end of that cycle."),
+    pin("Mode", "Int", "1 Create, 2 Append, 3 Overwrite, 4 Read, 5 Delete. Create makes a file with the column names only, an error if it exists; Append adds records at the end and makes the file if there is none; Read puts records of the file into the DB."),
+    pin("FileNo", "DInt", "The number for {no} in the file name."),
+    pin("Row", "DInt", "Read: the first record to read, counted from 1 without the header row (0 is taken as 1)."),
+    pin("Rows", "DInt", "How many records to write or read. 0: all the records of the DB (or fewer when reading, if the file ends)."),
+];
+const CSV_OUTPUTS: &[TpoPin] = &[
+    pin("Busy", "Bool", "TRUE while a request is under way. A rising edge of Req is not carried out then, only counted in Missed."),
+    pin("Done", "Bool", "TRUE for one call when a request succeeded."),
+    pin("Error", "Bool", "TRUE after a request that failed, until the next one: see Status."),
+    pin("Status", "DWord", "0 OK. 16#8001 Mode is not 1 to 5, 16#8002 bad file name, 16#8003 no such file, 16#8004 the file exists, 16#8005 file over 10 MB, 16#8006 the CSV folder is full (100 MB or 1000 files), 16#8007 disk nearly full, 16#8008 the file has other columns, 16#8009 a value doesn't fit (see ErrorRow), 16#800A bad Row or Rows, 16#800B date not known, 16#xxxx800C refused by the system (error number in the high word), 16#800D not a regular file."),
+    pin("RowsDone", "DInt", "Records written or read by the last request."),
+    pin("FileRows", "DInt", "After Read: how many records the file has."),
+    pin("ErrorRow", "DInt", "With Status 16#8009: the record of the file whose value doesn't fit. Nothing was read then."),
+    pin("Missed", "DInt", "Requests made while Busy, which were not carried out."),
+];
 const WEB_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the page works. FALSE: it says the server is off, and refuses changes.")];
 const WEB_OUTPUTS: &[TpoPin] = &[
     pin("Active", "Bool", "TRUE when enabled and the device is on the network."),
@@ -335,7 +354,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 12] = [
+    pub const ALL: [TpoType; 13] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -348,6 +367,7 @@ impl TpoType {
         TpoType::ModbusServer,
         TpoType::ModbusClient,
         TpoType::LogixClient,
+        TpoType::Csv,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -355,7 +375,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -380,6 +400,7 @@ impl TpoType {
             TpoType::ModbusServer => "TPO_ModbusServer",
             TpoType::ModbusClient => "TPO_ModbusClient",
             TpoType::LogixClient => "TPO_LogixClient",
+            TpoType::Csv => "TPO_CSV",
         }
     }
 
@@ -401,6 +422,7 @@ impl TpoType {
             TpoType::ModbusServer => "Modbus TCP server (slave)",
             TpoType::ModbusClient => "Modbus TCP client (master)",
             TpoType::LogixClient => "EtherNet/IP client for AB Logix tags",
+            TpoType::Csv => "CSV files",
         }
     }
 
@@ -419,6 +441,7 @@ impl TpoType {
             TpoType::ModbusServer => "MBServer",
             TpoType::ModbusClient => "MBClient",
             TpoType::LogixClient => "Logix",
+            TpoType::Csv => "CSV",
         }
     }
 
@@ -488,6 +511,12 @@ impl TpoType {
                  the PLC is in RUN and Enable is TRUE. Raspberry Pi only (and the simulator, which connects from this \
                  computer)."
             }
+            TpoType::Csv => {
+                "Writes records of a DB to CSV files on the device and reads them back: a log for a spreadsheet, or recipes \
+                 from one. Each record is a row and each member of its data type a column. The program creates, appends \
+                 to, overwrites, reads and deletes files; the work is done beside the scan, so watch Busy, Done and Error. \
+                 Raspberry Pi only (and the simulator, which keeps its files on this computer)."
+            }
         }
     }
 
@@ -505,6 +534,7 @@ impl TpoType {
             TpoType::ModbusServer => MBSERVER_PARAMS,
             TpoType::ModbusClient => MBCLIENT_PARAMS,
             TpoType::LogixClient => LOGIX_PARAMS,
+            TpoType::Csv => &[],
         }
     }
 
@@ -526,6 +556,7 @@ impl TpoType {
             TpoType::ModbusServer => MBSERVER_INPUTS,
             TpoType::ModbusClient => MBCLIENT_INPUTS,
             TpoType::LogixClient => LOGIX_INPUTS,
+            TpoType::Csv => CSV_INPUTS,
         }
     }
 
@@ -543,6 +574,7 @@ impl TpoType {
             TpoType::ModbusServer => MBSERVER_OUTPUTS,
             TpoType::ModbusClient => MBCLIENT_OUTPUTS,
             TpoType::LogixClient => LOGIX_OUTPUTS,
+            TpoType::Csv => CSV_OUTPUTS,
         }
     }
 
@@ -560,6 +592,7 @@ impl TpoType {
             | TpoType::ModbusServer
             | TpoType::ModbusClient
             | TpoType::LogixClient => "Enable",
+            TpoType::Csv => "Req",
         }
     }
 
@@ -574,6 +607,7 @@ impl TpoType {
             TpoType::Serial => "Valid",
             TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer => "Active",
             TpoType::ModbusClient | TpoType::LogixClient => "Connected",
+            TpoType::Csv => "Done",
         }
     }
 
@@ -605,6 +639,9 @@ impl TpoType {
             ),
             TpoType::LogixClient => format!(
                 "// Runs the jobs every Interval ms; FailedJob and Status say what went wrong:\n\"{instance}\"(Enable := TRUE, Connected => \"AB_Online\",\n    Error => \"AB_Comm_Error\", Status => \"AB_Comm_Status\", FailedJob => \"AB_Failed_Job\");"
+            ),
+            TpoType::Csv => format!(
+                "// Adds the records to the file every second; Status says why it failed:\n\"{instance}\"(Req := \"_Clock_1s\", Mode := 2,\n    Error => \"Log_Error\", Status => \"Log_Status\");"
             ),
         }
     }
