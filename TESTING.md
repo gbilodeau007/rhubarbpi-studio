@@ -59,8 +59,7 @@ Order: everything on the Raspberry Pi first, then the Picos.
       pseudo-terminals on a PC. A USB RS-485 adapter on a Pi at 9600 and 19200 baud with a real slave (drive, meter), two
       slaves on one line, one of them switched off, the adapter unplugged and plugged in again, an HMI or PLC as the
       master, and GPIO14/15 with a transceiver that switches by itself.
-- [ ] CSV files (`TPO_CSV`) on a real Pi: so far only the runtime on a PC (all five modes, refused names and links, the
-      scan during reads of a 10 MB file, a killed runtime) and the simulator. On the SD card: the scan while a log is
+- [ ] CSV files (`TPO_CSV`) on a real Pi, the special cases (basic use is done, see Done): the scan while a log is
       appended every second and a big file read, a pulled power plug while appending and overwriting, and the
       daily file changing at local midnight.
 - [ ] CSV files in Excel or LibreOffice: a log opened, and an edited recipe saved there and read back, with a comma and
@@ -155,6 +154,7 @@ Order: everything on the Raspberry Pi first, then the Picos.
   - connection released and made again in about 0.5 s; the drive reports a fault after losing the connection;
   - fault acknowledge;
   - PLC STOP: with 0.10.0 the drive kept its last command (all-zero control word, bit 10 off); with outputs marked invalid in STOP (after 0.10.0) it faults and inhibits switching on within 0.3 s.
+- [x] CSV files (`TPO_CSV`, 0.16.0) on a real Pi: tested by the user, all good (reported 2026-12-31).
 
 ### CommTest
 - [x] Network scan on Linux, 0.12.0 (2026-12-23):
