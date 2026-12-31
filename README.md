@@ -249,7 +249,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   value in the DB, and Retain keeps the whole DB over a warm restart.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
-  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned Raspberry Pi fieldbus objects, the PROFINET device and the EtherNet/IP adapter, are listed greyed out).
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned PROFINET device for the Raspberry Pi is listed greyed out).
   - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
   - Operands are edited in place, with suggestions that go on after every `.` and `[`: through structures, DBs, block instances and arrays, at any depth.
   - Double-click a call box to open its FC or FB.
@@ -425,6 +425,16 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     connection closed, 16#8004 bad answer, 16#8005 host not found), Rounds and Errors. The client reconnects by
     itself. Up to 8 clients per program. Both Modbus objects need a Raspberry Pi with runtime v0.6.0 or newer;
     the Pico can't run them.
+  - **EtherNet/IP adapter (`TPO_EtherNetIP`):** makes the Pi a remote I/O device of an Allen-Bradley Logix controller
+    or another EtherNet/IP scanner. The controller opens one cyclic (implicit, class 1) connection; the bytes of SendDB
+    go to it and its outputs come into RecvDB, up to 496 bytes each way, every RPI (2 ms to 3.2 s). In Studio 5000 it is
+    a Generic Ethernet Module with Comm Format *Data - DINT*; the object's page shows the instances (100 in, 150 out)
+    and sizes to enter. In STOP or with Enable FALSE the connection ends, so the controller sees a module fault; when
+    the controller is lost or leaves Run mode, RecvDB goes to zero (or stays, with OnLoss 1). Outputs: Active,
+    Connected, Run, LastError (why a connection was refused), Controller and Opened. One adapter per program, on TCP
+    port 44818 and UDP port 2222, on a Raspberry Pi with runtime v0.16.0 or newer. The device has no ODVA vendor number
+    (it answers 0, or what you set in VendorID) and no EDS file, and it was **not tested with a real controller yet**.
+    EtherNet/IP has no login: use it on a network you trust, and not for safety functions.
   - **Modbus RTU master (`TPO_ModbusRTUMaster`):** reads and writes the slaves on an RS-485 or RS-232 line (drives,
     meters, remote I/O). On its page you set the Pi's serial port and list up to 32 jobs as for the TCP client, each
     naming its slave (1–247; 0 writes to all of them), so one object serves the whole line. When a job fails the
@@ -634,13 +644,14 @@ crates/
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
     logix.rs     TPO_LogixClient: the block, CIP requests for its jobs, answers into memory
+    enip.rs      TPO_EtherNetIP: the block, and its data between the PLC and the connection
     rtu.rs       TPO_ModbusRTUMaster/TPO_ModbusRTUSlave: the blocks, frames and checksums, picking out requests
     csv.rs       TPO_CSV: the block, its requests after a cycle and their results before one
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
     profinet.rs  Profinet devices in the program image, and copying their IO data to and from %I/%Q
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
-  plc-logix/  EtherNet/IP transport: sessions and the client threads (Pi runtime and simulator), and a simulated
-              Logix controller for tests
+  plc-logix/  EtherNet/IP transport: sessions and the client threads, the adapter (adapter/) with its objects and
+              cyclic I/O (Pi runtime and simulator), and a simulated Logix controller for tests
   plc-csv/    the files of TPO_CSV: names and limits (lib.rs), rows to and from records (format.rs) (Pi runtime and
               simulator)
   plc-modbus/ Modbus transport: TCP server and client threads (lib.rs), RTU master and slave on a serial port (rtu.rs)

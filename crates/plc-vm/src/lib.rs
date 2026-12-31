@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod hsio;
+pub mod enip;
 pub mod image;
 pub mod layout;
 pub mod ops;

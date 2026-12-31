@@ -2838,3 +2838,90 @@ fn modbus_rtu_settings_are_checked() {
     p.rename("Remote", "Far");
     assert_eq!(cfg(&mut p, "Line").jobs[0].operand, "\"Far\".count", "a renamed DB is followed");
 }
+
+/// The PLC as an EtherNet/IP adapter: 16 bytes to the controller (14 and padding), 8 from it.
+fn enip_project(device: plc_core::io::Device) -> Project {
+    let mut p = Project::new("t", device);
+    p.add_block("ToAB", 1, BlockKind::Db(DataBlock::Global { vars: vec![VarDecl::new("a", "Array[0..2] of DInt"), VarDecl::new("b", "Int")] }));
+    p.add_block("FromAB", 2, BlockKind::Db(DataBlock::Global { vars: vec![VarDecl::new("x", "DInt"), VarDecl::new("y", "Real")] }));
+    let mut db = DataBlock::instance("TPO_EtherNetIP");
+    if let DataBlock::Instance { start: sv, .. } = &mut db {
+        sv.extend([start("SendDB", "1"), start("RecvDB", "2")]);
+    }
+    p.add_block("AB", 3, BlockKind::Db(db));
+    let BlockKind::Ob { code, .. } = &mut p.blocks[0].kind else { panic!() };
+    code.body = Body::St("\"ToAB\".a[0] := \"ToAB\".a[0] + 1; \"ToAB\".b := 7;\n\"AB\"(Enable := TRUE);".into());
+    p
+}
+
+#[test]
+fn enip_adapter_object() {
+    use plc_vm::enip::{self, Net, Received};
+    let p = enip_project(plc_core::io::Device::RaspberryPi4);
+    let json = p.to_json().unwrap();
+    assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json);
+    let c = compile(&p).map_err(|e| format!("{e:?}")).unwrap();
+    let image = crate::build_image(&p, &c).unwrap();
+    let back = plc_vm::image::Image::decode(&image.encode()).unwrap();
+    assert_eq!(back.enip, image.enip);
+    let a = back.enip.unwrap();
+    assert_eq!((a.send.1, a.recv.1), (16, 8));
+    let mut plc = plc_vm::plc::Plc::new(back.program);
+    plc.start(0, false).unwrap();
+    let net = Net { up: true, connected: true, run: true, error: 0x127, peer: 0x0A00_0001, opened: 3 };
+    assert_eq!(enip::exchange(&mut plc.vm.mem, &a, true, net, Received::Nothing), None, "before the first call");
+    plc.cycle(10).unwrap();
+    let y = 2.5f32.to_le_bytes();
+    let data = [&[5, 0, 0, 0][..], &y].concat();
+    let (s, sent) = enip::exchange(&mut plc.vm.mem, &a, true, net, Received::Data(data.clone())).unwrap();
+    assert_eq!((s.send_inst, s.recv_inst, s.vendor), (100, 150, 0));
+    assert_eq!(sent, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0]);
+    plc.cycle(20).unwrap();
+    let at = (a.addr / 8) as usize;
+    let recv = a.recv.0 as usize..(a.recv.0 + 8) as usize;
+    assert_eq!(plc.vm.mem[recv.clone()], data);
+    assert_eq!(plc.vm.mem[at..at + 16], [1, 1, 1, 1, 0x27, 1, 0, 0, 1, 0, 0, 10, 3, 0, 0, 0]);
+    // In STOP nothing is written or sent.
+    assert_eq!(enip::exchange(&mut plc.vm.mem, &a, false, net, Received::Data(vec![9; 8])), None);
+    assert_eq!(plc.vm.mem[recv.clone()], data);
+    // Lost: kept with OnLoss 1, else zeros.
+    plc.vm.mem[at + 24] = 1;
+    enip::exchange(&mut plc.vm.mem, &a, true, Net::default(), Received::Lost);
+    assert_eq!(plc.vm.mem[recv.clone()], data);
+    plc.vm.mem[at + 24] = 0;
+    enip::exchange(&mut plc.vm.mem, &a, true, Net::default(), Received::Lost);
+    assert_eq!(plc.vm.mem[recv], [0; 8]);
+    plc.cycle(30).unwrap();
+    assert_eq!(plc.vm.mem[at..at + 12], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn enip_settings_are_checked() {
+    let pi = plc_core::io::Device::RaspberryPi4;
+    let errors = |p: &Project| plc_core::validate::check(p).iter().filter(|d| d.severity == plc_core::validate::Severity::Error).map(|e| format!("{}: {}", e.detail, e.message)).collect::<Vec<_>>().join("\n");
+    assert_eq!(errors(&enip_project(pi)), "");
+    assert!(errors(&enip_project(plc_core::io::Device::Pico2W)).contains("needs a Raspberry Pi"));
+    for (name, value, want) in [
+        ("SendDB", "2", "another DB than SendDB"),
+        ("SendDB", "3", "DB3 is not a global DB"),
+        ("RecvDB", "9", "DB9 is not a global DB"),
+        ("SendInst", "150", "must differ"),
+        ("RecvInst", "198", "not 192 to 199"),
+        ("OnLoss", "2", "must be 0"),
+        ("VendorID", "65536", "0 to 65535"),
+    ] {
+        let mut p = enip_project(pi);
+        let Some(BlockKind::Db(DataBlock::Instance { start: sv, .. })) = p.blocks.iter_mut().find(|b| b.name == "AB").map(|b| &mut b.kind) else { panic!() };
+        sv.retain(|s| s.name != name);
+        sv.push(start(name, value));
+        assert!(errors(&p).contains(want), "{name} {value}: {}", errors(&p));
+    }
+    let mut p = enip_project(pi);
+    p.add_block("Two", 8, BlockKind::Db(DataBlock::instance("TPO_EtherNetIP")));
+    assert!(errors(&p).contains("only one EtherNet/IP adapter"));
+    let mut p = enip_project(pi);
+    let Some(BlockKind::Db(DataBlock::Global { vars })) = p.blocks.iter_mut().find(|b| b.name == "ToAB").map(|b| &mut b.kind) else { panic!() };
+    vars.push(VarDecl::new("more", "Array[0..200] of DInt"));
+    let e = crate::build_image(&p, &compile(&p).ok().unwrap()).err().unwrap();
+    assert!(e.contains("at most 496"), "{e}");
+}

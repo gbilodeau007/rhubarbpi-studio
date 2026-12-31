@@ -178,6 +178,8 @@ pub enum StdFb {
     /// Technology objects: Modbus on a serial line (Raspberry Pi).
     RtuMaster,
     RtuSlave,
+    /// Technology object: EtherNet/IP adapter, I/O of a Logix controller (Raspberry Pi).
+    EtherNetIp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

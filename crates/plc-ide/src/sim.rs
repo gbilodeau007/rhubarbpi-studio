@@ -141,8 +141,12 @@ impl Sim {
                 .collect();
             s.web = image.web.map(crate::sim_web::SimWeb::start);
             s.opcua = image.opcua.map(|o| crate::sim_opcua::SimOpcUa::start(o, &project.name));
-            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() || !image.rtu_masters.is_empty() || !image.rtu_slaves.is_empty() {
-                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients, image.rtu_masters, image.rtu_slaves));
+            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() || !image.rtu_masters.is_empty() || !image.rtu_slaves.is_empty() || image.enip.is_some() {
+                let mut m = crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients, image.rtu_masters, image.rtu_slaves);
+                if let Some(a) = image.enip {
+                    m.start_adapter(a, plc_logix::adapter::PORTS);
+                }
+                s.modbus = Some(m);
             }
         }
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled)
@@ -503,6 +507,17 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                         ui.label(RichText::new(format!("not served: {e}")).color(pal.warning));
                     }
                 }
+            });
+        }
+        if let Some((adapter, last)) = &m.adapter {
+            let last = last.lock().map(|s| s.clone()).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("🔗 EtherNet/IP adapter:")
+                    .on_hover_text("A scanner on this computer reaches it at 127.0.0.1. It isn't served to the network: a real controller can only use the one on a Raspberry Pi.");
+                match adapter {
+                    Ok(a) => ui.label(RichText::new(format!("127.0.0.1:{} · {last}", a.ports().tcp)).weak()),
+                    Err(e) => ui.label(RichText::new(format!("not served: {e}")).color(pal.warning)),
+                };
             });
         }
         for c in &m.clients {

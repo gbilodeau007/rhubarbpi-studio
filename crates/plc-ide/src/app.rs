@@ -774,6 +774,12 @@ impl App {
                                 self.status = problem;
                                 return;
                             }
+                            if img.enip.is_some()
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::enip_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
                             if !img.csv.is_empty()
                                 && let Some(problem) = d.info().as_ref().and_then(crate::device::csv_problem)
                             {

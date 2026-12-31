@@ -1026,6 +1026,29 @@ fn modbus_area(p: &Project, c: &Compiled, fb: StdFb, base: u32, port: u16) -> Re
     })
 }
 
+/// The program's EtherNet/IP adapter: the areas of its two DBs, resolved.
+pub fn enip_adapter(p: &Project, c: &Compiled) -> Result<Option<plc_vm::enip::Adapter>, String> {
+    use plc_vm::enip::MAX_BYTES;
+    let Some(b) = p.enip_adapters().into_iter().next() else { return Ok(None) };
+    let err = |m: String| format!("\"{}\": {m}", b.name);
+    let addr = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+    let area = |setting: &str| {
+        let n = start_int(c, StdFb::EtherNetIp, addr, setting);
+        if n == 0 {
+            return Ok((0, 0));
+        }
+        let d = p.db_by_number(n).filter(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global()));
+        let d = d.ok_or_else(|| err(format!("{setting}: DB{n} is not a global DB")))?;
+        let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{n} is not compiled")))?;
+        let size = size_align(&g.ty, &c.layouts).0;
+        if size > MAX_BYTES {
+            return Err(err(format!("{setting}: \"{}\" (DB{n}) has {size} bytes; an EtherNet/IP connection takes at most {MAX_BYTES}", d.name)));
+        }
+        Ok((g.addr / 8, size))
+    };
+    Ok(Some(plc_vm::enip::Adapter { addr, send: area("SendDB")?, recv: area("RecvDB")? }))
+}
+
 /// The program's Modbus RTU slaves, resolved.
 fn rtu_slaves(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::rtu::RtuSlave>, String> {
     let mut out = Vec::new();
@@ -1479,6 +1502,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         modbus_clients: modbus_clients(p, c)?,
         rtu_masters: rtu_masters(p, c)?,
         rtu_slaves: rtu_slaves(p, c)?,
+        enip: enip_adapter(p, c)?,
         logix_clients: logix_clients(p, c)?,
         csv: csv_objects(p, c)?,
         profinet: profinet(p)?,

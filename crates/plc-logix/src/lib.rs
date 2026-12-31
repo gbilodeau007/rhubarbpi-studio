@@ -6,6 +6,8 @@
 //! controller and sends each request unconnected (CIP "Unconnected Send" to the
 //! controller's slot), one at a time. The PLC is reached as in plc-modbus.
 
+pub mod adapter;
+
 use plc_modbus::{Log, Plc};
 use plc_vm::logix::{self as lx, LogixClient, Plan};
 use std::io::{ErrorKind, Read, Write};

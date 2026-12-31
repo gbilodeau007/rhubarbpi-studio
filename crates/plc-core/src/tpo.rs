@@ -40,6 +40,8 @@ pub enum TpoType {
     RtuMaster,
     /// Modbus RTU slave on a serial line (Raspberry Pi).
     RtuSlave,
+    /// EtherNet/IP adapter: remote I/O of a Logix controller (Raspberry Pi).
+    EtherNetIp,
 }
 
 /// One configuration value of a TPO.
@@ -285,6 +287,30 @@ const MBSERVER_PARAMS: &[TpoParam] = &[
     param("HoldDB", "Int", "0", "DB", "Global DB whose words are the holding registers: register 0 is its first word, register 1 the next. None: the memory words %MW0, %MW2…"),
     WORD_ORDER,
 ];
+const ENIP_PARAMS: &[TpoParam] = &[
+    param("SendDB", "Int", "0", "DB", "Global DB whose bytes go to the controller (its input data), at most 496. None: nothing is sent but the state of the connection."),
+    param("RecvDB", "Int", "0", "DB", "Global DB the controller's output data goes into, at most 496 bytes. None: the controller has nothing to write."),
+    param("SendInst", "Int", "100", "", "Assembly instance of the data to the controller: the Input instance of its module."),
+    param("RecvInst", "Int", "150", "", "Assembly instance of the data from the controller: the Output instance of its module."),
+    TpoParam {
+        name: "OnLoss",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "What RecvDB gets when the connection is lost or the controller leaves Run mode: zeros, or the last values stay.",
+        options: &["Set to zero", "Keep last"],
+    },
+    param("VendorID", "DInt", "0", "", "ODVA vendor number the device answers with. 0 = none: right unless you have a number of your own."),
+];
+const ENIP_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: take part (in RUN). FALSE: the connection ends and the controller sees a fault.")];
+const ENIP_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the PLC listens on the network."),
+    pin("Connected", "Bool", "TRUE while a controller has its I/O connection open."),
+    pin("Run", "Bool", "TRUE while that controller is in Run mode: only then is its data taken."),
+    pin("LastError", "DWord", "Why the last connection asked for was refused, 0 if it wasn't. 16#0127 wrong output size, 16#0128 wrong input size, 16#012A or 16#012B wrong instance, 16#0114 to 16#0116 electronic keying, 16#0106 another controller has it."),
+    pin("Controller", "DWord", "IPv4 address of the controller, e.g. 16#C0A80105 = 192.168.1.5; 0 while there is none."),
+    pin("Opened", "DInt", "Connections opened so far: one that keeps growing tells of a bad network."),
+];
 const LINE_BAUD: TpoParam = param("Baud", "DInt", "19200", "bit/s", "Baud rate, the same in every device on the line: often 9600 or 19200.");
 const LINE_PARITY: TpoParam = TpoParam {
     name: "Parity",
@@ -405,7 +431,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 15] = [
+    pub const ALL: [TpoType; 16] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -421,6 +447,7 @@ impl TpoType {
         TpoType::Csv,
         TpoType::RtuMaster,
         TpoType::RtuSlave,
+        TpoType::EtherNetIp,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -428,7 +455,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv | TpoType::RtuMaster | TpoType::RtuSlave => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv | TpoType::RtuMaster | TpoType::RtuSlave | TpoType::EtherNetIp => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -456,6 +483,7 @@ impl TpoType {
             TpoType::Csv => "TPO_CSV",
             TpoType::RtuMaster => "TPO_ModbusRTUMaster",
             TpoType::RtuSlave => "TPO_ModbusRTUSlave",
+            TpoType::EtherNetIp => "TPO_EtherNetIP",
         }
     }
 
@@ -480,6 +508,7 @@ impl TpoType {
             TpoType::Csv => "CSV files",
             TpoType::RtuMaster => "Modbus RTU master (serial)",
             TpoType::RtuSlave => "Modbus RTU slave (serial)",
+            TpoType::EtherNetIp => "EtherNet/IP adapter",
         }
     }
 
@@ -501,6 +530,7 @@ impl TpoType {
             TpoType::Csv => "CSV",
             TpoType::RtuMaster => "RTUMaster",
             TpoType::RtuSlave => "RTUSlave",
+            TpoType::EtherNetIp => "EIPAdapter",
         }
     }
 
@@ -590,6 +620,13 @@ impl TpoType {
                  USB adapter or a transceiver that switches its direction by itself (and the simulator, with a serial port \
                  of this computer)."
             }
+            TpoType::EtherNetIp => {
+                "Makes the PLC a remote I/O device of an Allen-Bradley Logix controller, or of another EtherNet/IP scanner. The \
+                 controller opens one I/O connection to it (in Studio 5000, a Generic Ethernet Module); then the bytes of \
+                 SendDB go to it and its outputs into RecvDB, every few milliseconds (the RPI), without any program there. \
+                 Raspberry Pi only (and the simulator, on this computer). To read and write a controller's tags by name \
+                 instead, use TPO_LogixClient."
+            }
         }
     }
 
@@ -610,6 +647,7 @@ impl TpoType {
             TpoType::Csv => &[],
             TpoType::RtuMaster => RTU_MASTER_PARAMS,
             TpoType::RtuSlave => RTU_SLAVE_PARAMS,
+            TpoType::EtherNetIp => ENIP_PARAMS,
         }
     }
 
@@ -634,6 +672,7 @@ impl TpoType {
             TpoType::Csv => CSV_INPUTS,
             TpoType::RtuMaster => RTU_MASTER_INPUTS,
             TpoType::RtuSlave => RTU_SLAVE_INPUTS,
+            TpoType::EtherNetIp => ENIP_INPUTS,
         }
     }
 
@@ -654,6 +693,7 @@ impl TpoType {
             TpoType::Csv => CSV_OUTPUTS,
             TpoType::RtuMaster => RTU_MASTER_OUTPUTS,
             TpoType::RtuSlave => RTU_SLAVE_OUTPUTS,
+            TpoType::EtherNetIp => ENIP_OUTPUTS,
         }
     }
 
@@ -677,7 +717,8 @@ impl TpoType {
             | TpoType::ModbusClient
             | TpoType::LogixClient
             | TpoType::RtuMaster
-            | TpoType::RtuSlave => "Enable",
+            | TpoType::RtuSlave
+            | TpoType::EtherNetIp => "Enable",
             TpoType::Csv => "Req",
         }
     }
@@ -692,7 +733,7 @@ impl TpoType {
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
             TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::RtuSlave => "Active",
-            TpoType::ModbusClient | TpoType::LogixClient => "Connected",
+            TpoType::ModbusClient | TpoType::LogixClient | TpoType::EtherNetIp => "Connected",
             TpoType::Csv => "Done",
             TpoType::RtuMaster => "PortOpen",
         }
@@ -731,6 +772,7 @@ impl TpoType {
                 "// Runs the jobs every Interval ms; FailedJob and Status say what went wrong:\n\"{instance}\"(Enable := TRUE, Error => \"Line_Error\",\n    Status => \"Line_Status\", FailedJob => \"Line_Failed_Job\");"
             ),
             TpoType::RtuSlave => format!("\"{instance}\"(Enable := TRUE, Active => \"RTU_OK\", Written => \"New_Setpoints\");"),
+            TpoType::EtherNetIp => format!("\"{instance}\"(Enable := TRUE, Connected => \"AB_Online\", Run => \"AB_Running\");"),
             TpoType::Csv => format!(
                 "// Adds the records to the file every second; Status says why it failed:\n\"{instance}\"(Req := \"_Clock_1s\", Mode := 2,\n    Error => \"Log_Error\", Status => \"Log_Status\");"
             ),
@@ -742,7 +784,6 @@ impl TpoType {
 /// (block name, label). The fieldbus ones are for the Raspberry Pi.
 pub const PLANNED: &[(&str, &str)] = &[
     ("TPO_Profinet", "PROFINET device (Raspberry Pi)"),
-    ("TPO_EtherNetIP", "EtherNet/IP adapter (Raspberry Pi)"),
 ];
 
 #[cfg(test)]

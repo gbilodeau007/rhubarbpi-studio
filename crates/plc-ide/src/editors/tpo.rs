@@ -72,6 +72,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             ui.add_space(10.0);
             rtu_page(ui, &pal, p, id, &name, t == TpoType::RtuMaster, ctx);
         }
+        if t == TpoType::EtherNetIp {
+            ui.add_space(10.0);
+            enip_page(ui, &pal, p, id, &name, ctx);
+        }
         if t == TpoType::LogixClient {
             ui.add_space(10.0);
             logix_page(ui, &pal, p, id, &name, ctx);
@@ -300,6 +304,24 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 painter.line_segment([plc.right_center(), c.left_center()], stroke);
             }
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "opc.tcp://…:4840", FontId::proportional(8.0), pal.muted);
+        }
+        TpoType::EtherNetIp => {
+            // The controller and the PLC, with data going both ways.
+            let node = |x: f32, name: &str, color: Color32| {
+                let r = Rect::from_center_size(Pos2::new(x, pic.center().y), Vec2::new(pic.width() * 0.3, pic.height() * 0.7));
+                painter.rect_stroke(r, 3.0, Stroke::new(1.0, pal.muted), egui::StrokeKind::Inside);
+                painter.text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(10.0), color);
+                r
+            };
+            let plc = node(pic.left() + pic.width() * 0.16, "PLC", pal.text);
+            let ab = node(pic.right() - pic.width() * 0.16, "AB CPU", pal.muted);
+            for (dy, right, db) in [(-7.0, true, "SendDB"), (9.0, false, "RecvDB")] {
+                let (l, r) = (Pos2::new(plc.right() + 3.0, plc.center().y + dy), Pos2::new(ab.left() - 3.0, plc.center().y + dy));
+                let (from, to) = if right { (l, r) } else { (r, l) };
+                painter.arrow(from, to - from, stroke);
+                painter.text(Pos2::new((l.x + r.x) / 2.0, l.y - 6.0), Align2::CENTER_CENTER, db, FontId::proportional(8.0), pal.muted);
+            }
+            painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "cyclic I/O · every RPI", FontId::proportional(8.0), pal.muted);
         }
         TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::RtuMaster | TpoType::RtuSlave => {
             // The PLC and two devices on the network; the arrow shows who asks.
@@ -660,6 +682,71 @@ fn address_table(ui: &mut egui::Ui, pal: &Palette, p: &Project, id: Id, name: &s
             .weak()
             .small(),
     );
+}
+
+/// What to enter in the controller for the EtherNet/IP adapter.
+fn enip_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &str, ctx: &mut EditCtx) {
+    let device = p.device;
+    ui.heading("In the controller");
+    if device.family() != plc_core::io::Family::RaspberryPi {
+        ui.label(RichText::new(format!("⚠ The {} cannot be an EtherNet/IP adapter. Pick a Raspberry Pi in the device configuration; it still runs in the simulator.", device.label())).color(pal.warning));
+    }
+    let width = ui.available_width().min(680.0);
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.label("In Studio 5000, add an ETHERNET-MODULE (Generic Ethernet Module) under the Ethernet port, with these settings:");
+    });
+    let shown = egui::Id::unique(("enip_sizes", id));
+    let setting = |n: &str| p.block(id).and_then(|b| Project::start_value(b, n)).unwrap_or_default();
+    let now = [setting("SendDB"), setting("RecvDB")];
+    // The sizes last looked up, and the DBs they are of.
+    type Sizes = ([String; 2], Result<(u32, u32), String>);
+    if ui.button("Show sizes").on_hover_text("Compiles the program to find the sizes of SendDB and RecvDB").clicked() {
+        let r = plc_compiler::compile(p)
+            .map_err(|e| e.first().map_or("the program has errors".to_string(), |e| e.message.clone()))
+            .and_then(|c| plc_compiler::enip_adapter(p, &c))
+            .map(|a| a.map_or((0, 0), |a| (a.send.1, a.recv.1)));
+        ui.data_mut(|d| d.insert_temp::<Sizes>(shown, (now.clone(), r)));
+    }
+    let sizes = ui.data(|d| d.get_temp::<Sizes>(shown)).filter(|s| s.0 == now).map(|s| s.1);
+    if let Some(Err(e)) = &sizes {
+        ui.label(RichText::new(format!("⛔ {e}")).color(pal.error));
+    }
+    let size = |pick: fn((u32, u32)) -> u32| match &sizes {
+        Some(Ok(s)) => {
+            let bytes = pick(*s);
+            format!("{} DINT  ({bytes} bytes in the DB)", plc_vm::enip::assembly_size(bytes) / 4)
+        }
+        _ => "–".to_string(),
+    };
+    let host = p.connection.host.trim();
+    let rows = [
+        ("Comm Format", "Data - DINT".to_string()),
+        ("IP Address", if host.is_empty() { "<pi-address>".to_string() } else { host.to_string() }),
+        ("Input", format!("instance {}, size {}", setting("SendInst"), size(|s| s.0))),
+        ("Output", format!("instance {}, size {}", setting("RecvInst"), size(|s| s.1))),
+        ("Configuration", "instance 1, size 0".to_string()),
+        ("RPI", "2 ms or more; 10 ms suits most programs".to_string()),
+    ];
+    egui::Grid::new(("enip_module", name)).num_columns(2).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+        for (what, value) in rows {
+            ui.label(what);
+            ui.label(RichText::new(value).monospace());
+            ui.end_row();
+        }
+    });
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        for note in [
+            "Input is what the controller reads: SendDB. Output is what it writes: RecvDB. The bytes are those of the DB as they lie there, so an Array of DInt here is the DINT array there; an Array of Real can be copied with COP. A size that isn't a whole number of DINTs is rounded up.",
+            "There is no EDS file: the device has no vendor number of its own. Leave electronic keying off where it can be set.",
+        ] {
+            ui.label(RichText::new(note).weak().small());
+        }
+    });
+    if ctx.live.is_some_and(|l| l.source() == "simulation") {
+        ui.label(RichText::new("In the simulation, only a scanner on this computer can connect, at 127.0.0.1.").weak());
+    }
 }
 
 /// The Modbus client's server and jobs.

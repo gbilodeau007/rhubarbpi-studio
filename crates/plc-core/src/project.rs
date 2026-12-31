@@ -1291,6 +1291,11 @@ impl Project {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::RtuSlave))).collect()
     }
 
+    /// The TPO_EtherNetIP instance DBs.
+    pub fn enip_adapters(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::EtherNetIp))).collect()
+    }
+
     /// The TPO_CSV instance DBs.
     pub fn csv_objects(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::Csv))).collect()

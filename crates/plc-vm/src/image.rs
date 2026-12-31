@@ -35,6 +35,8 @@ const SECTION_CSV: u8 = 0x56;
 /// Tags of a Modbus RTU master and slave section, one per object (also from 0.16 on).
 const SECTION_RTU_MASTER: u8 = 0x52;
 const SECTION_RTU_SLAVE: u8 = 0x53;
+/// Tag of the EtherNet/IP adapter section (also from 0.16 on).
+const SECTION_ENIP: u8 = 0x45;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub struct Image {
     /// The program's Modbus RTU masters and slaves.
     pub rtu_masters: Vec<crate::rtu::RtuMaster>,
     pub rtu_slaves: Vec<crate::rtu::RtuSlave>,
+    /// The program's EtherNet/IP adapter (TPO_EtherNetIP), if it has one.
+    pub enip: Option<crate::enip::Adapter>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
 }
@@ -700,6 +704,12 @@ impl Image {
                 put_job(&mut w, &j.job);
             }
         }
+        if let Some(a) = &self.enip {
+            w.u8(SECTION_ENIP);
+            for v in [a.addr, a.send.0, a.send.1, a.recv.0, a.recv.1] {
+                w.u32(v);
+            }
+        }
         for s in &self.rtu_slaves {
             w.u8(SECTION_RTU_SLAVE);
             w.u32(s.server.addr);
@@ -842,6 +852,7 @@ impl Image {
         let mut csv = Vec::new();
         let mut rtu_masters = Vec::new();
         let mut rtu_slaves = Vec::new();
+        let mut enip = None;
         let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
@@ -983,12 +994,19 @@ impl Image {
                     }
                     rtu_slaves.push(RtuSlave { server: crate::modbus::ModbusServer { addr, port: 0, hold, high_first, spans }, port });
                 }
+                SECTION_ENIP => {
+                    let a = crate::enip::Adapter { addr: r.u32()?, send: (r.u32()?, r.u32()?), recv: (r.u32()?, r.u32()?) };
+                    if !a.valid(stack_base) {
+                        return Err(ImageError::BadValue("EtherNet/IP adapter"));
+                    }
+                    enip = Some(a);
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, rtu_masters, rtu_slaves, profinet })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, rtu_masters, rtu_slaves, enip, profinet })
     }
 }
 

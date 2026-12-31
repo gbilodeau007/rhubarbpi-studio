@@ -8,6 +8,8 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 
 ## Needed
 
+Order: everything on the Raspberry Pi first, then the Picos.
+
 ### Waiting for hardware
 - [ ] **Pico 2 W build** (RP2350, Wi-Fi): no board yet. Steps:
   1. Plug it in holding BOOTSEL and pass the RP2350 drive (USB ID 2e8a:000f) through to the VM.
@@ -38,6 +40,9 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 ### Network and protocols
 - [ ] Modbus TCP with a third-party device or tool (Modbus Poll, a drive, an HMI).
 - [ ] Modbus TCP on the armv7 runtime.
+- [ ] EtherNet/IP adapter (`TPO_EtherNetIP`) with a real Logix controller (Generic Ethernet Module, Data - DINT); so far
+      only against scanners of our own. Data both ways, a wrong size (LastError), controller to Program mode, cable out
+      and in again, PLC STOP, an RPI of 10 ms for an hour (Opened must not grow), and RSLinx finding the device.
 - [ ] EtherNet/IP client (`TPO_LogixClient`) with a real Logix controller; so far only against our own simulated one
       (`cargo run -p plc-logix --example logix_sim`) and cpppo 6.1.0, a Logix simulator by others (test `foreign_controller`
       in `plc-logix`: BOOL, SINT, INT, DINT, REAL, parts of arrays, a structure member, the route to a slot). cpppo has no

@@ -642,6 +642,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
         std::thread::Builder::new().name("logix".into()).spawn(move || logix(server))?;
     }
     {
+        let (server, bind) = (server.clone(), args.bind.clone());
+        std::thread::Builder::new().name("enip".into()).spawn(move || enip_adapter(server, bind))?;
+    }
+    {
         let (server, dir) = (server.clone(), args.data.join("csv"));
         std::thread::Builder::new().name("csv".into()).spawn(move || csv_files(server, dir))?;
     }
@@ -1149,6 +1153,56 @@ fn logix<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
             clients.push(plc_logix::Client::start(c, PiPlc { server: server.clone(), id }, line));
         }
     }
+}
+
+/// Runs the EtherNet/IP adapter of the loaded program, restarted for each new program.
+fn enip_adapter<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: String) {
+    use plc_logix::adapter::{cip::Identity, Server as Adapter, PORTS};
+    let host = bind.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+    let version = |i: usize| env!("CARGO_PKG_VERSION").split('.').nth(i).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+    // Major revision 1 for good: a controller's keying compares it.
+    let identity = Identity { serial: device_serial(), name: "RhubarbPi Studio PLC".into(), revision: (1, version(1).max(1)) };
+    let mut current: Option<u32> = None;
+    let mut wanted = None;
+    let mut running: Option<Adapter> = None;
+    let mut failed: Option<Instant> = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let (id, cfg) = match server.lock().unwrap().enip() {
+            Some((id, a)) => (Some(id), a.cloned()),
+            None => (None, None),
+        };
+        if id != current {
+            // Not under the lock: the threads need it to finish.
+            if running.take().is_some() {
+                log("EtherNet/IP adapter stopped (program replaced)");
+            }
+            (current, wanted, failed) = (id, cfg, None);
+        }
+        let (Some(id), Some(cfg)) = (current, &wanted) else { continue };
+        if running.is_some() || failed.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            continue;
+        }
+        let line: plc_modbus::Log = Arc::new(|m: &str| log(&format!("EtherNet/IP adapter: {m}")));
+        match Adapter::start(host, PORTS, cfg.clone(), identity.clone(), PiPlc { server: server.clone(), id }, line) {
+            Ok(a) => {
+                log(&format!("EtherNet/IP adapter listening on {host}:{} ({} bytes to the controller, {} from it)", PORTS.tcp, cfg.send.1, cfg.recv.1));
+                running = Some(a);
+            }
+            Err(e) => {
+                if failed.is_none() {
+                    log(&format!("EtherNet/IP adapter: {e}"));
+                }
+                failed = Some(Instant::now());
+            }
+        }
+    }
+}
+
+/// A number that stays the same on this device and differs on others.
+fn device_serial() -> u32 {
+    let id = ["/proc/device-tree/serial-number", "/etc/machine-id"].iter().find_map(|f| std::fs::read(f).ok().filter(|b| !b.is_empty()));
+    plc_vm::image::crc32(&id.unwrap_or_default())
 }
 
 /// Carries out the file requests of the program's CSV objects, one after the other. The

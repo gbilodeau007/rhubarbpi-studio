@@ -52,7 +52,7 @@ pub const MAX_RTU_PORTS: usize = 8;
 /// Most CSV file objects in a program.
 pub const MAX_CSV_OBJECTS: usize = 16;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP"];
 
 /// Where the type HW_IO can be used.
 pub const HW_IO_PLACE: &str = "HW_IO can only be the type of an Input of an FC or FB";
@@ -490,6 +490,58 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The settings of a TPO_EtherNetIP.
+    fn enip_object(&mut self, b: &Block, loc: &Location) {
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot be an EtherNet/IP adapter; it needs a Raspberry Pi", dev.label()));
+        }
+        if self.p.enip_adapters().len() > 1 {
+            self.err(loc.clone(), "", "a program can have only one EtherNet/IP adapter");
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        let (send, recv) = (int("SendDB"), int("RecvDB"));
+        for (name, n) in [("SendDB", send), ("RecvDB", recv)] {
+            match n {
+                None => self.err(loc.clone(), name, "must be a DB number, or 0 for none"),
+                Some(0) => {}
+                Some(n) if self.p.db_by_number(n).is_some_and(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global())) => {}
+                Some(n) => self.err(loc.clone(), name, format!("DB{n} is not a global DB")),
+            }
+        }
+        if send == Some(0) && recv == Some(0) {
+            self.warn(loc.clone(), "", "neither SendDB nor RecvDB is set: no data goes anywhere");
+        }
+        if send == recv && send != Some(0) {
+            self.err(loc.clone(), "RecvDB", "must be another DB than SendDB");
+        }
+        let (send, recv) = (int("SendInst"), int("RecvInst"));
+        for (name, n) in [("SendInst", send), ("RecvInst", recv)] {
+            // 192 to 199: what modules use for connections without outputs.
+            if !n.is_some_and(|n| (1..=i16::MAX as i64).contains(&n) && !(192..=199).contains(&n)) {
+                self.err(loc.clone(), name, "must be 1 to 32767, but not 192 to 199");
+            }
+        }
+        if send == recv {
+            self.err(loc.clone(), "RecvInst", "must differ from SendInst");
+        }
+        if !matches!(int("OnLoss"), Some(0 | 1)) {
+            self.err(loc.clone(), "OnLoss", "must be 0 (set to zero) or 1 (keep last)");
+        }
+        if !int("VendorID").is_some_and(|v| (0..=65535).contains(&v)) {
+            self.err(loc.clone(), "VendorID", "must be 0 to 65535");
+        }
+        // The ports are fixed by the protocol.
+        for (what, blocks) in [("web server", self.p.web_servers()), ("OPC UA server", self.p.opcua_servers()), ("Modbus server", self.p.modbus_servers())] {
+            if blocks.first().and_then(|w| Project::start_value(w, "Port")).is_some_and(|v| v.trim() == "44818") {
+                self.err(loc.clone(), "", format!("the {what} uses port 44818, which EtherNet/IP needs"));
+            }
+        }
+        if self.p.connection.port == 44818 {
+            self.err(loc.clone(), "", "port 44818, which EtherNet/IP needs, is the one the IDE connects to");
+        }
+    }
+
     /// The settings and jobs of a TPO_LogixClient.
     fn logix_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::LogixSettings>) {
         use crate::logix::{parse_tag, Segment};
@@ -778,8 +830,9 @@ impl<'a> Checker<'a> {
             || matches!(self.p.block_by_name(n).map(|b| b.block_type()), Some(BlockType::Fb));
         if self.p.udt_by_name(n).is_some() || (is_fb && fb_ok) {
             // A UDT, or an FB multi-instance where one is allowed. A CSV object's file is set on
-            // the page of its DB; so is the port of a Modbus RTU object.
-            if let Some(t) = ["TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave"].iter().find(|t| n.eq_ignore_ascii_case(t)) {
+            // the page of its DB; so is the port of a Modbus RTU object. The
+            // network side of an EtherNet/IP adapter looks for its DB.
+            if let Some(t) = ["TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP"].iter().find(|t| n.eq_ignore_ascii_case(t)) {
                 self.err(loc.clone(), detail, format!("a {t} needs a DB of its own: add it under Technology objects"));
             }
         } else if is_fb {
@@ -854,6 +907,9 @@ impl<'a> Checker<'a> {
                     self.rtu_object(b, &loc, modbus.as_deref(), tpo == Some(crate::tpo::TpoType::RtuMaster));
                 } else if modbus.is_some() {
                     self.err(loc.clone(), "", "only a Modbus client or RTU object has Modbus settings");
+                }
+                if tpo == Some(crate::tpo::TpoType::EtherNetIp) {
+                    self.enip_object(b, &loc);
                 }
                 if tpo == Some(crate::tpo::TpoType::LogixClient) {
                     self.logix_object(b, &loc, logix.as_ref());

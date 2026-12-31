@@ -973,6 +973,15 @@ fn tpo(ty: TpoType) -> Topic {
                 .note("EtherNet/IP has no login: use it on a network you trust.")
                 .note(format!("{pi_only} Needs a runtime v0.15.0 or newer."));
         }
+        TpoType::EtherNetIp => {
+            t = t
+                .note("In Studio 5000: a Generic Ethernet Module (ETHERNET-MODULE) with Comm Format `Data - DINT`. The object's page shows its instances and sizes, and the sizes must match, or the controller shows a module fault and LastError says why.")
+                .note("SendDB is what the controller reads (its Input), RecvDB what it writes (its Output): up to 496 bytes each, as they lie in the DB. The data of one cycle stays together.")
+                .note("In STOP, or with Enable FALSE, the connection ends, so the controller's module faults instead of showing old values. When the controller is lost or leaves Run mode, RecvDB goes to zero, or keeps its values with OnLoss 1.")
+                .note("One adapter per program, and one controller that writes; others can listen (Input Only, output instance 198). The RPI is 2 ms to 3.2 s. Ports: TCP 44818 and UDP 2222.")
+                .note("EtherNet/IP has no login: any scanner on the network can write RecvDB. It is not for safety functions.")
+                .note(format!("{pi_only} Needs a runtime v0.16.0 or newer."));
+        }
         TpoType::Csv => {
             t = t
                 .note("A record is a row: choose a DB, or a member of one, on the object's page. An array gives a row per element, and each member of the data type is a column. An `Array of Char` is a text.")
@@ -1003,9 +1012,10 @@ fn tpo(ty: TpoType) -> Topic {
         TpoType::OpcUa => &[TPOS, "TPO_MODBUSSERVER", "TPO_WEBSERVER"],
         TpoType::ModbusServer => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::ModbusClient => &[TPOS, "TPO_MODBUSSERVER", "TPO_LOGIXCLIENT", PROFINET],
-        TpoType::LogixClient => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
+        TpoType::LogixClient => &[TPOS, "TPO_ETHERNETIP", "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::RtuMaster => &[TPOS, "TPO_MODBUSRTUSLAVE", "TPO_MODBUSCLIENT", "TPO_SERIAL"],
         TpoType::RtuSlave => &[TPOS, "TPO_MODBUSRTUMASTER", "TPO_MODBUSSERVER", "TPO_SERIAL"],
+        TpoType::EtherNetIp => &[TPOS, "TPO_LOGIXCLIENT", "TPO_MODBUSSERVER", PROFINET],
         TpoType::Csv => &[TPOS, TYPES, "TPO_SERIAL"],
         TpoType::WebServer => &[TPOS, "TPO_OPCUA"],
         TpoType::RcServo | TpoType::NeoPixel | TpoType::Serial => &[TPOS, IO],
@@ -1368,7 +1378,7 @@ fn ide_topics() -> Vec<Topic> {
             .text("F5 compiles the program and runs it inside the IDE, in real time. The panel on the right has the inputs to operate and shows the outputs.")
             .note("After a change, Download loads the new program; the inputs keep their state.")
             .note("A fault (division by zero, an array index outside its limits, a cycle that takes too long) stops the PLC and leads to the network or line.")
-            .note("Encoders, steppers, NeoPixels, serial ports, web, OPC UA and Modbus servers are simulated too; Profinet is not. Modbus and EtherNet/IP clients really connect, from this computer.")
+            .note("Encoders, steppers, NeoPixels, serial ports, web, OPC UA and Modbus servers and the EtherNet/IP adapter are simulated too; Profinet is not. Modbus and EtherNet/IP clients really connect, from this computer.")
             .see(&[WATCH, TREND, DEVICE]),
         Topic::new(DEVICE, "Device panel", g)
             .text("Connects to the PLC: a Raspberry Pi over the network (port 7878), a Pico over USB. Then Download loads the program and Run starts it.")

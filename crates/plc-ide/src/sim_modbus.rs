@@ -2,7 +2,8 @@
 //! this computer (127.0.0.1); the clients of TPO_ModbusClients connect from this
 //! computer to their servers, which may be real devices on the network. So do the
 //! EtherNet/IP clients of TPO_LogixClients. The Modbus RTU objects use a serial port of
-//! this computer once one is picked for them: the project names the Raspberry Pi's.
+//! this computer once one is picked for them: the project names the Raspberry Pi's. The
+//! EtherNet/IP adapter of a TPO_EtherNetIP listens on this computer too.
 //!
 //! Their threads reach the PLC memory through a queue that the simulator works
 //! off between cycles ([`SimModbus::serve`]), as a device does.
@@ -88,8 +89,11 @@ impl SimRtu {
     }
 }
 
+/// The last message of an object.
+type Last = Arc<Mutex<String>>;
+
 /// A line for the last message of an object, and where it writes it.
-fn last_line(first: &str) -> (Arc<Mutex<String>>, plc_modbus::Log) {
+fn last_line(first: &str) -> (Last, plc_modbus::Log) {
     let last = Arc::new(Mutex::new(first.to_string()));
     let l = last.clone();
     let log: plc_modbus::Log = Arc::new(move |m: &str| {
@@ -105,6 +109,8 @@ pub struct SimModbus {
     pub server: Option<(ModbusServer, Result<plc_modbus::Server, String>)>,
     pub clients: Vec<SimClient>,
     pub rtu: Vec<SimRtu>,
+    /// The EtherNet/IP adapter, or why it doesn't run, and its last message.
+    pub adapter: Option<(Result<plc_logix::adapter::Server, String>, Last)>,
     plc: Option<SimPlc>,
     jobs: Option<Receiver<Job>>,
     wake: Wake,
@@ -151,7 +157,7 @@ impl SimModbus {
                 SimRtu { object, what, port: None, last: Default::default(), worker: None }
             })
             .collect();
-        let mut s = SimModbus { server, clients, rtu, plc: Some(plc), jobs: Some(rx), wake };
+        let mut s = SimModbus { server, clients, rtu, adapter: None, plc: Some(plc), jobs: Some(rx), wake };
         for i in 0..s.rtu.len() {
             let picked = PICKED.lock().ok().and_then(|p| p.get(s.rtu[i].project_port()).cloned());
             if picked.is_some() {
@@ -159,6 +165,16 @@ impl SimModbus {
             }
         }
         s
+    }
+
+    /// Starts the program's EtherNet/IP adapter on this computer.
+    pub fn start_adapter(&mut self, cfg: plc_vm::enip::Adapter, ports: plc_logix::adapter::Ports) {
+        use plc_logix::adapter::{cip::Identity, Server};
+        let Some(plc) = &self.plc else { return };
+        let (last, log) = last_line("no controller");
+        let identity = Identity { serial: 1, name: "RhubarbPi Studio simulator".into(), revision: (1, 1) };
+        let server = Server::start(std::net::Ipv4Addr::LOCALHOST, ports, cfg, identity, plc.clone(), log);
+        self.adapter = Some((server, last));
     }
 
     /// Gives a Modbus RTU object a serial port of this computer, or none.
@@ -216,6 +232,7 @@ impl Drop for SimModbus {
             let_go(o.worker.take());
         }
         self.server = None;
+        self.adapter = None;
     }
 }
 
@@ -291,5 +308,30 @@ mod tests {
         assert_eq!(sim.rtu[0].port, Some(name));
         sim.pick_port(0, None);
         assert_eq!(sim.rtu[0].port, None);
+    }
+
+    #[test]
+    fn the_adapter_is_served_here() {
+        use std::io::{Read, Write};
+        let mut sim = SimModbus::start(None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let cfg = plc_vm::enip::Adapter { addr: 8 * (M_START + 512), send: (DB_START, 4), recv: (0, 0) };
+        sim.start_adapter(cfg, plc_logix::adapter::Ports { tcp: 0, io: 0 });
+        let port = sim.adapter.as_ref().unwrap().0.as_ref().unwrap().ports().tcp;
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // ListIdentity.
+        s.write_all(&[&[0x63][..], &[0; 23]].concat()).unwrap();
+        let mut h = [0; 24];
+        s.read_exact(&mut h).unwrap();
+        let mut d = vec![0; h[2] as usize];
+        s.read_exact(&mut d).unwrap();
+        assert!(d.ends_with(b"RhubarbPi Studio simulator\x03"));
+        // Between cycles, the block is told that it listens.
+        let mut mem = vec![0u8; (DB_START + 8) as usize];
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        while mem[(M_START + 512 + 32) as usize] == 0 && std::time::Instant::now() < end {
+            sim.serve(&egui::Context::default(), &mut mem, true);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(mem[(M_START + 512 + 32) as usize], 1);
     }
 }
