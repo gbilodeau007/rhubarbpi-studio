@@ -75,7 +75,7 @@ Order: everything on the Raspberry Pi first, then the Picos.
 
 ### Updates
 - [ ] Updating a Pico from 0.3.x firmware through the IDE (the BOOTSEL path).
-- [ ] The 0.15.1 firmware on a Pico (only the version number changed since 0.13.0), and the armv7 runtime on a real Pi.
+- [ ] The 0.16.0 firmware on a Pico (no new functions for it since 0.13.0), once testing on the Pi is done, and the armv7 runtime on a real Pi.
 
 ### IDE, clicked through by hand
 - [ ] Box › Date & time › SET_CLOCK in the ladder editor, and the SET_CLOCK snippet in the ST editor.

@@ -1,6 +1,6 @@
 [package]
 name = "plc-csv"
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio: the CSV files of a program (TPO_CSV), kept in one folder"

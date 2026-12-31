@@ -1,6 +1,6 @@
 [package]
 name = "plc-modbus"
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 license = "MIT"
 description = "RhubarbPi Studio: Modbus TCP and RTU of a program (TPO_ModbusServer, TPO_ModbusClient, TPO_ModbusRTUMaster, TPO_ModbusRTUSlave)"
