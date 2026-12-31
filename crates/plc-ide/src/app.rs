@@ -6,6 +6,7 @@ use crate::help::{self, Help};
 use crate::history::History;
 use crate::device::{self, DeviceAction, DeviceLink};
 use crate::online::{Online, Snapshot, View};
+use crate::recent::{self, Recent};
 use crate::trend::{TrendCmd, TrendRun};
 use crate::sim::{self, Sim, SimAction};
 use crate::tree;
@@ -95,6 +96,8 @@ pub struct App {
     /// Open global libraries, and whether their panel is shown.
     pub libraries: Vec<crate::library::OpenLibrary>,
     pub show_libraries: bool,
+    /// The projects opened or saved last.
+    pub recent: Recent,
     /// The project tree, and the panels on the right (simulation, device, libraries),
     /// folded away to give the editor more room. They keep running while folded.
     left_collapsed: bool,
@@ -105,6 +108,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
         let mut app = Self::with_project(plc_core::example::example_project(), None);
         app.libraries = crate::library::load_open_libraries();
+        app.recent = Recent::load();
         app.status = "Loaded the example project. Use Project ▸ New to start your own.".into();
         if let Some(path) = path {
             app.open_file(path);
@@ -159,6 +163,7 @@ impl App {
             write_error: None,
             libraries: Vec::new(),
             show_libraries: false,
+            recent: Recent::default(),
             left_collapsed: false,
             right_collapsed: false,
             uploaded: false,
@@ -174,11 +179,13 @@ impl App {
         let libraries = std::mem::take(&mut self.libraries);
         let show_libraries = self.show_libraries;
         let help = std::mem::take(&mut self.help);
+        let recent = std::mem::take(&mut self.recent);
         *self = Self::with_project(project, path);
         self.dialog = dialog;
         self.libraries = libraries;
         self.show_libraries = show_libraries;
         self.help = help;
+        self.recent = recent;
     }
 
     pub fn dirty(&self) -> bool {
@@ -245,8 +252,9 @@ impl App {
     fn open_path(&mut self, path: PathBuf) {
         match Project::load(&path) {
             Ok(p) => {
+                self.recent.add(&path);
+                self.replace_project(p, Some(path.clone()));
                 self.status = format!("Opened {}", path.display());
-                self.replace_project(p, Some(path));
             }
             Err(e) => self.dialog = Some(Dialog::Error(format!("Could not open {}:\n{e}", path.display()))),
         }
@@ -256,6 +264,36 @@ impl App {
         let picked = rfd::FileDialog::new().add_filter("RhubarbPi project", &[PROJECT_EXTENSION, "plcproj"]).pick_file();
         if let Some(path) = picked {
             self.request(Pending::Open(path));
+        }
+    }
+
+    /// Opens a project of the recent list. When its file is gone, asks whether to take it
+    /// off the list: it may only be on a drive that isn't connected now.
+    fn open_recent(&mut self, path: PathBuf) {
+        if path.is_file() {
+            self.request(Pending::Open(path));
+        } else {
+            self.dialog = Some(Dialog::RecentGone(path));
+        }
+    }
+
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        // Files aren't looked up here: one on a network drive could hold up the window.
+        let mut open = None;
+        let home = std::env::home_dir();
+        for p in self.recent.paths() {
+            let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let button = egui::Button::new(name).shortcut_text(recent::short_folder(p, home.as_deref()));
+            if ui.add(button).on_hover_text(p.display().to_string()).clicked() {
+                open = Some(p.clone());
+            }
+        }
+        ui.separator();
+        if ui.button("Clear this list").on_hover_text("The project files stay").clicked() {
+            self.recent.clear();
+        }
+        if let Some(p) = open {
+            self.open_recent(p);
         }
     }
 
@@ -284,6 +322,7 @@ impl App {
                 self.status = format!("Saved {}", path.display());
                 self.saved = self.project.clone();
                 self.uploaded = false;
+                self.recent.add(&path);
                 self.path = Some(path);
                 true
             }
@@ -819,7 +858,7 @@ impl App {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Project", |ui| {
+            let project_menu = ui.menu_button("Project", |ui| {
                 if ui.button("New…").clicked() {
                     self.dialog = Some(Dialog::new_project());
                 }
@@ -828,6 +867,12 @@ impl App {
                 }
                 if ui.button("Open…").clicked() {
                     self.open_dialog();
+                }
+                // Greyed out while there is nothing to list.
+                if self.recent.paths().is_empty() {
+                    ui.add_enabled(false, egui::Button::new("Open Recent Project")).on_disabled_hover_text("No project was opened or saved yet");
+                } else {
+                    ui.menu_button("Open Recent Project", |ui| self.recent_menu(ui));
                 }
                 ui.separator();
                 if ui.add(egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
@@ -845,6 +890,9 @@ impl App {
                     self.request(Pending::Quit);
                 }
             });
+            if project_menu.response.clicked() {
+                self.recent.refresh();
+            }
             ui.menu_button("Edit", |ui| {
                 if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
                     self.undo();

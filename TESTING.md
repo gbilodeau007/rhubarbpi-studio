@@ -62,6 +62,7 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
 - [ ] OPC UA page.
 - [ ] Web server page.
 - [ ] Trend and watch table operand pickers.
+- [ ] Project › Open Recent Project on Windows and on a Mac (clicked through on Linux only).
 - [ ] HW_IO picked as the type of an Input in the block interface, and the block called from the ladder and ST editors.
 
 ## Done

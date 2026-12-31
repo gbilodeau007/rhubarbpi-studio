@@ -18,6 +18,7 @@ mod library;
 #[cfg(target_os = "macos")]
 mod macos;
 mod open_files;
+mod recent;
 mod sim;
 #[cfg(not(target_os = "macos"))]
 mod single_instance;

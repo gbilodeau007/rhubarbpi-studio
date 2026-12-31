@@ -100,6 +100,8 @@ It runs by itself whenever a release tag such as `v0.4.0` is pushed (including t
 
 ### Opening files
 
+**Project › Open Recent Project** lists the last 10 projects you opened or saved, the latest first, with their folders. If a file isn't there any more, the IDE says so and asks whether to take it off the list (its drive may just not be connected). The list is kept between sessions and shared by all open windows.
+
 With any of the installers, a double-click on a file opens it in RhubarbPi Studio, and so does giving it on the command line (on Linux `rhubarbpi-studio Conveyor_demo.piproj`, on macOS `open Conveyor_demo.piproj`). A `.piproj` project replaces the open project; if that one has unsaved changes, the IDE asks first. A `.pilib` library opens in the Libraries panel, beside the project.
 
 If the IDE is already open, the file goes to that window, which comes to the front, instead of opening a second window. On Linux and Windows, starting the IDE from the applications menu or the Start menu, without a file, still opens a new window, so you can work on two projects side by side; files you open later go to the window that was opened first, or once that one is closed, to the next IDE you start. On Linux the running IDE takes files through a socket in `$XDG_RUNTIME_DIR`, on Windows through a named pipe, and on macOS Finder sends them itself.

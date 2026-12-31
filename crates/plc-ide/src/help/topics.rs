@@ -1277,6 +1277,7 @@ fn ide_topics() -> Vec<Topic> {
                 ],
             )
             .note("Project › New from example opens a small finished program to look at.")
+            .note("Project › Open Recent Project lists the last 10 projects you opened or saved.")
             .see(&[IO, BLOCKS, LADDER, SIMULATOR, DEVICE]),
         Topic::new("PROJECT TREE", "Project tree", g)
             .text("Everything in the project: device, blocks, technology objects, tags, data types, watch tables and trends. Click an item to open it; right-click for rename, delete and more.")

@@ -8,6 +8,9 @@ use plc_core::library::{Library, LIBRARY_EXTENSION};
 use plc_core::{BlockKind, BlockType, DataBlock};
 use std::path::{Path, PathBuf};
 
+/// The list of open libraries.
+const LIST_FILE: &str = "libraries.txt";
+
 pub struct OpenLibrary {
     pub path: PathBuf,
     pub lib: Library,
@@ -27,18 +30,18 @@ pub enum LibAction {
     Remove { lib: usize, name: String },
 }
 
-/// Where the list of open libraries is kept.
-fn config_file() -> Option<PathBuf> {
+/// A file in the IDE's configuration folder.
+pub fn config_file(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
-    Some(base.join("rhubarbpi-studio").join("libraries.txt"))
+    Some(base.join("rhubarbpi-studio").join(name))
 }
 
 /// The libraries open in the last session (those that still load).
 pub fn load_open_libraries() -> Vec<OpenLibrary> {
-    let Some(file) = config_file() else { return Vec::new() };
+    let Some(file) = config_file(LIST_FILE) else { return Vec::new() };
     let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
     text.lines()
         .filter(|l| !l.trim().is_empty())
@@ -50,7 +53,7 @@ pub fn load_open_libraries() -> Vec<OpenLibrary> {
 }
 
 pub fn remember_open_libraries(libs: &[OpenLibrary]) {
-    let Some(file) = config_file() else { return };
+    let Some(file) = config_file(LIST_FILE) else { return };
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

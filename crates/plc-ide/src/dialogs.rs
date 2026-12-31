@@ -16,6 +16,8 @@ pub enum Dialog {
     ConfirmDelete(Tab),
     Discard(Pending),
     Error(String),
+    /// A project of the recent list whose file isn't there.
+    RecentGone(std::path::PathBuf),
     /// A project came from a device without these passwords.
     LeftOut(Vec<String>),
     About,
@@ -527,6 +529,20 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                 if ui.button("OK").clicked() {
                     keep = false;
                 }
+            }
+            Dialog::RecentGone(path) => {
+                ui.heading("Project not found");
+                ui.label(format!("{} isn't there. It was moved, renamed or deleted, or its drive isn't connected.", path.display()));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Remove from the list").clicked() {
+                        app.recent.remove(path);
+                        keep = false;
+                    }
+                    if ui.button("Keep it").clicked() {
+                        keep = false;
+                    }
+                });
             }
             Dialog::Error(msg) => {
                 ui.heading("Error");
