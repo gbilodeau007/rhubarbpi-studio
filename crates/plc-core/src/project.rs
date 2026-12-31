@@ -462,9 +462,10 @@ pub enum DataBlock {
         /// A TPO_OPCUA's tags and login.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opcua: Option<OpcUaSettings>,
-        /// A TPO_ModbusClient's server and jobs.
+        /// A TPO_ModbusClient's server and jobs, a TPO_ModbusRTUMaster's port and jobs, or a
+        /// TPO_ModbusRTUSlave's port.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        modbus: Option<ModbusClientSettings>,
+        modbus: Option<Box<ModbusClientSettings>>,
         /// A TPO_LogixClient's controller and jobs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         logix: Option<LogixSettings>,
@@ -546,19 +547,47 @@ impl CsvSeparator {
     }
 }
 
-/// What a TPO_ModbusClient connects to, and what it reads and writes there.
+/// What a TPO_ModbusClient or TPO_ModbusRTUMaster connects to, and what it reads and
+/// writes there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ModbusClientSettings {
     /// The server's IPv4 address or host name.
     #[serde(default)]
     pub host: String,
+    /// Modbus RTU: the serial port on the Raspberry Pi, `/dev/ttyUSB0`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub port: String,
     #[serde(default)]
     pub jobs: Vec<ModbusJob>,
+}
+
+/// Why this can't be the serial port of a Modbus RTU object, if it can't.
+pub fn serial_port_problem(port: &str) -> Option<String> {
+    let port = port.trim();
+    let name = port.strip_prefix("/dev/").unwrap_or("");
+    let ok = !name.is_empty() && name.split('/').all(|p| !matches!(p, "" | "." | "..")) && !name.contains(|c: char| c.is_whitespace() || c.is_control());
+    match () {
+        _ if port.is_empty() => Some("set the serial port on the object's page: /dev/ttyUSB0 for a USB adapter".into()),
+        _ if !ok => Some(format!("\"{port}\" is not a serial port of a Raspberry Pi, such as /dev/ttyUSB0")),
+        _ => None,
+    }
+}
+
+fn unit_one() -> u8 {
+    1
+}
+
+fn is_one(v: &u8) -> bool {
+    *v == 1
 }
 
 /// One request of a Modbus client, run every round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModbusJob {
+    /// Modbus RTU: the slave asked, 1 to 247, or 0 to write to all. Over TCP the object's
+    /// UnitId counts.
+    #[serde(default = "unit_one", skip_serializing_if = "is_one")]
+    pub unit: u8,
     pub function: ModbusFunction,
     /// The first coil or register on the server, counted from 0 (register 40001 is 0).
     #[serde(default)]
@@ -573,7 +602,7 @@ pub struct ModbusJob {
 
 impl Default for ModbusJob {
     fn default() -> Self {
-        ModbusJob { function: ModbusFunction::ReadHoldingRegisters, address: 0, count: 1, operand: String::new() }
+        ModbusJob { unit: 1, function: ModbusFunction::ReadHoldingRegisters, address: 0, count: 1, operand: String::new() }
     }
 }
 
@@ -834,16 +863,16 @@ impl DataBlock {
         let tpo = crate::tpo::TpoType::from_fb(fb);
         let web = (tpo == Some(crate::tpo::TpoType::WebServer)).then(WebPage::default);
         let opcua = (tpo == Some(crate::tpo::TpoType::OpcUa)).then(OpcUaSettings::default);
-        let modbus = (tpo == Some(crate::tpo::TpoType::ModbusClient)).then(ModbusClientSettings::default);
+        let modbus = tpo.is_some_and(|t| t.modbus_settings()).then(Box::<ModbusClientSettings>::default);
         let logix = (tpo == Some(crate::tpo::TpoType::LogixClient)).then(LogixSettings::default);
         let csv = (tpo == Some(crate::tpo::TpoType::Csv)).then(Box::<CsvSettings>::default);
         DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix, csv }
     }
 
-    /// The server and jobs of a TPO_ModbusClient.
+    /// The server or port, and the jobs, of a TPO_ModbusClient or a Modbus RTU object.
     pub fn modbus(&self) -> Option<&ModbusClientSettings> {
         match self {
-            DataBlock::Instance { modbus, .. } => modbus.as_ref(),
+            DataBlock::Instance { modbus, .. } => modbus.as_deref(),
             _ => None,
         }
     }
@@ -1250,6 +1279,16 @@ impl Project {
     /// The TPO_ModbusClient instance DBs.
     pub fn modbus_clients(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::ModbusClient))).collect()
+    }
+
+    /// The TPO_ModbusRTUMaster instance DBs.
+    pub fn rtu_masters(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::RtuMaster))).collect()
+    }
+
+    /// The TPO_ModbusRTUSlave instance DBs.
+    pub fn rtu_slaves(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::RtuSlave))).collect()
     }
 
     /// The TPO_CSV instance DBs.

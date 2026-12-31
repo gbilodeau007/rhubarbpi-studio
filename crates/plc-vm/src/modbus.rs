@@ -518,7 +518,7 @@ pub fn client_plan(mem: &mut [u8], c: &ModbusClient, running: bool, due: bool) -
     match round_due(mem, c.addr / 8, running, due) {
         Due::Off => Plan::Off,
         Due::Wait(cfg) => Plan::Wait(cfg),
-        Due::Now(cfg) => Plan::Round(cfg, c.jobs.iter().map(|j| request(mem, c, j)).collect()),
+        Due::Now(cfg) => Plan::Round(cfg, c.jobs.iter().map(|j| request(mem, c.high_first, j)).collect()),
     }
 }
 
@@ -548,7 +548,7 @@ pub(crate) fn round_due(mem: &mut [u8], at: u32, running: bool, due: bool) -> Du
 }
 
 /// The request PDU of a job.
-fn request(mem: &[u8], c: &ModbusClient, j: &Job) -> Vec<u8> {
+pub(crate) fn request(mem: &[u8], high_first: bool, j: &Job) -> Vec<u8> {
     let f = match j.kind {
         JobKind::ReadCoils => READ_COILS,
         JobKind::ReadDiscreteInputs => READ_DISCRETE_INPUTS,
@@ -561,7 +561,7 @@ fn request(mem: &[u8], c: &ModbusClient, j: &Job) -> Vec<u8> {
     };
     let mut r = vec![f];
     r.extend_from_slice(&j.remote.to_be_bytes());
-    let word = |i: u32| get_word(mem, register_byte(j.local / 8, &j.spans, c.high_first, i));
+    let word = |i: u32| get_word(mem, register_byte(j.local / 8, &j.spans, high_first, i));
     let bit = |i: u32| {
         let (byte, bit) = j.bit_place(i);
         get_bit(mem, byte, bit)
@@ -589,7 +589,7 @@ fn request(mem: &[u8], c: &ModbusClient, j: &Job) -> Vec<u8> {
 
 /// Checks an answer to a job and, for a read, puts its values into memory (only
 /// in RUN). Returns the status: 0, an exception code, or STATUS_BAD_ANSWER.
-fn take_answer(mem: &mut [u8], c: &ModbusClient, j: &Job, req: &[u8], answer: &[u8], running: bool) -> u32 {
+pub(crate) fn take_answer(mem: &mut [u8], high_first: bool, j: &Job, req: &[u8], answer: &[u8], running: bool) -> u32 {
     let Some(&f) = answer.first() else { return STATUS_BAD_ANSWER };
     if f == req[0] | 0x80 {
         return answer.get(1).map_or(STATUS_BAD_ANSWER, |&e| e as u32);
@@ -615,7 +615,7 @@ fn take_answer(mem: &mut [u8], c: &ModbusClient, j: &Job, req: &[u8], answer: &[
             set_bit(mem, byte, bit, data[i / 8] >> (i % 8) & 1 != 0);
         } else {
             let v = u16::from_be_bytes([data[2 * i], data[2 * i + 1]]);
-            let b = register_byte(j.local / 8, &j.spans, c.high_first, i as u32);
+            let b = register_byte(j.local / 8, &j.spans, high_first, i as u32);
             put(mem, b as usize, &v.to_le_bytes());
         }
     }
@@ -629,7 +629,7 @@ pub fn client_done(mem: &mut [u8], c: &ModbusClient, running: bool, requests: &[
     let mut status = 0;
     for ((j, req), a) in c.jobs.iter().zip(requests).zip(answers) {
         status = match a {
-            Ok(answer) => take_answer(mem, c, j, req, answer, running),
+            Ok(answer) => take_answer(mem, c.high_first, j, req, answer, running),
             Err(s) => *s,
         };
         if status != 0 {

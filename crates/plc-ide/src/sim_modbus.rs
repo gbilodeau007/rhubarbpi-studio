@@ -1,13 +1,17 @@
 //! The simulated PLC's Modbus objects. The server of a TPO_ModbusServer listens on
 //! this computer (127.0.0.1); the clients of TPO_ModbusClients connect from this
 //! computer to their servers, which may be real devices on the network. So do the
-//! EtherNet/IP clients of TPO_LogixClients.
+//! EtherNet/IP clients of TPO_LogixClients. The Modbus RTU objects use a serial port of
+//! this computer once one is picked for them: the project names the Raspberry Pi's.
 //!
 //! Their threads reach the PLC memory through a queue that the simulator works
 //! off between cycles ([`SimModbus::serve`]), as a device does.
 
 use plc_vm::logix::LogixClient;
+use plc_modbus::rtu::Worker;
 use plc_vm::modbus::{ModbusClient, ModbusServer};
+use plc_vm::rtu::{RtuMaster, RtuSlave};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,16 +52,66 @@ pub struct SimClient {
     _client: Box<dyn std::any::Any>,
 }
 
+/// A Modbus RTU object of the simulation.
+pub struct SimRtu {
+    object: RtuObject,
+    /// "Modbus RTU master (/dev/ttyUSB0)".
+    pub what: String,
+    /// This computer's port it uses, if one is picked.
+    pub port: Option<String>,
+    pub last: Arc<Mutex<String>>,
+    worker: Option<Worker>,
+}
+
+enum RtuObject {
+    Master(RtuMaster),
+    Slave(RtuSlave),
+}
+
+/// The ports picked in this session, by the port the project names: a new download or
+/// simulation uses them again.
+static PICKED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Stops a worker without waiting for it: it may be waiting for an answer.
+fn let_go(w: Option<Worker>) {
+    if let Some(w) = w {
+        std::thread::spawn(move || drop(w));
+    }
+}
+
+impl SimRtu {
+    fn project_port(&self) -> &str {
+        match &self.object {
+            RtuObject::Master(m) => &m.port,
+            RtuObject::Slave(s) => &s.port,
+        }
+    }
+}
+
+/// A line for the last message of an object, and where it writes it.
+fn last_line(first: &str) -> (Arc<Mutex<String>>, plc_modbus::Log) {
+    let last = Arc::new(Mutex::new(first.to_string()));
+    let l = last.clone();
+    let log: plc_modbus::Log = Arc::new(move |m: &str| {
+        if let Ok(mut s) = l.lock() {
+            *s = m.to_string();
+        }
+    });
+    (last, log)
+}
+
 pub struct SimModbus {
     /// The server's settings, and where it listens or why it doesn't.
     pub server: Option<(ModbusServer, Result<plc_modbus::Server, String>)>,
     pub clients: Vec<SimClient>,
+    pub rtu: Vec<SimRtu>,
+    plc: Option<SimPlc>,
     jobs: Option<Receiver<Job>>,
     wake: Wake,
 }
 
 impl SimModbus {
-    pub fn start(server: Option<ModbusServer>, clients: Vec<ModbusClient>, logix: Vec<LogixClient>) -> SimModbus {
+    pub fn start(server: Option<ModbusServer>, clients: Vec<ModbusClient>, logix: Vec<LogixClient>, masters: Vec<RtuMaster>, slaves: Vec<RtuSlave>) -> SimModbus {
         let (tx, rx) = channel::<Job>();
         let wake: Wake = Default::default();
         let plc = SimPlc { jobs: tx, wake: wake.clone() };
@@ -76,17 +130,7 @@ impl SimModbus {
             }
             (cfg, started.map_err(|_: String| format!("no free port ({last})")))
         });
-        // The last message of a client, and where it writes it.
-        let line = || {
-            let last = Arc::new(Mutex::new("starting…".to_string()));
-            let l = last.clone();
-            let log: plc_modbus::Log = Arc::new(move |m: &str| {
-                if let Ok(mut s) = l.lock() {
-                    *s = m.to_string();
-                }
-            });
-            (last, log)
-        };
+        let line = || last_line("starting…");
         let mut list = Vec::new();
         for (i, c) in clients.into_iter().enumerate() {
             let ((last, log), host) = (line(), c.host.clone());
@@ -97,7 +141,43 @@ impl SimModbus {
             list.push(SimClient { host, what: format!("EtherNet/IP client {}", i + 1), last, _client: Box::new(plc_logix::Client::start(c, plc.clone(), log)) });
         }
         let clients = list;
-        SimModbus { server, clients, jobs: Some(rx), wake }
+        let rtu = masters.into_iter().map(RtuObject::Master).chain(slaves.into_iter().map(RtuObject::Slave));
+        let rtu = rtu
+            .map(|object| {
+                let what = match &object {
+                    RtuObject::Master(m) => format!("Modbus RTU master ({})", m.port),
+                    RtuObject::Slave(s) => format!("Modbus RTU slave ({})", s.port),
+                };
+                SimRtu { object, what, port: None, last: Default::default(), worker: None }
+            })
+            .collect();
+        let mut s = SimModbus { server, clients, rtu, plc: Some(plc), jobs: Some(rx), wake };
+        for i in 0..s.rtu.len() {
+            let picked = PICKED.lock().ok().and_then(|p| p.get(s.rtu[i].project_port()).cloned());
+            if picked.is_some() {
+                s.pick_port(i, picked);
+            }
+        }
+        s
+    }
+
+    /// Gives a Modbus RTU object a serial port of this computer, or none.
+    pub fn pick_port(&mut self, i: usize, port: Option<String>) {
+        let (Some(o), Some(plc)) = (self.rtu.get_mut(i), &self.plc) else { return };
+        let_go(o.worker.take());
+        if let Ok(mut p) = PICKED.lock() {
+            match &port {
+                Some(n) => p.insert(o.project_port().to_string(), n.clone()),
+                None => p.remove(o.project_port()),
+            };
+        }
+        let (last, log) = last_line("");
+        o.last = last;
+        o.worker = port.clone().map(|port| match &o.object {
+            RtuObject::Master(m) => Worker::master(RtuMaster { port, ..m.clone() }, plc.clone(), log),
+            RtuObject::Slave(s) => Worker::slave(RtuSlave { port, ..s.clone() }, plc.clone(), log),
+        });
+        o.port = port;
     }
 
     /// The server's address, or why it isn't served.
@@ -130,7 +210,11 @@ impl Drop for SimModbus {
         // First the queue: threads waiting on the simulator get their answer (none)
         // at once, so they stop without waiting for a cycle that won't come.
         self.jobs = None;
+        self.plc = None;
         self.clients.clear();
+        for o in &mut self.rtu {
+            let_go(o.worker.take());
+        }
         self.server = None;
     }
 }
@@ -144,7 +228,7 @@ mod tests {
     fn serves_on_a_fallback_port_and_answers_between_cycles() {
         // 502 needs root on Linux, so this lands on 5020.. unless run as root.
         let cfg = ModbusServer { addr: 8 * (M_START + 512), port: 502, hold: (DB_START, 4), high_first: true, spans: vec![] };
-        let sim = SimModbus::start(Some(cfg), Vec::new(), Vec::new());
+        let sim = SimModbus::start(Some(cfg), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let addr = sim.server_address().unwrap().unwrap();
         assert!(sim.server_up());
         let port: u16 = addr.rsplit(':').next().unwrap().parse().unwrap();
@@ -162,5 +246,50 @@ mod tests {
         }
         assert_eq!(ask.join().unwrap(), Ok(vec![3, 2, 0x03, 0x09]));
         drop(sim);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_port_works_and_is_remembered() {
+        use serialport::SerialPort;
+        use std::io::{Read, Write};
+        let start = || {
+            let server = ModbusServer { addr: 8 * (M_START + 512), port: 0, hold: (DB_START, 4), high_first: true, spans: vec![] };
+            SimModbus::start(None, Vec::new(), Vec::new(), Vec::new(), vec![RtuSlave { server, port: "/dev/test-line".into() }])
+        };
+        let (mut line, end) = serialport::TTYPort::pair().unwrap();
+        let name = end.name().unwrap();
+        drop(end);
+        line.set_timeout(Duration::from_millis(5)).unwrap();
+        let mut sim = start();
+        assert_eq!(sim.rtu[0].port, None, "nothing is opened unasked");
+        sim.pick_port(0, Some(name.clone()));
+        let mut mem = vec![0u8; (DB_START + 8) as usize];
+        mem[DB_START as usize] = 9;
+        // UnitId 5, 19200 baud, 8E1.
+        let at = (M_START + 512) as usize;
+        mem[at + 16] = 5;
+        mem[at + 48..at + 52].copy_from_slice(&19_200i32.to_le_bytes());
+        mem[at + 52] = 2;
+        let ctx = egui::Context::default();
+        let (mut got, mut sent) = (Vec::new(), false);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while got.len() < 7 && std::time::Instant::now() < end {
+            sim.serve(&ctx, &mut mem, true);
+            if !sent && sim.rtu[0].last.lock().unwrap().contains("open") {
+                line.write_all(&plc_vm::rtu::frame(5, &[3, 0, 0, 0, 1])).unwrap();
+                sent = true;
+            }
+            let mut b = [0; 16];
+            if let Ok(n) = line.read(&mut b) {
+                got.extend_from_slice(&b[..n]);
+            }
+        }
+        assert_eq!(got, plc_vm::rtu::frame(5, &[3, 2, 0, 9]), "{}", sim.rtu[0].last.lock().unwrap());
+        drop(sim);
+        let mut sim = start();
+        assert_eq!(sim.rtu[0].port, Some(name));
+        sim.pick_port(0, None);
+        assert_eq!(sim.rtu[0].port, None);
     }
 }

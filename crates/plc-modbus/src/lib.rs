@@ -8,6 +8,8 @@
 //! its object's jobs every round. Both reach the PLC through [`Plc`], which runs a
 //! closure between two cycles. Plain threads and blocking sockets: no async runtime.
 
+pub mod rtu;
+
 use plc_vm::modbus::{self as mb, ModbusClient, ModbusServer, Plan};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};

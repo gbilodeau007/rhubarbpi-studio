@@ -3475,6 +3475,7 @@ name = "plc-modbus"
 version = "0.15.1"
 dependencies = [
  "plc-vm",
+ "serialport",
 ]
 
 [[package]]

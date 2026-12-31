@@ -36,6 +36,10 @@ pub enum TpoType {
     LogixClient,
     /// CSV files on the device (Raspberry Pi).
     Csv,
+    /// Modbus RTU master on a serial line (Raspberry Pi).
+    RtuMaster,
+    /// Modbus RTU slave on a serial line (Raspberry Pi).
+    RtuSlave,
 }
 
 /// One configuration value of a TPO.
@@ -281,6 +285,53 @@ const MBSERVER_PARAMS: &[TpoParam] = &[
     param("HoldDB", "Int", "0", "DB", "Global DB whose words are the holding registers: register 0 is its first word, register 1 the next. None: the memory words %MW0, %MW2…"),
     WORD_ORDER,
 ];
+const LINE_BAUD: TpoParam = param("Baud", "DInt", "19200", "bit/s", "Baud rate, the same in every device on the line: often 9600 or 19200.");
+const LINE_PARITY: TpoParam = TpoParam {
+    name: "Parity",
+    data_type: "Int",
+    default: "2",
+    unit: "",
+    help: "Parity bit, the same in every device. Even is the Modbus default; many devices come with none. There are always 8 data bits.",
+    options: &["None", "Odd", "Even"],
+};
+const LINE_STOP: TpoParam = param("StopBits", "Int", "1", "bits", "Stop bits, 1 or 2. Modbus asks for 2 without parity, but most devices without parity use 1.");
+const RTU_SLAVE_PARAMS: &[TpoParam] = &[
+    param("UnitId", "Int", "1", "", "This PLC's slave address on the line, 1 to 247. No two devices may have the same."),
+    LINE_BAUD,
+    LINE_PARITY,
+    LINE_STOP,
+    param("HoldDB", "Int", "0", "DB", "Global DB whose words are the holding registers: register 0 is its first word, register 1 the next. None: the memory words %MW0, %MW2…"),
+    WORD_ORDER,
+];
+const RTU_SLAVE_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: the master can write coils and holding registers. FALSE: it can still read; writes get exception 6 (busy).")];
+const RTU_SLAVE_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the serial port is open. It doesn't say that a master is there: watch Requests."),
+    pin("Written", "Bool", "TRUE for one call after the master wrote coils or registers."),
+    pin("Requests", "DInt", "Requests for this slave."),
+    pin("Writes", "DInt", "Write requests carried out."),
+    pin("Errors", "DInt", "Bad frames seen on the line: noise, or another baud rate or parity."),
+];
+const RTU_MASTER_PARAMS: &[TpoParam] = &[
+    LINE_BAUD,
+    LINE_PARITY,
+    LINE_STOP,
+    param("Interval", "DInt", "100", "ms", "Time between rounds of jobs; a round that takes longer is followed by the next. 0: one round for each rising edge of Req."),
+    param("Timeout", "DInt", "500", "ms", "How long to wait for each slave's answer (10 to 60000)."),
+    WORD_ORDER,
+];
+const RTU_MASTER_INPUTS: &[TpoPin] = &[
+    pin("Enable", "Bool", "TRUE: open the port and run the jobs (in RUN). FALSE: close it."),
+    pin("Req", "Bool", "With Interval 0: a rising edge runs the jobs once."),
+];
+const RTU_MASTER_OUTPUTS: &[TpoPin] = &[
+    pin("PortOpen", "Bool", "TRUE when enabled and the serial port is open. It doesn't say that the slaves answer: see Error."),
+    pin("Done", "Bool", "TRUE for one call after a round in which every job succeeded."),
+    pin("Error", "Bool", "TRUE while a job failed in the last round: see Status and FailedJob."),
+    pin("Status", "DWord", "0 OK. 1 to 255: exception from the slave (1 illegal function, 2 illegal data address, 3 illegal data value, 6 busy). 16#8002 no answer within Timeout, 16#8004 bad answer, 16#8006 the serial port can't be opened or was lost, 16#8007 bad checksum (noise, or another baud rate or parity)."),
+    pin("Rounds", "DInt", "Rounds in which every job succeeded."),
+    pin("Errors", "DInt", "Rounds in which a job failed."),
+    pin("FailedJob", "Int", "The first job that failed in the last round, counted from 1; 0 if none did, or if the port failed."),
+];
 const MBSERVER_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: clients can write coils and holding registers. FALSE: they can still read; writes get exception 6 (busy).")];
 const MBSERVER_OUTPUTS: &[TpoPin] = &[
     pin("Active", "Bool", "TRUE when enabled and the server listens on the network."),
@@ -354,7 +405,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 13] = [
+    pub const ALL: [TpoType; 15] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -368,6 +419,8 @@ impl TpoType {
         TpoType::ModbusClient,
         TpoType::LogixClient,
         TpoType::Csv,
+        TpoType::RtuMaster,
+        TpoType::RtuSlave,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -375,7 +428,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv | TpoType::RtuMaster | TpoType::RtuSlave => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -401,6 +454,8 @@ impl TpoType {
             TpoType::ModbusClient => "TPO_ModbusClient",
             TpoType::LogixClient => "TPO_LogixClient",
             TpoType::Csv => "TPO_CSV",
+            TpoType::RtuMaster => "TPO_ModbusRTUMaster",
+            TpoType::RtuSlave => "TPO_ModbusRTUSlave",
         }
     }
 
@@ -423,6 +478,8 @@ impl TpoType {
             TpoType::ModbusClient => "Modbus TCP client (master)",
             TpoType::LogixClient => "EtherNet/IP client for AB Logix tags",
             TpoType::Csv => "CSV files",
+            TpoType::RtuMaster => "Modbus RTU master (serial)",
+            TpoType::RtuSlave => "Modbus RTU slave (serial)",
         }
     }
 
@@ -442,6 +499,8 @@ impl TpoType {
             TpoType::ModbusClient => "MBClient",
             TpoType::LogixClient => "Logix",
             TpoType::Csv => "CSV",
+            TpoType::RtuMaster => "RTUMaster",
+            TpoType::RtuSlave => "RTUSlave",
         }
     }
 
@@ -517,6 +576,20 @@ impl TpoType {
                  to, overwrites, reads and deletes files; the work is done beside the scan, so watch Busy, Done and Error. \
                  Raspberry Pi only (and the simulator, which keeps its files on this computer)."
             }
+            TpoType::RtuMaster => {
+                "Reads and writes Modbus RTU slaves on an RS-485 or RS-232 line: drives, meters, remote I/O. Each job names \
+                 the slave it is for, so one object serves the whole line; one that doesn't answer doesn't stop the others. \
+                 The jobs run every Interval while the PLC is in RUN and Enable is TRUE. Raspberry Pi only, with a USB \
+                 adapter or a transceiver that switches its direction by itself (and the simulator, with a serial port of \
+                 this computer)."
+            }
+            TpoType::RtuSlave => {
+                "Makes the PLC a Modbus RTU slave on an RS-485 or RS-232 line, for a master such as an HMI, a SCADA or \
+                 another PLC. Coils are the outputs %Q, discrete inputs the inputs %I, input registers the input words %IW, \
+                 and holding registers the words of a global DB, as with the Modbus TCP server. Raspberry Pi only, with a \
+                 USB adapter or a transceiver that switches its direction by itself (and the simulator, with a serial port \
+                 of this computer)."
+            }
         }
     }
 
@@ -535,6 +608,8 @@ impl TpoType {
             TpoType::ModbusClient => MBCLIENT_PARAMS,
             TpoType::LogixClient => LOGIX_PARAMS,
             TpoType::Csv => &[],
+            TpoType::RtuMaster => RTU_MASTER_PARAMS,
+            TpoType::RtuSlave => RTU_SLAVE_PARAMS,
         }
     }
 
@@ -557,6 +632,8 @@ impl TpoType {
             TpoType::ModbusClient => MBCLIENT_INPUTS,
             TpoType::LogixClient => LOGIX_INPUTS,
             TpoType::Csv => CSV_INPUTS,
+            TpoType::RtuMaster => RTU_MASTER_INPUTS,
+            TpoType::RtuSlave => RTU_SLAVE_INPUTS,
         }
     }
 
@@ -575,7 +652,14 @@ impl TpoType {
             TpoType::ModbusClient => MBCLIENT_OUTPUTS,
             TpoType::LogixClient => LOGIX_OUTPUTS,
             TpoType::Csv => CSV_OUTPUTS,
+            TpoType::RtuMaster => RTU_MASTER_OUTPUTS,
+            TpoType::RtuSlave => RTU_SLAVE_OUTPUTS,
         }
+    }
+
+    /// Its DB holds Modbus settings: a server or serial port, and jobs.
+    pub fn modbus_settings(self) -> bool {
+        matches!(self, TpoType::ModbusClient | TpoType::RtuMaster | TpoType::RtuSlave)
     }
 
     /// The input driven by ladder power flow.
@@ -591,7 +675,9 @@ impl TpoType {
             | TpoType::OpcUa
             | TpoType::ModbusServer
             | TpoType::ModbusClient
-            | TpoType::LogixClient => "Enable",
+            | TpoType::LogixClient
+            | TpoType::RtuMaster
+            | TpoType::RtuSlave => "Enable",
             TpoType::Csv => "Req",
         }
     }
@@ -605,9 +691,10 @@ impl TpoType {
             TpoType::EncPos => "Homed",
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
-            TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer => "Active",
+            TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::RtuSlave => "Active",
             TpoType::ModbusClient | TpoType::LogixClient => "Connected",
             TpoType::Csv => "Done",
+            TpoType::RtuMaster => "PortOpen",
         }
     }
 
@@ -640,6 +727,10 @@ impl TpoType {
             TpoType::LogixClient => format!(
                 "// Runs the jobs every Interval ms; FailedJob and Status say what went wrong:\n\"{instance}\"(Enable := TRUE, Connected => \"AB_Online\",\n    Error => \"AB_Comm_Error\", Status => \"AB_Comm_Status\", FailedJob => \"AB_Failed_Job\");"
             ),
+            TpoType::RtuMaster => format!(
+                "// Runs the jobs every Interval ms; FailedJob and Status say what went wrong:\n\"{instance}\"(Enable := TRUE, Error => \"Line_Error\",\n    Status => \"Line_Status\", FailedJob => \"Line_Failed_Job\");"
+            ),
+            TpoType::RtuSlave => format!("\"{instance}\"(Enable := TRUE, Active => \"RTU_OK\", Written => \"New_Setpoints\");"),
             TpoType::Csv => format!(
                 "// Adds the records to the file every second; Status says why it failed:\n\"{instance}\"(Req := \"_Clock_1s\", Mode := 2,\n    Error => \"Log_Error\", Status => \"Log_Status\");"
             ),

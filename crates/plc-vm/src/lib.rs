@@ -12,6 +12,7 @@ pub mod image;
 pub mod layout;
 pub mod ops;
 pub mod plc;
+pub mod rtu;
 pub mod runtime;
 pub mod serial;
 pub mod stdfb;

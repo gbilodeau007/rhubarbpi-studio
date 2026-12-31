@@ -1001,29 +1001,129 @@ fn modbus_server(p: &Project, c: &Compiled) -> Result<Option<plc_vm::modbus::Mod
     let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
     let fb = StdFb::ModbusServer;
     let port = start_int(c, fb, base, "Port");
+    let port = u16::try_from(port).ok().filter(|p| *p != 0).ok_or_else(|| err(format!("Port {port} must be 1 to 65535")))?;
+    Ok(Some(modbus_area(p, c, fb, base, port).map_err(err)?))
+}
+
+/// What a Modbus server or RTU slave answers from.
+fn modbus_area(p: &Project, c: &Compiled, fb: StdFb, base: u32, port: u16) -> Result<plc_vm::modbus::ModbusServer, String> {
     let hold_db = start_int(c, fb, base, "HoldDB");
     let hold = if hold_db == 0 {
         (M_START, M_SIZE)
     } else {
         let d = p.db_by_number(hold_db).filter(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global()));
-        let d = d.ok_or_else(|| err(format!("HoldDB: DB{hold_db} is not a global DB")))?;
-        let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{hold_db} is not compiled")))?;
+        let d = d.ok_or_else(|| format!("HoldDB: DB{hold_db} is not a global DB"))?;
+        let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| format!("DB{hold_db} is not compiled"))?;
         (g.addr / 8, size_align(&g.ty, &c.layouts).0)
     };
     let (_, _, values) = area_of(p, c, hold.0).unwrap_or((0, 0, Vec::new()));
-    Ok(Some(plc_vm::modbus::ModbusServer {
+    Ok(plc_vm::modbus::ModbusServer {
         addr: base,
-        port: u16::try_from(port).ok().filter(|p| *p != 0).ok_or_else(|| err(format!("Port {port} must be 1 to 65535")))?,
+        port,
         hold,
         high_first: start_int(c, fb, base, "WordOrder") == 0,
         spans: spans_in(&values, hold.0, hold.0 + hold.1),
-    }))
+    })
+}
+
+/// The program's Modbus RTU slaves, resolved.
+fn rtu_slaves(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::rtu::RtuSlave>, String> {
+    let mut out = Vec::new();
+    for b in p.rtu_slaves() {
+        let err = |m: String| format!("\"{}\": {m}", b.name);
+        let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+        let server = modbus_area(p, c, StdFb::RtuSlave, base, 0).map_err(err)?;
+        out.push(plc_vm::rtu::RtuSlave { server, port: rtu_port(b).map_err(err)? });
+    }
+    Ok(out)
+}
+
+/// The program's Modbus RTU masters: their ports and jobs, resolved.
+fn rtu_masters(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::rtu::RtuMaster>, String> {
+    let mut out = Vec::new();
+    for b in p.rtu_masters() {
+        let err = |m: String| format!("\"{}\": {m}", b.name);
+        let base = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+        let BlockKind::Db(db) = &b.kind else { continue };
+        let mut jobs = Vec::new();
+        for (i, j) in db.modbus().iter().flat_map(|m| &m.jobs).enumerate() {
+            let err = |m: String| err(format!("job {}: {m}", i + 1));
+            if j.unit > plc_vm::rtu::MAX_UNIT || (j.unit == 0 && !j.function.writes()) {
+                return Err(err(format!("slave {} can't be asked", j.unit)));
+            }
+            jobs.push(plc_vm::rtu::RtuJob { unit: j.unit, job: modbus_job(p, c, j).map_err(err)? });
+        }
+        out.push(plc_vm::rtu::RtuMaster { addr: base, port: rtu_port(b).map_err(err)?, high_first: start_int(c, StdFb::RtuMaster, base, "WordOrder") == 0, jobs });
+    }
+    Ok(out)
+}
+
+/// The serial port of a Modbus RTU object.
+fn rtu_port(b: &plc_core::project::Block) -> Result<String, String> {
+    let BlockKind::Db(db) = &b.kind else { return Err("is not a DB".into()) };
+    let port = db.modbus().map_or("", |m| m.port.trim());
+    match plc_core::project::serial_port_problem(port) {
+        Some(e) => Err(e),
+        None => Ok(port.to_string()),
+    }
+}
+
+/// A job of a Modbus client or RTU master, resolved.
+fn modbus_job(p: &Project, c: &Compiled, j: &plc_core::project::ModbusJob) -> Result<plc_vm::modbus::Job, String> {
+    use plc_core::project::ModbusFunction as F;
+    use plc_vm::modbus::{Job, JobKind};
+    let kind = match j.function {
+        F::ReadCoils => JobKind::ReadCoils,
+        F::ReadDiscreteInputs => JobKind::ReadDiscreteInputs,
+        F::ReadHoldingRegisters => JobKind::ReadHoldingRegisters,
+        F::ReadInputRegisters => JobKind::ReadInputRegisters,
+        F::WriteCoils => JobKind::WriteCoils,
+        F::WriteHoldingRegisters => JobKind::WriteHoldingRegisters,
+    };
+    if j.count == 0 || j.count > kind.max_count() {
+        return Err(format!("count {} must be 1 to {}", j.count, kind.max_count()));
+    }
+    if j.address as u32 + j.count as u32 > 0x1_0000 {
+        return Err("goes past address 65535".into());
+    }
+    let operand = j.operand.trim();
+    let (addr, ty) = c.resolve(operand, None).map_err(|e| format!("{operand}: {e}"))?;
+    let (lo, hi, values) = area_of(p, c, addr / 8).ok_or_else(|| format!("{operand} is not in the I, Q, M area or a DB"))?;
+    let n = j.count as u32;
+    let job = if kind.bits() {
+        if ty != CType::BOOL {
+            return Err(format!("{operand} is a {}; coils and discrete inputs go to Bools", ty.name(&c.layouts)));
+        }
+        if addr / 8 < DB_START {
+            // Bit-addressed: consecutive bits.
+            if addr + n > bits(hi) {
+                return Err(format!("{n} bits from {operand} go past the end of its area"));
+            }
+            Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
+        } else {
+            // In a DB a Bool takes a byte: consecutive Bool members or array elements.
+            let at = addr / 8;
+            let all_bools = (at..at + n).all(|b| values.iter().any(|l| l.bool && l.at == b));
+            if !all_bools {
+                return Err(format!("the {n} bytes from {operand} are not all Bools of its DB"));
+            }
+            Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
+        }
+    } else {
+        if ty == CType::BOOL {
+            return Err(format!("{operand} is a Bool; registers go to words or larger values"));
+        }
+        let at = addr / 8;
+        if at + 2 * n > hi {
+            return Err(format!("{n} registers ({} bytes) from {operand} go past the end of its {}", 2 * n, if lo >= DB_START { "DB" } else { "area" }));
+        }
+        Job { kind, remote: j.address, count: j.count, local: addr, spans: spans_in(&values, at, at + 2 * n) }
+    };
+    Ok(job)
 }
 
 /// The program's Modbus clients: their servers and jobs, resolved.
 fn modbus_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::modbus::ModbusClient>, String> {
-    use plc_core::project::ModbusFunction as F;
-    use plc_vm::modbus::{Job, JobKind};
     let mut out = Vec::new();
     for b in p.modbus_clients() {
         let err = |m: String| format!("\"{}\": {m}", b.name);
@@ -1038,54 +1138,7 @@ fn modbus_clients(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::modbus::Modbu
         let mut jobs = Vec::new();
         for (i, j) in cfg.jobs.iter().enumerate() {
             let err = |m: String| err(format!("job {}: {m}", i + 1));
-            let kind = match j.function {
-                F::ReadCoils => JobKind::ReadCoils,
-                F::ReadDiscreteInputs => JobKind::ReadDiscreteInputs,
-                F::ReadHoldingRegisters => JobKind::ReadHoldingRegisters,
-                F::ReadInputRegisters => JobKind::ReadInputRegisters,
-                F::WriteCoils => JobKind::WriteCoils,
-                F::WriteHoldingRegisters => JobKind::WriteHoldingRegisters,
-            };
-            if j.count == 0 || j.count > kind.max_count() {
-                return Err(err(format!("count {} must be 1 to {}", j.count, kind.max_count())));
-            }
-            if j.address as u32 + j.count as u32 > 0x1_0000 {
-                return Err(err("goes past address 65535".into()));
-            }
-            let operand = j.operand.trim();
-            let (addr, ty) = c.resolve(operand, None).map_err(|e| err(format!("{operand}: {e}")))?;
-            let (lo, hi, values) = area_of(p, c, addr / 8).ok_or_else(|| err(format!("{operand} is not in the I, Q, M area or a DB")))?;
-            let n = j.count as u32;
-            let job = if kind.bits() {
-                if ty != CType::BOOL {
-                    return Err(err(format!("{operand} is a {}; coils and discrete inputs go to Bools", ty.name(&c.layouts))));
-                }
-                if addr / 8 < DB_START {
-                    // Bit-addressed: consecutive bits.
-                    if addr + n > bits(hi) {
-                        return Err(err(format!("{n} bits from {operand} go past the end of its area")));
-                    }
-                    Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
-                } else {
-                    // In a DB a Bool takes a byte: consecutive Bool members or array elements.
-                    let at = addr / 8;
-                    let all_bools = (at..at + n).all(|b| values.iter().any(|l| l.bool && l.at == b));
-                    if !all_bools {
-                        return Err(err(format!("the {n} bytes from {operand} are not all Bools of its DB")));
-                    }
-                    Job { kind, remote: j.address, count: j.count, local: addr, spans: Vec::new() }
-                }
-            } else {
-                if ty == CType::BOOL {
-                    return Err(err(format!("{operand} is a Bool; registers go to words or larger values")));
-                }
-                let at = addr / 8;
-                if at + 2 * n > hi {
-                    return Err(err(format!("{n} registers ({} bytes) from {operand} go past the end of its {}", 2 * n, if lo >= DB_START { "DB" } else { "area" })));
-                }
-                Job { kind, remote: j.address, count: j.count, local: addr, spans: spans_in(&values, at, at + 2 * n) }
-            };
-            jobs.push(job);
+            jobs.push(modbus_job(p, c, j).map_err(err)?);
         }
         out.push(plc_vm::modbus::ModbusClient { addr: base, host, high_first: start_int(c, StdFb::ModbusClient, base, "WordOrder") == 0, jobs });
     }
@@ -1424,6 +1477,8 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         opcua: opcua_server(p, c)?,
         modbus_server: modbus_server(p, c)?,
         modbus_clients: modbus_clients(p, c)?,
+        rtu_masters: rtu_masters(p, c)?,
+        rtu_slaves: rtu_slaves(p, c)?,
         logix_clients: logix_clients(p, c)?,
         csv: csv_objects(p, c)?,
         profinet: profinet(p)?,

@@ -141,8 +141,8 @@ impl Sim {
                 .collect();
             s.web = image.web.map(crate::sim_web::SimWeb::start);
             s.opcua = image.opcua.map(|o| crate::sim_opcua::SimOpcUa::start(o, &project.name));
-            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() {
-                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients));
+            if image.modbus_server.is_some() || !image.modbus_clients.is_empty() || !image.logix_clients.is_empty() || !image.rtu_masters.is_empty() || !image.rtu_slaves.is_empty() {
+                s.modbus = Some(crate::sim_modbus::SimModbus::start(image.modbus_server, image.modbus_clients, image.logix_clients, image.rtu_masters, image.rtu_slaves));
             }
         }
         if let Ok(image) = plc_compiler::build_image(project, &s.compiled)
@@ -485,7 +485,7 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
             }
         });
     }
-    if let Some(m) = &sim.modbus {
+    if let Some(m) = &mut sim.modbus {
         if let Some(addr) = m.server_address() {
             ui.horizontal_wrapped(|ui| {
                 ui.label("🔗 Modbus server:");
@@ -511,6 +511,29 @@ pub fn panel(ui: &mut egui::Ui, sim: &mut Sim, project: &Project) -> Option<SimA
                 ui.label(format!("🔗 {} → {}:", c.what, c.host)).on_hover_text("The simulation connects from this computer, so the other device must be reachable from here.");
                 ui.label(RichText::new(last).weak());
             });
+        }
+        let mut picked = None;
+        for (i, o) in m.rtu.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("🔌 {}:", o.what))
+                    .on_hover_text("The project names a serial port of the Raspberry Pi. Pick one of this computer, with an RS-485 or RS-232 adapter, to try the object here. A master really writes to the devices on that line.");
+                let shown = o.port.clone().unwrap_or_else(|| "not connected".into());
+                egui::ComboBox::from_id_salt(("sim_rtu", i)).width(150.0).selected_text(shown).show_ui(ui, |ui| {
+                    if ui.selectable_label(o.port.is_none(), "not connected").clicked() {
+                        picked = Some((i, None));
+                    }
+                    for name in crate::device::serial_ports() {
+                        if ui.selectable_label(o.port.as_ref() == Some(&name), &name).clicked() {
+                            picked = Some((i, Some(name)));
+                        }
+                    }
+                });
+                let last = o.last.lock().map(|s| s.clone()).unwrap_or_default();
+                ui.label(RichText::new(last).weak());
+            });
+        }
+        if let Some((i, port)) = picked {
+            m.pick_port(i, port);
         }
     }
     if let Some(c) = &sim.csv {

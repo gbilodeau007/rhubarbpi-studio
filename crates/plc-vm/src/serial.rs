@@ -165,7 +165,7 @@ impl Line {
     }
 }
 
-fn checksum(kind: u8, bytes: &[u8]) -> u16 {
+pub(crate) fn checksum(kind: u8, bytes: &[u8]) -> u16 {
     match kind {
         1 => bytes.iter().fold(0u8, |a, b| a ^ b) as u16,
         2 => {

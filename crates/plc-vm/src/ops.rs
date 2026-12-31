@@ -175,6 +175,9 @@ pub enum StdFb {
     LogixClient,
     /// Technology object: CSV files on the device (Raspberry Pi).
     Csv,
+    /// Technology objects: Modbus on a serial line (Raspberry Pi).
+    RtuMaster,
+    RtuSlave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

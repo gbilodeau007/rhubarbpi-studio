@@ -47,10 +47,12 @@ pub const MAX_MODBUS_JOBS: usize = 32;
 /// Most EtherNet/IP client objects in a program, and jobs in one.
 pub const MAX_LOGIX_CLIENTS: usize = 8;
 pub const MAX_LOGIX_JOBS: usize = 32;
+/// Most Modbus RTU objects (serial ports) in a program.
+pub const MAX_RTU_PORTS: usize = 8;
 /// Most CSV file objects in a program.
 pub const MAX_CSV_OBJECTS: usize = 16;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave"];
 
 /// Where the type HW_IO can be used.
 pub const HW_IO_PLACE: &str = "HW_IO can only be the type of an Input of an FC or FB";
@@ -301,7 +303,7 @@ impl<'a> Checker<'a> {
     fn modbus_common(&mut self, b: &Block, loc: &Location, what: &str) {
         let dev = self.p.device;
         if dev.family() != crate::io::Family::RaspberryPi {
-            self.err(loc.clone(), "", format!("the {} cannot run a Modbus TCP {what}; it needs a Raspberry Pi", dev.label()));
+            self.err(loc.clone(), "", format!("the {} cannot run a Modbus {what}; it needs a Raspberry Pi", dev.label()));
         }
         let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
         if !matches!(int("WordOrder"), Some(0 | 1)) {
@@ -311,7 +313,7 @@ impl<'a> Checker<'a> {
 
     /// The settings of a TPO_ModbusServer.
     fn modbus_server_object(&mut self, b: &Block, loc: &Location) {
-        self.modbus_common(b, loc, "server");
+        self.modbus_common(b, loc, "TCP server");
         if self.p.modbus_servers().len() > 1 {
             self.err(loc.clone(), "", "a program can have only one Modbus server");
         }
@@ -332,7 +334,12 @@ impl<'a> Checker<'a> {
                 self.err(loc.clone(), "Port", format!("port {v} is the {what}'s"));
             }
         }
-        match int("HoldDB") {
+        self.hold_db(b, loc);
+    }
+
+    /// The HoldDB of a Modbus server or slave.
+    fn hold_db(&mut self, b: &Block, loc: &Location) {
+        match Project::start_value(b, "HoldDB").and_then(|v| v.parse::<i64>().ok()) {
             None => self.err(loc.clone(), "HoldDB", "must be a DB number, or 0 for %MW"),
             Some(0) => {}
             Some(n) => {
@@ -345,7 +352,7 @@ impl<'a> Checker<'a> {
 
     /// The settings and jobs of a TPO_ModbusClient.
     fn modbus_client_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::ModbusClientSettings>) {
-        self.modbus_common(b, loc, "client");
+        self.modbus_common(b, loc, "TCP client");
         let clients = self.p.modbus_clients();
         if clients.len() > MAX_MODBUS_CLIENTS && clients.iter().position(|c| c.id == b.id) == Some(MAX_MODBUS_CLIENTS) {
             self.err(loc.clone(), "", format!("a program can have at most {MAX_MODBUS_CLIENTS} Modbus clients"));
@@ -371,6 +378,11 @@ impl<'a> Checker<'a> {
         } else if host.contains(|c: char| c.is_whitespace() || c == '/' || c == ':') {
             self.err(loc.clone(), "Server", format!("\"{host}\" is not an IP address or host name (set the port in Port)"));
         }
+        self.modbus_jobs(loc, cfg);
+    }
+
+    /// The jobs of a Modbus client or RTU master. The compiler checks their operands.
+    fn modbus_jobs(&mut self, loc: &Location, cfg: &crate::project::ModbusClientSettings) {
         if cfg.jobs.is_empty() {
             self.warn(loc.clone(), "", "no jobs yet; add them on the object's page");
         }
@@ -417,6 +429,64 @@ impl<'a> Checker<'a> {
         }
         if cfg.decimal_comma && cfg.separator == crate::project::CsvSeparator::Comma {
             self.err(loc.clone(), "Decimal comma", "the separator can't be a comma too; use a semicolon or a tab");
+        }
+    }
+
+    /// The settings of a TPO_ModbusRTUMaster or TPO_ModbusRTUSlave.
+    fn rtu_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::ModbusClientSettings>, master: bool) {
+        self.modbus_common(b, loc, if master { "RTU master" } else { "RTU slave" });
+        let all: Vec<&Block> = [self.p.rtu_masters(), self.p.rtu_slaves()].concat();
+        if all.len() > MAX_RTU_PORTS && all.iter().position(|c| c.id == b.id) == Some(MAX_RTU_PORTS) {
+            self.err(loc.clone(), "", format!("a program can have at most {MAX_RTU_PORTS} Modbus RTU objects"));
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        type Rule = (&'static str, fn(i64) -> bool, &'static str);
+        let line: [Rule; 3] = [
+            ("Baud", |v| (300..=921_600).contains(&v), "must be 300 to 921600"),
+            ("Parity", |v| (0..=2).contains(&v), "must be 0 (none), 1 (odd) or 2 (even)"),
+            ("StopBits", |v| v == 1 || v == 2, "must be 1 or 2"),
+        ];
+        let master_rules: [Rule; 2] = [
+            ("Interval", |v| (0..=3_600_000).contains(&v), "must be 0 (on Req) to 3600000 ms"),
+            ("Timeout", |v| (10..=60_000).contains(&v), "must be 10 to 60000 ms"),
+        ];
+        let slave_rules: [Rule; 1] = [("UnitId", |v| (1..=247).contains(&v), "must be 1 to 247")];
+        for &(name, ok, msg) in line.iter().chain(if master { &master_rules[..] } else { &slave_rules[..] }) {
+            if !int(name).is_some_and(ok) {
+                self.err(loc.clone(), name, msg);
+            }
+        }
+        let empty = crate::project::ModbusClientSettings::default();
+        let cfg = cfg.unwrap_or(&empty);
+        let port = cfg.port.trim();
+        if let Some(e) = crate::project::serial_port_problem(port) {
+            self.err(loc.clone(), "Serial port", e);
+        } else {
+            let port_of = |b: &Block| match &b.kind {
+                BlockKind::Db(db) => db.modbus().map(|m| m.port.trim().to_string()),
+                _ => None,
+            };
+            if let Some(other) = all.iter().find(|o| o.id != b.id && port_of(o).as_deref() == Some(port)) {
+                self.err(loc.clone(), "Serial port", format!("\"{}\" uses {port} too; an object needs a port of its own (one master serves the whole line)", other.name));
+            }
+            // The Pi's own UART, whatever it is called.
+            let uart = matches!(port, "/dev/serial0" | "/dev/ttyAMA0" | "/dev/ttyS0" | "/dev/ttyAMA10");
+            if uart && self.p.io.iter().any(|c| matches!(c.mode, IoMode::Serial { .. })) {
+                self.err(loc.clone(), "Serial port", format!("{port} is on GPIO14 and GPIO15, which the device configuration gives to a TPO_Serial"));
+            }
+        }
+        if master {
+            self.modbus_jobs(loc, cfg);
+            for (i, j) in cfg.jobs.iter().enumerate() {
+                let detail = format!("job {}", i + 1);
+                if j.unit > 247 {
+                    self.err(loc.clone(), &detail, "the slave must be 1 to 247, or 0 to write to all of them");
+                } else if j.unit == 0 && !j.function.writes() {
+                    self.err(loc.clone(), &detail, "slave 0 means all of them, which can only be written: nobody answers a read");
+                }
+            }
+        } else {
+            self.hold_db(b, loc);
         }
     }
 
@@ -708,9 +778,9 @@ impl<'a> Checker<'a> {
             || matches!(self.p.block_by_name(n).map(|b| b.block_type()), Some(BlockType::Fb));
         if self.p.udt_by_name(n).is_some() || (is_fb && fb_ok) {
             // A UDT, or an FB multi-instance where one is allowed. A CSV object's file is set on
-            // the page of its DB.
-            if n.eq_ignore_ascii_case("TPO_CSV") {
-                self.err(loc.clone(), detail, "a TPO_CSV needs a DB of its own: add it under Technology objects");
+            // the page of its DB; so is the port of a Modbus RTU object.
+            if let Some(t) = ["TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave"].iter().find(|t| n.eq_ignore_ascii_case(t)) {
+                self.err(loc.clone(), detail, format!("a {t} needs a DB of its own: add it under Technology objects"));
             }
         } else if is_fb {
             self.err(loc.clone(), detail, format!("FB instance \"{n}\" is only allowed in the Static section of an FB"));
@@ -779,9 +849,11 @@ impl<'a> Checker<'a> {
                     self.modbus_server_object(b, &loc);
                 }
                 if tpo == Some(crate::tpo::TpoType::ModbusClient) {
-                    self.modbus_client_object(b, &loc, modbus.as_ref());
+                    self.modbus_client_object(b, &loc, modbus.as_deref());
+                } else if matches!(tpo, Some(crate::tpo::TpoType::RtuMaster | crate::tpo::TpoType::RtuSlave)) {
+                    self.rtu_object(b, &loc, modbus.as_deref(), tpo == Some(crate::tpo::TpoType::RtuMaster));
                 } else if modbus.is_some() {
-                    self.err(loc.clone(), "", "only a Modbus client has Modbus jobs");
+                    self.err(loc.clone(), "", "only a Modbus client or RTU object has Modbus settings");
                 }
                 if tpo == Some(crate::tpo::TpoType::LogixClient) {
                     self.logix_object(b, &loc, logix.as_ref());

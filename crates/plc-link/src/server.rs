@@ -501,6 +501,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some((rt.id, rt.modbus_server.as_ref(), &rt.modbus_clients))
     }
 
+    /// The Modbus RTU masters and slaves of the loaded program, with the image's checksum.
+    pub fn rtu(&self) -> Option<(u32, &[plc_vm::rtu::RtuMaster], &[plc_vm::rtu::RtuSlave])> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, &rt.rtu_masters, &rt.rtu_slaves))
+    }
+
     /// The EtherNet/IP clients of the loaded program, with the image's checksum.
     pub fn logix(&self) -> Option<(u32, &[plc_vm::logix::LogixClient])> {
         let rt = self.rt.as_ref()?;

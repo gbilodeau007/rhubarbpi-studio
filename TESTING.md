@@ -44,6 +44,10 @@ Development PC: Linux Mint VM (x86-64), with the Picos passed through over USB.
       BOOL arrays, no Read Modify Write and no program tags, so those are only checked against our own. Each type read and
       written, a BOOL array from the middle of a word (its other bits must not change), a UDT member, a program tag, a wrong
       slot, a missing tag, External Access Read Only and None, and unplugging the cable. Start with tags nothing depends on.
+- [ ] Modbus RTU master and slave (`TPO_ModbusRTUMaster`, `TPO_ModbusRTUSlave`) on real wires: so far only over
+      pseudo-terminals on a PC. A USB RS-485 adapter on a Pi at 9600 and 19200 baud with a real slave (drive, meter), two
+      slaves on one line, one of them switched off, the adapter unplugged and plugged in again, an HMI or PLC as the
+      master, and GPIO14/15 with a transceiver that switches by itself.
 - [ ] CSV files (`TPO_CSV`) on a real Pi: so far only the runtime on a PC (all five modes, refused names and links, the
       scan during reads of a 10 MB file, a killed runtime) and the simulator. On the SD card: the scan while a log is
       appended every second and a big file read, a pulled power plug while appending and overwriting, and the

@@ -762,6 +762,12 @@ impl App {
                                 self.status = problem;
                                 return;
                             }
+                            if (!img.rtu_masters.is_empty() || !img.rtu_slaves.is_empty())
+                                && let Some(problem) = d.info().as_ref().and_then(crate::device::rtu_problem)
+                            {
+                                self.status = problem;
+                                return;
+                            }
                             if !img.logix_clients.is_empty()
                                 && let Some(problem) = d.info().as_ref().and_then(crate::device::logix_problem)
                             {

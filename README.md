@@ -425,6 +425,20 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     connection closed, 16#8004 bad answer, 16#8005 host not found), Rounds and Errors. The client reconnects by
     itself. Up to 8 clients per program. Both Modbus objects need a Raspberry Pi with runtime v0.6.0 or newer;
     the Pico can't run them.
+  - **Modbus RTU master (`TPO_ModbusRTUMaster`):** reads and writes the slaves on an RS-485 or RS-232 line (drives,
+    meters, remote I/O). On its page you set the Pi's serial port and list up to 32 jobs as for the TCP client, each
+    naming its slave (1–247; 0 writes to all of them), so one object serves the whole line. When a job fails the
+    others still run: FailedJob and Status tell of the first one, and a slave that doesn't answer is not asked again
+    in that round. Baud (19200), Parity (even), StopBits (1), Interval and Timeout can be changed online. Outputs:
+    PortOpen, Done, Error, Status (0 OK, 1–255 the slave's exception, 16#8002 timeout, 16#8004 bad answer, 16#8006
+    port can't be opened or was lost, 16#8007 bad checksum), Rounds, Errors and FailedJob.
+  - **Modbus RTU slave (`TPO_ModbusRTUSlave`):** answers a master on such a line, with the same tables as the Modbus TCP
+    server, under the slave address in UnitId. Outputs: Active, Written, Requests, Writes and Errors (bad frames).
+    For both: the port is `/dev/ttyUSB0` for a USB adapter (or its lasting name under `/dev/serial/by-id/`), or
+    `/dev/serial0` for GPIO14/15 with a transceiver, with the login shell turned off on it in `raspi-config`. The
+    adapter must switch between sending and receiving by itself and not echo what it sends; there is no output for a
+    DE/RE pin. A port that is unplugged is opened again by itself. Up to 8 objects, each with its own port, on a
+    Raspberry Pi with runtime v0.16.0 or newer (an older one refuses the program); the Pico can't run them.
   - **EtherNet/IP client for Allen-Bradley tags (`TPO_LogixClient`):** reads and writes tags of a Logix controller
     (ControlLogix, CompactLogix) by name. On its page you set the controller's address and list up to 32 jobs, each
     reading or writing one AB tag (`Speed`, `Line[2].Motor.Run`, `Program:MainProgram.Count`) from or to a PLC operand:
@@ -484,7 +498,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     server's page is served on this computer (http://127.0.0.1, on port 8080 if the object's port can't be used),
     with a link in the simulation panel; so is the OPC UA server (opc.tcp://127.0.0.1:4840/, or 4841–4849), whose
     address the panel shows, and the Modbus server (127.0.0.1:502, or 5020–5029 when 502 needs administrator
-    rights). Modbus and EtherNet/IP clients connect from this computer, so a simulated client can already talk to (and write to) the real device.
+    rights). A Modbus RTU object uses a serial port of this computer, picked in the panel. Modbus and EtherNet/IP clients connect from this computer, so a simulated client can already talk to (and write to) the real device.
 
   ![Technology object page for a ramp function generator, online with the simulator: the TPO_RFG box with live values on its pins (SP 80, Run TRUE, SP_Out 80, At_SP TRUE), the table of inputs and outputs, and the configuration with AccRate 20, DecRate 40, MaxValue 100 and MinValue 0 units/s](docs/screenshots/tpo-rfg.png)
 
@@ -620,6 +634,7 @@ crates/
     plc.rs       scan cycle: startup, cycle and cyclic interrupt OBs, watchdog
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
     logix.rs     TPO_LogixClient: the block, CIP requests for its jobs, answers into memory
+    rtu.rs       TPO_ModbusRTUMaster/TPO_ModbusRTUSlave: the blocks, frames and checksums, picking out requests
     csv.rs       TPO_CSV: the block, its requests after a cycle and their results before one
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
     profinet.rs  Profinet devices in the program image, and copying their IO data to and from %I/%Q
@@ -628,7 +643,8 @@ crates/
               Logix controller for tests
   plc-csv/    the files of TPO_CSV: names and limits (lib.rs), rows to and from records (format.rs) (Pi runtime and
               simulator)
-  plc-modbus/ Modbus TCP transport: the server and client threads (Pi runtime and simulator)
+  plc-modbus/ Modbus transport: TCP server and client threads (lib.rs), RTU master and slave on a serial port (rtu.rs)
+              (Pi runtime and simulator)
   plc-commtest/  CommTest, the standalone Modbus TCP, OPC UA and Profinet test tool (values.rs: word orders and
               formats, mbproto.rs: requests and answers, modbus.rs, opcua.rs and profinet.rs: the tabs, log.rs: the
               traffic log)

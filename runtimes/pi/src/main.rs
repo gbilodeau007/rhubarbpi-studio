@@ -635,6 +635,10 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
     }
     {
         let server = server.clone();
+        std::thread::Builder::new().name("modbus-rtu".into()).spawn(move || modbus_rtu(server))?;
+    }
+    {
+        let server = server.clone();
         std::thread::Builder::new().name("logix".into()).spawn(move || logix(server))?;
     }
     {
@@ -1085,6 +1089,37 @@ fn modbus<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, bind: 
             let up = listening.is_some() && ip.is_some();
             let cfg = cfg.clone();
             server.lock().unwrap().with_memory(id, |mem, _| plc_vm::modbus::server_network(mem, &cfg, up, ip.map_or(0, u32::from)));
+        }
+    }
+}
+
+/// Runs the Modbus RTU masters and slaves of the loaded program, restarted for each new
+/// program. Each has its own thread and serial port.
+fn modbus_rtu<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
+    use plc_modbus::rtu::Worker;
+    let mut current: Option<u32> = None;
+    let mut workers: Vec<Worker> = Vec::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let (id, masters, slaves) = match server.lock().unwrap().rtu() {
+            Some((id, ..)) if Some(id) == current => continue,
+            Some((id, m, s)) => (Some(id), m.to_vec(), s.to_vec()),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        // Not under the lock: the threads need it to finish.
+        if !workers.is_empty() {
+            workers.clear();
+            log("Modbus RTU stopped (program replaced)");
+        }
+        current = id;
+        let Some(id) = id else { continue };
+        let plc = PiPlc { server: server.clone(), id };
+        for m in masters {
+            let what = format!("Modbus RTU master ({} jobs)", m.jobs.len());
+            workers.push(Worker::master(m, plc.clone(), Arc::new(move |l: &str| log(&format!("{what}: {l}")))));
+        }
+        for s in slaves {
+            workers.push(Worker::slave(s, plc.clone(), Arc::new(|l: &str| log(&format!("Modbus RTU slave: {l}")))));
         }
     }
 }

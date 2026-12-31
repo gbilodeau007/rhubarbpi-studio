@@ -12,7 +12,7 @@ use plc_core::ladder::*;
 use plc_core::system::SYSTEM_TAGS;
 use plc_core::tpo::TpoType;
 use plc_core::types::{DataType, Elementary};
-use plc_core::validate::{MAX_CSV_OBJECTS, MAX_LOGIX_CLIENTS, MAX_LOGIX_JOBS, MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_WEB_TAGS};
+use plc_core::validate::{MAX_CSV_OBJECTS, MAX_LOGIX_CLIENTS, MAX_LOGIX_JOBS, MAX_MODBUS_CLIENTS, MAX_MODBUS_JOBS, MAX_OPCUA_TAGS, MAX_RTU_PORTS, MAX_WEB_TAGS};
 use plc_core::*;
 use plc_vm::stdfb::Param;
 use plc_vm::StdFb;
@@ -951,6 +951,20 @@ fn tpo(ty: TpoType) -> Topic {
                 .note(format!("Up to {MAX_MODBUS_CLIENTS} clients per program, with up to {MAX_MODBUS_JOBS} jobs each. A lost connection is made again by itself."))
                 .note(format!("{pi_only} Needs a runtime v0.6.0 or newer."));
         }
+        TpoType::RtuMaster | TpoType::RtuSlave => {
+            t = t
+                .note("The port is one of the Raspberry Pi: `/dev/ttyUSB0` for a USB adapter, or `/dev/serial0` for GPIO14 and GPIO15 with a transceiver. Baud, Parity and StopBits must be the same in every device on the line; there are always 8 data bits.")
+                .note("RS-485: join A to A and B to B (some makers name them the other way round), and put 120 Ω across the line at its two ends. The adapter must switch its direction by itself and not echo what it sends; there is no output for a DE/RE pin.");
+            t = if ty == TpoType::RtuMaster {
+                t.note(format!("One master serves a whole line, with up to {MAX_MODBUS_JOBS} jobs. A slave that doesn't answer costs one Timeout per round, and the other jobs still run."))
+                    .note("After a value was not answered in time, a late answer can be taken for that of the next job when both read as many registers of the same slave. Keep Timeout longer than the slowest slave needs.")
+            } else {
+                t.note("Function codes 1 to 6, 15 and 16. Requests for other slaves are ignored; a write to slave 0 is for all and gets no answer. The answer goes out after the current cycle, so the master's timeout must be longer than the cycle time.")
+            };
+            t = t
+                .note(format!("Up to {MAX_RTU_PORTS} Modbus RTU objects per program, each with a port of its own."))
+                .note(format!("{pi_only} Needs a runtime v0.16.0 or newer. The simulator uses a serial port of this computer, picked in the simulation panel."));
+        }
         TpoType::LogixClient => {
             t = t
                 .note(format!("Up to {MAX_LOGIX_CLIENTS} clients per program, with up to {MAX_LOGIX_JOBS} jobs each. A lost connection is made again by itself."))
@@ -990,6 +1004,8 @@ fn tpo(ty: TpoType) -> Topic {
         TpoType::ModbusServer => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::ModbusClient => &[TPOS, "TPO_MODBUSSERVER", "TPO_LOGIXCLIENT", PROFINET],
         TpoType::LogixClient => &[TPOS, "TPO_MODBUSCLIENT", "TPO_OPCUA"],
+        TpoType::RtuMaster => &[TPOS, "TPO_MODBUSRTUSLAVE", "TPO_MODBUSCLIENT", "TPO_SERIAL"],
+        TpoType::RtuSlave => &[TPOS, "TPO_MODBUSRTUMASTER", "TPO_MODBUSSERVER", "TPO_SERIAL"],
         TpoType::Csv => &[TPOS, TYPES, "TPO_SERIAL"],
         TpoType::WebServer => &[TPOS, "TPO_OPCUA"],
         TpoType::RcServo | TpoType::NeoPixel | TpoType::Serial => &[TPOS, IO],

@@ -205,7 +205,8 @@ fn st_examples_compile() {
             let mut db = DataBlock::instance(tpo.fb_name());
             if let DataBlock::Instance { modbus: Some(m), .. } = &mut db {
                 m.host = "192.168.1.20".into();
-                m.jobs.push(ModbusJob { function: ModbusFunction::ReadCoils, address: 0, count: 1, operand: "%M900.0".into() });
+                m.port = "/dev/ttyUSB0".into();
+                m.jobs.push(ModbusJob { unit: 1, function: ModbusFunction::ReadCoils, address: 0, count: 1, operand: "%M900.0".into() });
             }
             if let DataBlock::Instance { logix: Some(m), .. } = &mut db {
                 m.host = "192.168.1.10".into();

@@ -32,6 +32,9 @@ const SECTION_LOGIX_CLIENT: u8 = 0x4C;
 /// Tag of a CSV file object section, one per object (runtimes before 0.16 stop reading at it,
 /// and refuse a program that calls the object).
 const SECTION_CSV: u8 = 0x56;
+/// Tags of a Modbus RTU master and slave section, one per object (also from 0.16 on).
+const SECTION_RTU_MASTER: u8 = 0x52;
+const SECTION_RTU_SLAVE: u8 = 0x53;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +116,9 @@ pub struct Image {
     pub logix_clients: Vec<crate::logix::LogixClient>,
     /// The program's CSV file objects (TPO_CSV).
     pub csv: Vec<crate::csv::CsvObject>,
+    /// The program's Modbus RTU masters and slaves.
+    pub rtu_masters: Vec<crate::rtu::RtuMaster>,
+    pub rtu_slaves: Vec<crate::rtu::RtuSlave>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
 }
@@ -614,11 +620,7 @@ impl Image {
             w.u8(c.high_first as u8);
             w.u32(c.jobs.len() as u32);
             for j in &c.jobs {
-                w.u8(j.kind.code());
-                w.u16(j.remote);
-                w.u16(j.count);
-                w.u32(j.local);
-                put_spans(&mut w, &j.spans);
+                put_job(&mut w, j);
             }
         }
         if let Some(pn) = &self.profinet {
@@ -686,6 +688,26 @@ impl Image {
         }
         for o in &self.csv {
             encode_csv(&mut w, o);
+        }
+        for m in &self.rtu_masters {
+            w.u8(SECTION_RTU_MASTER);
+            w.u32(m.addr);
+            w.str(&m.port);
+            w.u8(m.high_first as u8);
+            w.u32(m.jobs.len() as u32);
+            for j in &m.jobs {
+                w.u8(j.unit);
+                put_job(&mut w, &j.job);
+            }
+        }
+        for s in &self.rtu_slaves {
+            w.u8(SECTION_RTU_SLAVE);
+            w.u32(s.server.addr);
+            w.str(&s.port);
+            w.u32(s.server.hold.0);
+            w.u32(s.server.hold.1);
+            w.u8(s.server.high_first as u8);
+            put_spans(&mut w, &s.server.spans);
         }
         let crc = crc32(&w.buf);
         w.u32(crc);
@@ -818,6 +840,8 @@ impl Image {
         let mut modbus_clients = Vec::new();
         let mut logix_clients = Vec::new();
         let mut csv = Vec::new();
+        let mut rtu_masters = Vec::new();
+        let mut rtu_slaves = Vec::new();
         let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
@@ -886,25 +910,13 @@ impl Image {
                     modbus_server = Some(crate::modbus::ModbusServer { addr, port, hold, high_first, spans });
                 }
                 SECTION_MODBUS_CLIENT => {
-                    use crate::modbus::{Job, JobKind};
                     let addr = r.u32()?;
                     let host = r.str()?;
                     let high_first = r.u8()? != 0;
                     let n = r.u32()? as usize;
                     let mut jobs = Vec::with_capacity(n.min(crate::modbus::MAX_JOBS));
                     for _ in 0..n {
-                        let kind = JobKind::from_code(r.u8()?).ok_or(ImageError::BadValue("Modbus job"))?;
-                        let (remote, count, local) = (r.u16()?, r.u16()?, r.u32()?);
-                        let spans = get_spans(&mut r)?;
-                        let end = match () {
-                            _ if !kind.bits() => local as u64 + 16 * count as u64,
-                            _ if local / 8 >= crate::layout::DB_START => local as u64 + 8 * count as u64,
-                            _ => local as u64 + count as u64,
-                        };
-                        if count == 0 || count > kind.max_count() || end > 8 * stack_base as u64 || (!kind.bits() && local % 8 != 0) {
-                            return Err(ImageError::BadValue("Modbus job"));
-                        }
-                        jobs.push(Job { kind, remote, count, local, spans });
+                        jobs.push(get_job(&mut r, stack_base)?);
                     }
                     if addr / 8 + crate::modbus::CLIENT_SIZE > stack_base || modbus_clients.len() >= crate::modbus::MAX_CLIENTS {
                         return Err(ImageError::BadValue("Modbus client"));
@@ -943,12 +955,40 @@ impl Image {
                     }
                     csv.push(o);
                 }
+                SECTION_RTU_MASTER => {
+                    use crate::rtu::{RtuJob, RtuMaster, MASTER_SIZE, MAX_PORTS, MAX_UNIT};
+                    let bad = Err(ImageError::BadValue("Modbus RTU master"));
+                    let (addr, port, high_first) = (r.u32()?, r.str()?, r.u8()? != 0);
+                    let n = r.u32()? as usize;
+                    if n > crate::modbus::MAX_JOBS || rtu_masters.len() >= MAX_PORTS || (addr / 8).saturating_add(MASTER_SIZE) > stack_base {
+                        return bad;
+                    }
+                    let mut jobs = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let unit = r.u8()?;
+                        let job = get_job(&mut r, stack_base)?;
+                        if unit > MAX_UNIT || (unit == 0 && !job.kind.writes()) {
+                            return bad;
+                        }
+                        jobs.push(RtuJob { unit, job });
+                    }
+                    rtu_masters.push(RtuMaster { addr, port, high_first, jobs });
+                }
+                SECTION_RTU_SLAVE => {
+                    use crate::rtu::{RtuSlave, MAX_PORTS, SLAVE_SIZE};
+                    let (addr, port, hold, high_first) = (r.u32()?, r.str()?, (r.u32()?, r.u32()?), r.u8()? != 0);
+                    let spans = get_spans(&mut r)?;
+                    if rtu_slaves.len() >= MAX_PORTS || (addr / 8).saturating_add(SLAVE_SIZE) > stack_base || hold.0.saturating_add(hold.1) > stack_base {
+                        return Err(ImageError::BadValue("Modbus RTU slave"));
+                    }
+                    rtu_slaves.push(RtuSlave { server: crate::modbus::ModbusServer { addr, port: 0, hold, high_first, spans }, port });
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, profinet })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, rtu_masters, rtu_slaves, profinet })
     }
 }
 
@@ -1102,6 +1142,30 @@ fn put_spans(w: &mut Writer, spans: &[crate::modbus::Span]) {
         w.u16(start);
         w.u8(n);
     }
+}
+
+fn put_job(w: &mut Writer, j: &crate::modbus::Job) {
+    w.u8(j.kind.code());
+    w.u16(j.remote);
+    w.u16(j.count);
+    w.u32(j.local);
+    put_spans(w, &j.spans);
+}
+
+fn get_job(r: &mut Reader, stack_base: u32) -> Result<crate::modbus::Job, ImageError> {
+    use crate::modbus::{Job, JobKind};
+    let kind = JobKind::from_code(r.u8()?).ok_or(ImageError::BadValue("Modbus job"))?;
+    let (remote, count, local) = (r.u16()?, r.u16()?, r.u32()?);
+    let spans = get_spans(r)?;
+    let end = match () {
+        _ if !kind.bits() => local as u64 + 16 * count as u64,
+        _ if local / 8 >= crate::layout::DB_START => local as u64 + 8 * count as u64,
+        _ => local as u64 + count as u64,
+    };
+    if count == 0 || count > kind.max_count() || end > 8 * stack_base as u64 || (!kind.bits() && local % 8 != 0) {
+        return Err(ImageError::BadValue("Modbus job"));
+    }
+    Ok(Job { kind, remote, count, local, spans })
 }
 
 fn get_spans(r: &mut Reader) -> Result<Vec<crate::modbus::Span>, ImageError> {

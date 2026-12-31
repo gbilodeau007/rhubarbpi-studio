@@ -1732,12 +1732,12 @@ fn modbus_project(device: plc_core::io::Device) -> Project {
     p.add_block("Remote", 4, BlockKind::Db(DataBlock::Global { vars: remote }));
     p.add_block("MBS", 2, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusServer".into(), start: vec![start("HoldDB", "1")], web: None, opcua: None, modbus: None, logix: None, csv: None }));
     let jobs = vec![
-        ModbusJob { function: F::ReadHoldingRegisters, address: 100, count: 4, operand: "\"Remote\".count".into() },
-        ModbusJob { function: F::WriteCoils, address: 0, count: 8, operand: "%M20.0".into() },
-        ModbusJob { function: F::ReadCoils, address: 16, count: 3, operand: "\"Remote\".lamps[0]".into() },
+        ModbusJob { unit: 1, function: F::ReadHoldingRegisters, address: 100, count: 4, operand: "\"Remote\".count".into() },
+        ModbusJob { unit: 1, function: F::WriteCoils, address: 0, count: 8, operand: "%M20.0".into() },
+        ModbusJob { unit: 1, function: F::ReadCoils, address: 16, count: 3, operand: "\"Remote\".lamps[0]".into() },
     ];
-    let cfg = ModbusClientSettings { host: "127.0.0.1".into(), jobs };
-    p.add_block("MBC", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusClient".into(), start: vec![start("Interval", "50")], web: None, opcua: None, modbus: Some(cfg), logix: None, csv: None }));
+    let cfg = ModbusClientSettings { host: "127.0.0.1".into(), port: String::new(), jobs };
+    p.add_block("MBC", 3, BlockKind::Db(DataBlock::Instance { fb: "TPO_ModbusClient".into(), start: vec![start("Interval", "50")], web: None, opcua: None, modbus: Some(Box::new(cfg)), logix: None, csv: None }));
     p
 }
 
@@ -1831,13 +1831,13 @@ fn modbus_settings_are_checked() {
     // Type and size errors come from the build.
     let build = |p: &Project| build_image(p, &Sim::new(p).c).err().unwrap_or_default();
     let mut p = modbus_project(plc_core::io::Device::RaspberryPi4);
-    cfg(&mut p).jobs.push(ModbusJob { function: F::ReadCoils, address: 0, count: 2, operand: "\"Data\".setpoint".into() });
+    cfg(&mut p).jobs.push(ModbusJob { unit: 1, function: F::ReadCoils, address: 0, count: 2, operand: "\"Data\".setpoint".into() });
     assert!(build(&p).contains("coils and discrete inputs go to Bools"), "{}", build(&p));
     let mut p = modbus_project(plc_core::io::Device::RaspberryPi4);
-    cfg(&mut p).jobs.push(ModbusJob { function: F::ReadCoils, address: 0, count: 4, operand: "\"Remote\".lamps[0]".into() });
+    cfg(&mut p).jobs.push(ModbusJob { unit: 1, function: F::ReadCoils, address: 0, count: 4, operand: "\"Remote\".lamps[0]".into() });
     assert!(build(&p).contains("not all Bools"), "{}", build(&p));
     let mut p = modbus_project(plc_core::io::Device::RaspberryPi4);
-    cfg(&mut p).jobs.push(ModbusJob { function: F::ReadHoldingRegisters, address: 0, count: 9, operand: "\"Data\".setpoint".into() });
+    cfg(&mut p).jobs.push(ModbusJob { unit: 1, function: F::ReadHoldingRegisters, address: 0, count: 9, operand: "\"Data\".setpoint".into() });
     assert!(build(&p).contains("go past the end of its DB"), "{}", build(&p));
 }
 
@@ -2737,4 +2737,104 @@ fn csv_settings_are_checked() {
     let mut p = csv_project();
     p.rename("Log", "Data");
     assert_eq!((csv_settings(&mut p).operand.clone(), csv_settings(&mut p).name_operand.clone()), ("\"Data\".rows".into(), "\"Data\".file".into()));
+}
+
+/// A master with two slaves on one port, and a slave on another.
+fn rtu_project(device: plc_core::io::Device) -> Project {
+    use plc_core::project::{ModbusFunction as F, ModbusJob};
+    let mut p = modbus_project(device);
+    let mut master = DataBlock::instance("TPO_ModbusRTUMaster");
+    if let DataBlock::Instance { modbus: Some(m), start: sv, .. } = &mut master {
+        m.port = "/dev/ttyUSB0".into();
+        m.jobs = vec![
+            ModbusJob { unit: 3, function: F::ReadHoldingRegisters, address: 100, count: 4, operand: "\"Remote\".count".into() },
+            ModbusJob { unit: 0, function: F::WriteCoils, address: 0, count: 8, operand: "%M20.0".into() },
+        ];
+        sv.push(start("Baud", "9600"));
+        sv.push(start("Parity", "0"));
+    }
+    p.add_block("Line", 14, BlockKind::Db(master));
+    let mut slave = DataBlock::instance("TPO_ModbusRTUSlave");
+    if let DataBlock::Instance { modbus: Some(m), start: sv, .. } = &mut slave {
+        m.port = "/dev/ttyUSB1".into();
+        sv.push(start("HoldDB", "1"));
+        sv.push(start("UnitId", "12"));
+    }
+    p.add_block("Me", 15, BlockKind::Db(slave));
+    let Some(BlockKind::Ob { code, .. }) = p.blocks.iter_mut().find(|b| matches!(b.kind, BlockKind::Ob { .. })).map(|b| &mut b.kind) else { panic!() };
+    let Body::St(src) = &mut code.body else { panic!() };
+    src.push_str("\n\"Line\"(Enable := TRUE);\n\"Me\"(Enable := TRUE);\n");
+    p
+}
+
+#[test]
+fn modbus_rtu_objects() {
+    use plc_vm::rtu::{self, Line, Plan};
+    let p = rtu_project(plc_core::io::Device::RaspberryPi4);
+    let json = p.to_json().unwrap();
+    assert_eq!(Project::from_json(&json).unwrap().to_json().unwrap(), json, "saved and opened again");
+    let c = compile(&p).map_err(|e| format!("{e:?}")).unwrap();
+    let image = crate::build_image(&p, &c).unwrap();
+    let back = plc_vm::image::Image::decode(&image.encode()).unwrap();
+    assert_eq!(back.rtu_masters, image.rtu_masters);
+    assert_eq!(back.rtu_slaves, image.rtu_slaves);
+    let (m, s) = (back.rtu_masters[0].clone(), back.rtu_slaves[0].clone());
+    assert_eq!((m.port.as_str(), s.port.as_str()), ("/dev/ttyUSB0", "/dev/ttyUSB1"));
+    assert_eq!(m.jobs.iter().map(|j| j.unit).collect::<Vec<_>>(), [3, 0]);
+    // The same DB and word order as the TCP server and client of this project.
+    assert_eq!((s.server.hold, &s.server.spans), (back.modbus_server.as_ref().unwrap().hold, &back.modbus_server.as_ref().unwrap().spans));
+    assert_eq!(m.jobs[0].job, back.modbus_clients[0].jobs[0]);
+    // The start values of the line, and the blocks' outputs.
+    let mut plc = plc_vm::plc::Plc::new(back.program);
+    plc.start(0, false).unwrap();
+    plc.cycle(5).unwrap();
+    let mem = &mut plc.vm.mem;
+    assert_eq!(rtu::slave_settings(mem, &s), (Line { baud: 19_200, parity: 2, stop_bits: 1 }, 12));
+    let Plan::Round(line, cfg) = rtu::master_plan(mem, &m, true, true) else { panic!() };
+    assert_eq!(line, Line { baud: 9600, parity: 0, stop_bits: 1 });
+    assert_eq!((cfg.interval_ms, cfg.timeout_ms), (100, 500));
+    assert_eq!(rtu::master_request(mem, &m, 1, true).unwrap()[..5], [15, 0, 0, 0, 8]);
+    assert_eq!(rtu::master_request(mem, &m, 1, false), None, "STOP");
+    rtu::master_done(mem, &m, rtu::STATUS_CHECKSUM, Some(1), true);
+    rtu::slave_status(mem, &s, true, 5);
+    plc.cycle(10).unwrap();
+    let at = (m.addr / 8) as usize;
+    let mem = &plc.vm.mem;
+    assert_eq!(mem[at..at + 5], [1, 0, 1, 0, 1], "PortOpen and Error");
+    assert_eq!(mem[at + 8..at + 10], [0x07, 0x80]);
+    assert_eq!(mem[at + 20], 2, "FailedJob");
+    let at = (s.server.addr / 8) as usize;
+    assert_eq!((mem[at + 1], mem[at + 12]), (1, 5), "Active, Errors");
+}
+
+#[test]
+fn modbus_rtu_settings_are_checked() {
+    use plc_core::project::{ModbusClientSettings, ModbusFunction as F};
+    let pi = plc_core::io::Device::RaspberryPi4;
+    let errors = |p: &Project| plc_core::validate::check(p).iter().filter(|d| d.severity == plc_core::validate::Severity::Error).map(|e| format!("{}: {}", e.detail, e.message)).collect::<Vec<_>>().join("\n");
+    fn cfg<'a>(p: &'a mut Project, name: &str) -> &'a mut ModbusClientSettings {
+        let BlockKind::Db(DataBlock::Instance { modbus: Some(m), .. }) = &mut p.blocks.iter_mut().find(|b| b.name == name).unwrap().kind else { panic!() };
+        m
+    }
+    assert_eq!(errors(&rtu_project(pi)), "");
+    let e = errors(&rtu_project(plc_core::io::Device::Pico));
+    assert!(e.contains("RTU master; it needs a Raspberry Pi") && e.contains("RTU slave; it needs a Raspberry Pi"), "{e}");
+    for bad in ["", "ttyUSB0", "/dev/", "/dev/../etc/passwd", "/etc/passwd", "/dev/tty USB0", "/dev//x"] {
+        let mut p = rtu_project(pi);
+        cfg(&mut p, "Me").port = bad.into();
+        assert!(errors(&p).contains("Serial port: "), "{bad}");
+    }
+    let mut p = rtu_project(pi);
+    cfg(&mut p, "Me").port = " /dev/serial/by-id/usb-FTDI_FT232R-if00-port0 ".into();
+    assert_eq!(errors(&p), "");
+    cfg(&mut p, "Me").port = "/dev/ttyUSB0".into();
+    assert!(errors(&p).contains("uses /dev/ttyUSB0 too"));
+    let mut p = rtu_project(pi);
+    cfg(&mut p, "Line").jobs[1].function = F::ReadCoils;
+    assert!(errors(&p).contains("slave 0 means all"));
+    cfg(&mut p, "Line").jobs[1].unit = 248;
+    assert!(errors(&p).contains("the slave must be 1 to 247"));
+    let mut p = rtu_project(pi);
+    p.rename("Remote", "Far");
+    assert_eq!(cfg(&mut p, "Line").jobs[0].operand, "\"Far\".count", "a renamed DB is followed");
 }

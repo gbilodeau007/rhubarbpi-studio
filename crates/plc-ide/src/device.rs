@@ -48,6 +48,16 @@ pub fn modbus_problem(info: &DeviceInfo) -> Option<String> {
     })
 }
 
+/// Why a device can't run a program's Modbus RTU objects, if it can't: a Pico.
+pub fn rtu_problem(info: &DeviceInfo) -> Option<String> {
+    (info.family == 1).then(|| {
+        format!(
+            "This program has a Modbus RTU master or slave (TPO_ModbusRTUMaster, TPO_ModbusRTUSlave), which run only on a Raspberry Pi; the device is a Pico ({}).",
+            info.runtime
+        )
+    })
+}
+
 /// Why a device can't run a program's EtherNet/IP clients, if it can't: a Pico.
 pub fn logix_problem(info: &DeviceInfo) -> Option<String> {
     (info.family == 1).then(|| {
@@ -208,7 +218,7 @@ impl DeviceLink {
 /// it doesn't know a newer instruction, or a newer block.
 fn older_runtime_hint(e: &str) -> &'static str {
     if e.contains("unknown instruction") || e.contains("invalid function block") {
-        ". The program uses something this runtime is too old for (SET_CLOCK needs runtime 0.7 or later, RET_VAL of COM_Read and COM_Write 0.10, TPO_LogixClient 0.15, TPO_CSV 0.16): update it with ⬆ Update runtime…"
+        ". The program uses something this runtime is too old for (SET_CLOCK needs runtime 0.7 or later, RET_VAL of COM_Read and COM_Write 0.10, TPO_LogixClient 0.15, TPO_CSV and Modbus RTU 0.16): update it with ⬆ Update runtime…"
     } else {
         ""
     }
@@ -921,7 +931,7 @@ mod web_tests {
     fn a_program_too_new_for_the_runtime_says_so() {
         // The end of the block list, as an older runtime sees a newer block.
         let mut image = plc_compiler::build_image(&Project::new("t", plc_core::io::Device::RaspberryPi4), &plc_compiler::compile(&Project::new("t", plc_core::io::Device::RaspberryPi4)).ok().unwrap()).unwrap();
-        image.program.code.push(plc_vm::Op::StdFb(plc_vm::StdFb::Csv));
+        image.program.code.push(plc_vm::Op::StdFb(plc_vm::StdFb::RtuSlave));
         let mut bytes = image.encode();
         let code = plc_vm::StdFb::ALL.len() as u8 - 1;
         let at = bytes.iter().rposition(|b| *b == code).unwrap();
@@ -930,7 +940,7 @@ mod web_tests {
         let crc = plc_vm::image::crc32(&bytes[..n]);
         bytes[n..].copy_from_slice(&crc.to_le_bytes());
         let e = plc_vm::image::Image::decode(&bytes).unwrap_err().to_string();
-        assert!(older_runtime_hint(&e).contains("TPO_CSV 0.16"), "{e}");
+        assert!(older_runtime_hint(&e).contains("TPO_CSV and Modbus RTU 0.16"), "{e}");
         assert_eq!(older_runtime_hint("the program needs more memory than this device has"), "");
     }
 
