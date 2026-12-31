@@ -61,12 +61,6 @@ impl NewTpo {
         for t in plc_core::tpo::TpoType::ALL {
             ui.selectable_value(&mut self.ty, t, t.label()).on_hover_text(t.description());
         }
-        if !plc_core::tpo::PLANNED.is_empty() {
-            ui.label(RichText::new("Coming later").weak().small());
-        }
-        for (_, planned) in plc_core::tpo::PLANNED {
-            ui.add_enabled(false, egui::Button::selectable(false, *planned)).on_disabled_hover_text("Planned for a later version: no code yet");
-        }
         ui.add_space(4.0);
         ui.label(RichText::new(self.ty.description()).weak());
         ui.separator();
@@ -245,7 +239,7 @@ impl NewBlock {
             BlockType::Db => BlockKind::Db(match &self.db {
                 DbChoice::OfType(udt) => DataBlock::of_type(udt),
                 DbChoice::Global => DataBlock::Global { vars: Vec::new() },
-                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None },
+                DbChoice::Instance(fb) => DataBlock::Instance { fb: fb.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None, pndev: None },
             }),
         };
         p.add_block(&self.name, self.number, kind)

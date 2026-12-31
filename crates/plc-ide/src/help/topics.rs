@@ -982,6 +982,17 @@ fn tpo(ty: TpoType) -> Topic {
                 .note("EtherNet/IP has no login: any scanner on the network can write RecvDB. It is not for safety functions.")
                 .note(format!("{pi_only} Needs a runtime v0.16.0 or newer."));
         }
+        TpoType::Profinet => {
+            t = t
+                .note("It needs a vendor ID and a device ID of your own, which PROFIBUS & PROFINET International gives to manufacturers. They start empty; until both are set on the object's page the device doesn't run (LastError 1) and no GSD file can be exported.")
+                .note("Export the GSD file on the object's page and install it in the controller's engineering tool. Slot 1 is SendDB (the controller's inputs), slot 2 is RecvDB (its outputs), up to 512 bytes each. After a change of the variables of either DB, export it again: until then LastError is 3.")
+                .note("Numbers go high byte first, as the controller has them. A Bool takes a whole byte.")
+                .note("The name of station is the project's and the IP address the Raspberry Pi's: enter the same in the controller's project. LastError 4 or 5: the controller wants others.")
+                .note("In STOP the connection stays and the data is marked bad. With Enable FALSE the device leaves the network. When the controller is lost or in STOP, RecvDB goes to zero, or keeps its values with OnLoss 1.")
+                .note("One per program, with one controller at a time; update times of 2 to 512 ms (real-time class 1, no IRT). The PLC can control PROFINET devices of its own on the same port.")
+                .note("PROFINET has no login: any controller on the network can write RecvDB. It is not for safety functions (PROFIsafe).")
+                .note("Raspberry Pi only; the simulator has no PROFINET. Needs a runtime v0.16.0 or newer.");
+        }
         TpoType::Csv => {
             t = t
                 .note("A record is a row: choose a DB, or a member of one, on the object's page. An array gives a row per element, and each member of the data type is a column. An `Array of Char` is a text.")
@@ -1015,7 +1026,8 @@ fn tpo(ty: TpoType) -> Topic {
         TpoType::LogixClient => &[TPOS, "TPO_ETHERNETIP", "TPO_MODBUSCLIENT", "TPO_OPCUA"],
         TpoType::RtuMaster => &[TPOS, "TPO_MODBUSRTUSLAVE", "TPO_MODBUSCLIENT", "TPO_SERIAL"],
         TpoType::RtuSlave => &[TPOS, "TPO_MODBUSRTUMASTER", "TPO_MODBUSSERVER", "TPO_SERIAL"],
-        TpoType::EtherNetIp => &[TPOS, "TPO_LOGIXCLIENT", "TPO_MODBUSSERVER", PROFINET],
+        TpoType::EtherNetIp => &[TPOS, "TPO_LOGIXCLIENT", "TPO_MODBUSSERVER", "TPO_PROFINET"],
+        TpoType::Profinet => &[TPOS, PROFINET, "TPO_ETHERNETIP", DATA_BLOCKS],
         TpoType::Csv => &[TPOS, TYPES, "TPO_SERIAL"],
         TpoType::WebServer => &[TPOS, "TPO_OPCUA"],
         TpoType::RcServo | TpoType::NeoPixel | TpoType::Serial => &[TPOS, IO],
@@ -1360,7 +1372,8 @@ fn ide_topics() -> Vec<Topic> {
             .note("Inputs and outputs get addresses from %IB4 and %QB4 on, which you can change; Create tags makes a tag for each item.")
             .note("Inputs read 0 while a device is not connected. In STOP the devices get zero outputs marked invalid (runtimes after v0.10.0), so a drive faults and stops. In RUN, stop a PROFIdrive drive by clearing ON with control word bit 10 still set: an all-zero control word makes it keep its last command.")
             .note("Raspberry Pi only, on its Ethernet port, with a runtime v0.9.0 or newer; the state of each device is shown from v0.9.1 on. The simulator does not run Profinet.")
-            .see(&["COM_READ", "COM_WRITE", ADDRESSES]),
+            .note("The other way round, the PLC as a device of another controller: `TPO_Profinet`.")
+            .see(&["COM_READ", "COM_WRITE", "TPO_PROFINET", ADDRESSES]),
         Topic::new(SETTINGS, "Project properties", g)
             .text("The project's name, author and comment, the target device, and the time zone for the date and time system tags.")
             .note("Changing the device can leave pins that the new board doesn't have; the inspector lists them.")

@@ -585,7 +585,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 if p.block_by_name(c).map(|x| x.block_type()) == Some(BlockType::Fb) {
                     let name = p.free_name(&format!("{c}_DB"));
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: c.clone(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None, pndev: None }));
                     b.instance = format!("\"{name}\"");
                 }
             } else if let Some(ty) = std_type {
@@ -598,7 +598,7 @@ fn make_elem(p: &mut Project, id: Id, t: &Template) -> LadElem {
                 } else {
                     let name = (0..).map(|i| format!("{base}_{i}_DB")).find(|n| p.block_by_name(n).is_none() && p.udt_by_name(n).is_none()).unwrap();
                     let num = p.free_number(BlockType::Db, 1);
-                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None }));
+                    p.add_block(&name, num, BlockKind::Db(DataBlock::Instance { fb: ty.into(), start: Vec::new(), web: None, opcua: None, modbus: None, logix: None, csv: None, pndev: None }));
                     b.instance = format!("\"{name}\"");
                 }
             }
@@ -691,13 +691,6 @@ fn toolbar(ui: &mut egui::Ui, callables: &[(String, BlockType)], has_sel: bool) 
             for t in plc_core::tpo::TpoType::ALL {
                 if ui.button(t.fb_name()).on_hover_text(t.label()).clicked() {
                     boxed = Some(Action::Insert(Template::Box(BoxKind::Tpo(t))));
-                }
-            }
-            if !plc_core::tpo::PLANNED.is_empty() {
-                ui.separator();
-                ui.label(RichText::new("Coming later").weak());
-                for (name, label) in plc_core::tpo::PLANNED {
-                    ui.add_enabled(false, egui::Button::new(*name)).on_disabled_hover_text(format!("{label}: planned for a later version, no code yet"));
                 }
             }
         })

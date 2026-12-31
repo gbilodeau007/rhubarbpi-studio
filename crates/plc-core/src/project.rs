@@ -472,7 +472,60 @@ pub enum DataBlock {
         /// A TPO_CSV's file and records.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         csv: Option<Box<CsvSettings>>,
+        /// A TPO_Profinet's name, network and numbers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pndev: Option<Box<PnDeviceSettings>>,
     },
+}
+
+/// How a TPO_Profinet shows up on the network and in its GSD file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PnDeviceSettings {
+    /// Network interface of the Pi the controller is on (`eth0`).
+    #[serde(default = "pn_interface")]
+    pub interface: String,
+    /// The name of station the controller finds it by.
+    #[serde(default = "pn_station")]
+    pub station_name: String,
+    /// The numbers PROFIBUS & PROFINET International gives a manufacturer, and that one
+    /// gives its device. Nobody else's may be used, so they are empty until the user has
+    /// their own; without them the device doesn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_id: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<u16>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vendor_name: String,
+    #[serde(default = "pn_product")]
+    pub product: String,
+}
+
+fn pn_interface() -> String {
+    crate::profinet::DEFAULT_INTERFACE.into()
+}
+
+fn pn_station() -> String {
+    "rhubarbpi".into()
+}
+
+fn pn_product() -> String {
+    "RhubarbPi".into()
+}
+
+impl Default for PnDeviceSettings {
+    fn default() -> Self {
+        PnDeviceSettings { interface: pn_interface(), station_name: pn_station(), vendor_id: None, device_id: None, vendor_name: String::new(), product: pn_product() }
+    }
+}
+
+impl PnDeviceSettings {
+    /// Most characters of the product name: the type of station.
+    pub const MAX_PRODUCT: usize = 25;
+
+    /// Whether both numbers are set.
+    pub fn has_ids(&self) -> bool {
+        self.vendor_id.is_some_and(|v| v != 0) && self.device_id.is_some_and(|v| v != 0)
+    }
 }
 
 /// The file of a TPO_CSV, and the records that are its rows.
@@ -866,7 +919,8 @@ impl DataBlock {
         let modbus = tpo.is_some_and(|t| t.modbus_settings()).then(Box::<ModbusClientSettings>::default);
         let logix = (tpo == Some(crate::tpo::TpoType::LogixClient)).then(LogixSettings::default);
         let csv = (tpo == Some(crate::tpo::TpoType::Csv)).then(Box::<CsvSettings>::default);
-        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix, csv }
+        let pndev = (tpo == Some(crate::tpo::TpoType::Profinet)).then(Box::<PnDeviceSettings>::default);
+        DataBlock::Instance { fb: fb.to_string(), start: Vec::new(), web, opcua, modbus, logix, csv, pndev }
     }
 
     /// The server or port, and the jobs, of a TPO_ModbusClient or a Modbus RTU object.
@@ -889,6 +943,14 @@ impl DataBlock {
     pub fn csv(&self) -> Option<&CsvSettings> {
         match self {
             DataBlock::Instance { csv, .. } => csv.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The name, network and numbers of a TPO_Profinet.
+    pub fn pn_device(&self) -> Option<&PnDeviceSettings> {
+        match self {
+            DataBlock::Instance { pndev, .. } => pndev.as_deref(),
             _ => None,
         }
     }
@@ -1294,6 +1356,11 @@ impl Project {
     /// The TPO_EtherNetIP instance DBs.
     pub fn enip_adapters(&self) -> Vec<&Block> {
         self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::EtherNetIp))).collect()
+    }
+
+    /// The TPO_Profinet instance DBs.
+    pub fn pn_device_objects(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| matches!(&b.kind, BlockKind::Db(db) if db.tpo() == Some(crate::tpo::TpoType::Profinet))).collect()
     }
 
     /// The TPO_CSV instance DBs.

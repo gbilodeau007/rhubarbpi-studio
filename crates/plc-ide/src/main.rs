@@ -12,6 +12,7 @@ mod trend;
 mod dialogs;
 mod editors;
 mod firmware;
+mod gsd_export;
 mod help;
 mod history;
 mod library;

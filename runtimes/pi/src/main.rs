@@ -656,6 +656,11 @@ fn serve<G: Gpio + Send + 'static>(hw: G, args: &Args) -> std::io::Result<()> {
 
     {
         let server = server.clone();
+        std::thread::Builder::new().name("pn-device".into()).spawn(move || profinet_device(server))?;
+    }
+
+    {
+        let server = server.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 match conn {
@@ -1194,6 +1199,73 @@ fn enip_adapter<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>, 
                     log(&format!("EtherNet/IP adapter: {e}"));
                 }
                 failed = Some(Instant::now());
+            }
+        }
+    }
+}
+
+/// Runs the PLC as a PROFINET device, if the loaded program has a TPO_Profinet, and moves
+/// its data between two cycles.
+fn profinet_device<G: Gpio + Send + 'static>(server: Arc<Mutex<Server<G, Files>>>) {
+    use plc_vm::pndev::{self, error, Net, Received};
+    let version = |i: usize| env!("CARGO_PKG_VERSION").split('.').nth(i).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+    let version = (version(0), version(1), version(2));
+    let mut current: Option<u32> = None;
+    let mut cfg: Option<pndev::Device> = None;
+    let mut running: Option<profinet::PnDevice> = None;
+    // Why it doesn't run.
+    let mut problem = error::NONE;
+    let mut next_try = Instant::now();
+    let mut checked = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(if running.is_some() { 2 } else { 200 }));
+        let id = server.lock().unwrap().pn_device().map(|(id, _)| id);
+        if id != current {
+            if running.take().is_some() {
+                log("PROFINET device stopped (program replaced)");
+            }
+            cfg = server.lock().unwrap().pn_device().filter(|(i, _)| Some(*i) == id).and_then(|(_, d)| d.cloned());
+            (current, problem, next_try) = (id, error::NONE, Instant::now());
+            if cfg.as_ref().is_some_and(|c| !c.has_ids()) {
+                log("PROFINET device: not started, its vendor ID and device ID are not set in the project");
+                problem = error::NO_IDS;
+            }
+        }
+        let (Some(id), Some(c)) = (current, &cfg) else { continue };
+        if running.as_ref().is_some_and(|_| checked.elapsed() >= Duration::from_secs(5)) {
+            checked = Instant::now();
+            if !running.as_ref().is_some_and(|d| d.still_there()) {
+                running = None;
+                problem = error::NETWORK;
+                log(&format!("PROFINET device: the address of {} has changed; starting again", c.interface));
+            }
+        }
+        if running.is_none() && c.has_ids() && Instant::now() >= next_try {
+            match profinet::open_device(c, device_serial().to_string(), version) {
+                Ok(d) => {
+                    log(&format!("PROFINET device '{}' on {} ({}), {} bytes to the controller, {} from it", c.station_name, c.interface, d.ip(), c.send.len, c.recv.len));
+                    problem = error::NONE;
+                    checked = Instant::now();
+                    running = Some(d);
+                }
+                Err(e) => {
+                    if problem != error::NETWORK {
+                        log(&format!("PROFINET device: {e} (trying again every 10 s)"));
+                    }
+                    problem = error::NETWORK;
+                    next_try = Instant::now() + Duration::from_secs(10);
+                }
+            }
+        }
+        let (net, received) = running.as_ref().map_or((Net { error: problem, ..Net::default() }, Received::Nothing), |d| d.received());
+        // Taken between two cycles: the scan loop holds the lock while it runs one.
+        let want = server.lock().unwrap().with_memory(id, |mem, run| pndev::exchange(mem, c, run, net, received));
+        if let Some(d) = &running {
+            if let Some(w) = want {
+                d.want(w);
+            }
+            for l in d.log() {
+                log(&format!("PROFINET device: {l}"));
             }
         }
     }

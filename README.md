@@ -249,7 +249,7 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
   value in the DB, and Retain keeps the whole DB over a warm restart.
 - **Block interface editor:** Input, Output, InOut, Static, Temp, Constant and the FC return type, with only the sections each block type allows.
 - **Ladder editor:** contacts (NO/NC/P/N), coils (normal, negated, S, R), parallel branches, boxes (TON/TOF/TP, CTU/CTD, compare, MOVE, math, SHL/SHR, SWAP) and FC/FB calls.
-  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects (the planned PROFINET device for the Raspberry Pi is listed greyed out).
+  - The ribbon has MOVE as a button of its own, and separate menus for boxes, **Call block** and **Technology** objects.
   - SHL/SHR shift an Int, DInt, Word… by N bits (SHR keeps the sign of Int and DInt, as in TIA Portal); SWAP reverses the bytes of a 16- or 32-bit value (high byte first ↔ low byte first). Both are also ST functions.
   - Operands are edited in place, with suggestions that go on after every `.` and `[`: through structures, DBs, block instances and arrays, at any depth.
   - Double-click a call box to open its FC or FB.
@@ -435,6 +435,20 @@ says why; starting the PLC runs the program again, and unplugging the Pico retur
     port 44818 and UDP port 2222, on a Raspberry Pi with runtime v0.16.0 or newer. The device has no ODVA vendor number
     (it answers 0, or what you set in VendorID) and no EDS file, and it was **not tested with a real controller yet**.
     EtherNet/IP has no login: use it on a network you trust, and not for safety functions.
+  - **PROFINET device (`TPO_Profinet`):** makes the Pi an IO device (I-device) of another controller such as a SIMATIC
+    S7, also while it controls PROFINET devices of its own on the same port. The controller gets SendDB as its inputs
+    and its outputs come into RecvDB, up to 512 bytes each way, every 2 to 512 ms (real-time class 1). The object's
+    page has **Export GSD…** for the GSDML file that the controller's engineering tool needs; export it again when the
+    variables of either DB change, or the controller is told that the modules differ (LastError 3). Numbers go high
+    byte first.
+    **It needs a vendor ID and a device ID of your own**, which PROFIBUS & PROFINET International gives to
+    manufacturers: both start empty, and until they are set the device doesn't run and no GSD file is written. The name
+    of station is the project's and the IP address the Pi's own: enter the same in the controller's project; a
+    controller that wants to give others is refused (LastError 4 or 5). In STOP the connection stays with the data
+    marked bad; when the controller is lost or in STOP, RecvDB goes to zero (or stays, with OnLoss 1). One per program,
+    one controller at a time, on a Raspberry Pi with runtime v0.16.0 or newer; not in the simulator, no IRT, no
+    PROFIsafe. It was tested only on a simulated network and between two programs on one PC, **not with a real
+    controller or engineering tool yet**.
   - **Modbus RTU master (`TPO_ModbusRTUMaster`):** reads and writes the slaves on an RS-485 or RS-232 line (drives,
     meters, remote I/O). On its page you set the Pi's serial port and list up to 32 jobs as for the TCP client, each
     naming its slave (1–247; 0 writes to all of them), so one object serves the whole line. When a job fails the
@@ -645,6 +659,7 @@ crates/
     opcua.rs     TPO_OPCUA: the block and the value exchange with the server
     logix.rs     TPO_LogixClient: the block, CIP requests for its jobs, answers into memory
     enip.rs      TPO_EtherNetIP: the block, and its data between the PLC and the connection
+    pndev.rs     TPO_Profinet: the block, and its data between the PLC and the connection
     rtu.rs       TPO_ModbusRTUMaster/TPO_ModbusRTUSlave: the blocks, frames and checksums, picking out requests
     csv.rs       TPO_CSV: the block, its requests after a cycle and their results before one
     modbus.rs    TPO_ModbusServer/TPO_ModbusClient: the blocks, answering requests from memory, client jobs
@@ -652,6 +667,8 @@ crates/
   plc-opcua/  the OPC UA server of a program, on pi_opcua (Pi runtime and simulator)
   plc-logix/  EtherNet/IP transport: sessions and the client threads, the adapter (adapter/) with its objects and
               cyclic I/O (Pi runtime and simulator), and a simulated Logix controller for tests
+  plc-profinet/  TPO_Profinet: the PLC as an IO device (device/), the UDP port it shares with the controller (udp.rs),
+              and the GSDML file (gsd.rs), on FieldLink's frames and blocks
   plc-csv/    the files of TPO_CSV: names and limits (lib.rs), rows to and from records (format.rs) (Pi runtime and
               simulator)
   plc-modbus/ Modbus transport: TCP server and client threads (lib.rs), RTU master and slave on a serial port (rtu.rs)

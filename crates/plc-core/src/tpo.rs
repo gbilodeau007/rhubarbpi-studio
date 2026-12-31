@@ -42,6 +42,8 @@ pub enum TpoType {
     RtuSlave,
     /// EtherNet/IP adapter: remote I/O of a Logix controller (Raspberry Pi).
     EtherNetIp,
+    /// PROFINET device: I/O of another controller (Raspberry Pi).
+    Profinet,
 }
 
 /// One configuration value of a TPO.
@@ -311,6 +313,27 @@ const ENIP_OUTPUTS: &[TpoPin] = &[
     pin("Controller", "DWord", "IPv4 address of the controller, e.g. 16#C0A80105 = 192.168.1.5; 0 while there is none."),
     pin("Opened", "DInt", "Connections opened so far: one that keeps growing tells of a bad network."),
 ];
+const PNDEV_PARAMS: &[TpoParam] = &[
+    param("SendDB", "Int", "0", "DB", "Global DB that goes to the controller (its input data), at most 512 bytes. None: nothing is sent but the state of the connection."),
+    param("RecvDB", "Int", "0", "DB", "Global DB the controller's output data goes into, at most 512 bytes. None: the controller has nothing to write."),
+    TpoParam {
+        name: "OnLoss",
+        data_type: "Int",
+        default: "0",
+        unit: "",
+        help: "What RecvDB gets when the connection is lost or the controller goes to STOP: zeros, or the last values stay.",
+        options: &["Set to zero", "Keep last"],
+    },
+];
+const PNDEV_INPUTS: &[TpoPin] = &[pin("Enable", "Bool", "TRUE: be on the network. FALSE: the connection ends and the controller reports a missing device.")];
+const PNDEV_OUTPUTS: &[TpoPin] = &[
+    pin("Active", "Bool", "TRUE when enabled and the PLC answers on the network."),
+    pin("Connected", "Bool", "TRUE while a controller exchanges data with it."),
+    pin("Run", "Bool", "TRUE while that controller is in RUN: only then is its data taken."),
+    pin("LastError", "Int", "0 none, 1 vendor or device ID not set, 2 network interface not usable, 3 the controller expects other data than the DBs have (export the GSD file again), 4 it wants to give another IP address, 5 another name, 6 connection lost, 7 request refused. The runtime's log says more."),
+    pin("Controller", "DWord", "IPv4 address of the controller, e.g. 16#C0A80105 = 192.168.1.5; 0 while there is none."),
+    pin("Opened", "DInt", "Connections opened so far: one that keeps growing tells of a bad network."),
+];
 const LINE_BAUD: TpoParam = param("Baud", "DInt", "19200", "bit/s", "Baud rate, the same in every device on the line: often 9600 or 19200.");
 const LINE_PARITY: TpoParam = TpoParam {
     name: "Parity",
@@ -431,7 +454,7 @@ const WEB_OUTPUTS: &[TpoPin] = &[
 ];
 
 impl TpoType {
-    pub const ALL: [TpoType; 16] = [
+    pub const ALL: [TpoType; 17] = [
         TpoType::Rfg,
         TpoType::RcServo,
         TpoType::Stepper,
@@ -448,6 +471,7 @@ impl TpoType {
         TpoType::RtuMaster,
         TpoType::RtuSlave,
         TpoType::EtherNetIp,
+        TpoType::Profinet,
     ];
 
     /// The I/O channel it works with, and which pin connects to which of the
@@ -455,7 +479,7 @@ impl TpoType {
     pub fn hardware(self) -> Option<(crate::io::IoMode, &'static [(&'static str, &'static str)])> {
         use crate::io::IoMode;
         match self {
-            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv | TpoType::RtuMaster | TpoType::RtuSlave | TpoType::EtherNetIp => None,
+            TpoType::Rfg | TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::Csv | TpoType::RtuMaster | TpoType::RtuSlave | TpoType::EtherNetIp | TpoType::Profinet => None,
             TpoType::RcServo => Some((IoMode::ServoOut, &[("Pulse", "")])),
             TpoType::Stepper => Some((IoMode::Stepper { dir: 0 }, &[("ActSteps", "pos"), ("Target", "target"), ("Speed", "speed")])),
             TpoType::EncDial | TpoType::EncPos => Some((IoMode::Encoder { b: 0 }, &[("Count", "")])),
@@ -484,6 +508,7 @@ impl TpoType {
             TpoType::RtuMaster => "TPO_ModbusRTUMaster",
             TpoType::RtuSlave => "TPO_ModbusRTUSlave",
             TpoType::EtherNetIp => "TPO_EtherNetIP",
+            TpoType::Profinet => "TPO_Profinet",
         }
     }
 
@@ -509,6 +534,7 @@ impl TpoType {
             TpoType::RtuMaster => "Modbus RTU master (serial)",
             TpoType::RtuSlave => "Modbus RTU slave (serial)",
             TpoType::EtherNetIp => "EtherNet/IP adapter",
+            TpoType::Profinet => "PROFINET device",
         }
     }
 
@@ -531,6 +557,7 @@ impl TpoType {
             TpoType::RtuMaster => "RTUMaster",
             TpoType::RtuSlave => "RTUSlave",
             TpoType::EtherNetIp => "EIPAdapter",
+            TpoType::Profinet => "PNDevice",
         }
     }
 
@@ -627,6 +654,13 @@ impl TpoType {
                  Raspberry Pi only (and the simulator, on this computer). To read and write a controller's tags by name \
                  instead, use TPO_LogixClient."
             }
+            TpoType::Profinet => {
+                "Makes the PLC a PROFINET IO device (an I-device) of another controller, such as a SIMATIC S7. The controller \
+                 gets SendDB as its inputs and its outputs come into RecvDB, every few milliseconds, without any program \
+                 there. The page exports the GSD file for its engineering tool. The PLC can control PROFINET devices of its \
+                 own at the same time. It needs a vendor ID and a device ID of your own. Raspberry Pi only; the simulator \
+                 has no PROFINET."
+            }
         }
     }
 
@@ -648,6 +682,7 @@ impl TpoType {
             TpoType::RtuMaster => RTU_MASTER_PARAMS,
             TpoType::RtuSlave => RTU_SLAVE_PARAMS,
             TpoType::EtherNetIp => ENIP_PARAMS,
+            TpoType::Profinet => PNDEV_PARAMS,
         }
     }
 
@@ -673,6 +708,7 @@ impl TpoType {
             TpoType::RtuMaster => RTU_MASTER_INPUTS,
             TpoType::RtuSlave => RTU_SLAVE_INPUTS,
             TpoType::EtherNetIp => ENIP_INPUTS,
+            TpoType::Profinet => PNDEV_INPUTS,
         }
     }
 
@@ -694,6 +730,7 @@ impl TpoType {
             TpoType::RtuMaster => RTU_MASTER_OUTPUTS,
             TpoType::RtuSlave => RTU_SLAVE_OUTPUTS,
             TpoType::EtherNetIp => ENIP_OUTPUTS,
+            TpoType::Profinet => PNDEV_OUTPUTS,
         }
     }
 
@@ -718,7 +755,8 @@ impl TpoType {
             | TpoType::LogixClient
             | TpoType::RtuMaster
             | TpoType::RtuSlave
-            | TpoType::EtherNetIp => "Enable",
+            | TpoType::EtherNetIp
+            | TpoType::Profinet => "Enable",
             TpoType::Csv => "Req",
         }
     }
@@ -733,7 +771,7 @@ impl TpoType {
             TpoType::NeoPixel => "Active",
             TpoType::Serial => "Valid",
             TpoType::WebServer | TpoType::OpcUa | TpoType::ModbusServer | TpoType::RtuSlave => "Active",
-            TpoType::ModbusClient | TpoType::LogixClient | TpoType::EtherNetIp => "Connected",
+            TpoType::ModbusClient | TpoType::LogixClient | TpoType::EtherNetIp | TpoType::Profinet => "Connected",
             TpoType::Csv => "Done",
             TpoType::RtuMaster => "PortOpen",
         }
@@ -773,18 +811,13 @@ impl TpoType {
             ),
             TpoType::RtuSlave => format!("\"{instance}\"(Enable := TRUE, Active => \"RTU_OK\", Written => \"New_Setpoints\");"),
             TpoType::EtherNetIp => format!("\"{instance}\"(Enable := TRUE, Connected => \"AB_Online\", Run => \"AB_Running\");"),
+            TpoType::Profinet => format!("\"{instance}\"(Enable := TRUE, Connected => \"PN_Online\", Run => \"PN_Running\");"),
             TpoType::Csv => format!(
                 "// Adds the records to the file every second; Status says why it failed:\n\"{instance}\"(Req := \"_Clock_1s\", Mode := 2,\n    Error => \"Log_Error\", Status => \"Log_Status\");"
             ),
         }
     }
 }
-
-/// TPOs planned in the spec but not built yet, shown greyed out in the IDE:
-/// (block name, label). The fieldbus ones are for the Raspberry Pi.
-pub const PLANNED: &[(&str, &str)] = &[
-    ("TPO_Profinet", "PROFINET device (Raspberry Pi)"),
-];
 
 #[cfg(test)]
 mod tests {

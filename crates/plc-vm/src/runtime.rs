@@ -199,6 +199,7 @@ pub struct Runtime {
     pub rtu_slaves: alloc::vec::Vec<crate::rtu::RtuSlave>,
     /// The program's EtherNet/IP adapter, if it has one.
     pub enip: Option<crate::enip::Adapter>,
+    pub pndev: Option<crate::pndev::Device>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
     /// Whether the OPC UA server listens, and the IPv4 address, as last reported.
@@ -214,7 +215,7 @@ impl Runtime {
         if image.program.mem_size > max_mem {
             return Err("the program needs more memory than this device has");
         }
-        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, logix_clients, csv, rtu_masters, rtu_slaves, enip, .. } = image;
+        let Image { name, io, program, web, opcua, modbus_server, modbus_clients, profinet, logix_clients, csv, rtu_masters, rtu_slaves, enip, pndev, .. } = image;
         let mut plc = Plc::new(program);
         plc.vm.io_faults = profinet.as_ref().map(crate::profinet::IoFaults::all).unwrap_or_default();
         Ok(Runtime {
@@ -235,6 +236,7 @@ impl Runtime {
             rtu_masters,
             rtu_slaves,
             enip,
+            pndev,
             profinet,
             net: (false, 0),
             opcua_net: (false, 0),

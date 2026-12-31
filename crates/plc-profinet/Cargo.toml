@@ -1,0 +1,10 @@
+[package]
+name = "plc-profinet"
+version = "0.15.1"
+edition = "2024"
+license = "MIT"
+description = "RhubarbPi Studio: the PROFINET device of a program (TPO_Profinet) and its GSDML file"
+
+[dependencies]
+plc-vm = { path = "../plc-vm" }
+fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.4" }

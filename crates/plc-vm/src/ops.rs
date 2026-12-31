@@ -180,6 +180,8 @@ pub enum StdFb {
     RtuSlave,
     /// Technology object: EtherNet/IP adapter, I/O of a Logix controller (Raspberry Pi).
     EtherNetIp,
+    /// Technology object: PROFINET device, I/O of another controller (Raspberry Pi).
+    Profinet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

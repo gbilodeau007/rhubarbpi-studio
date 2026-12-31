@@ -37,6 +37,8 @@ const SECTION_RTU_MASTER: u8 = 0x52;
 const SECTION_RTU_SLAVE: u8 = 0x53;
 /// Tag of the EtherNet/IP adapter section (also from 0.16 on).
 const SECTION_ENIP: u8 = 0x45;
+/// Tag of the PROFINET device section (also from 0.16 on).
+const SECTION_PNDEV: u8 = 0x44;
 
 /// Which kind of device an image is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,8 @@ pub struct Image {
     pub rtu_slaves: Vec<crate::rtu::RtuSlave>,
     /// The program's EtherNet/IP adapter (TPO_EtherNetIP), if it has one.
     pub enip: Option<crate::enip::Adapter>,
+    /// The program's PROFINET device (TPO_Profinet), if it has one.
+    pub pndev: Option<crate::pndev::Device>,
     /// The Profinet IO devices the program's Pi connects, if it has any.
     pub profinet: Option<crate::profinet::Profinet>,
 }
@@ -710,6 +714,24 @@ impl Image {
                 w.u32(v);
             }
         }
+        if let Some(d) = &self.pndev {
+            w.u8(SECTION_PNDEV);
+            w.u32(d.addr);
+            w.str(&d.interface);
+            w.str(&d.station_name);
+            w.str(&d.product);
+            w.u16(d.vendor_id);
+            w.u16(d.device_id);
+            for a in [&d.send, &d.recv] {
+                w.u32(a.at);
+                w.u32(a.len);
+                w.u32(a.swap.len() as u32);
+                for &(o, n) in &a.swap {
+                    w.u16(o);
+                    w.u8(n);
+                }
+            }
+        }
         for s in &self.rtu_slaves {
             w.u8(SECTION_RTU_SLAVE);
             w.u32(s.server.addr);
@@ -853,6 +875,7 @@ impl Image {
         let mut rtu_masters = Vec::new();
         let mut rtu_slaves = Vec::new();
         let mut enip = None;
+        let mut pndev = None;
         let mut profinet = None;
         while r.remaining() > 0 {
             match r.u8()? {
@@ -1001,12 +1024,33 @@ impl Image {
                     }
                     enip = Some(a);
                 }
+                SECTION_PNDEV => {
+                    let bad = Err(ImageError::BadValue("PROFINET device"));
+                    let (addr, interface, station_name, product, vendor_id, device_id) = (r.u32()?, r.str()?, r.str()?, r.str()?, r.u16()?, r.u16()?);
+                    let mut data = || -> Result<Option<crate::pndev::Data>, ImageError> {
+                        let (at, len, n) = (r.u32()?, r.u32()?, r.u32()?);
+                        if n > crate::pndev::MAX_BYTES {
+                            return Ok(None);
+                        }
+                        let mut swap = Vec::new();
+                        for _ in 0..n {
+                            swap.push((r.u16()?, r.u8()?));
+                        }
+                        Ok(Some(crate::pndev::Data { at, len, swap }))
+                    };
+                    let (Some(send), Some(recv)) = (data()?, data()?) else { return bad };
+                    let d = crate::pndev::Device { addr, interface, station_name, product, vendor_id, device_id, send, recv };
+                    if !d.valid(stack_base) {
+                        return bad;
+                    }
+                    pndev = Some(d);
+                }
                 // A later section this runtime doesn't know: the rest is ignored.
                 _ => break,
             }
         }
         let program = Program { code, functions, tasks, init_image, retain, stack_base, mem_size, trace_slots };
-        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, rtu_masters, rtu_slaves, enip, profinet })
+        Ok(Image { name, family, device, io, program, web, opcua, modbus_server, modbus_clients, logix_clients, csv, rtu_masters, rtu_slaves, enip, pndev, profinet })
     }
 }
 

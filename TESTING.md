@@ -43,6 +43,12 @@ Order: everything on the Raspberry Pi first, then the Picos.
 - [ ] EtherNet/IP adapter (`TPO_EtherNetIP`) with a real Logix controller (Generic Ethernet Module, Data - DINT); so far
       only against scanners of our own. Data both ways, a wrong size (LastError), controller to Program mode, cable out
       and in again, PLC STOP, an RPI of 10 ms for an hour (Opened must not grow), and RSLinx finding the device.
+- [ ] PROFINET device (`TPO_Profinet`) with a real controller. It needs a vendor ID and a device ID of our own first. So far
+      only against FieldLink's controller, over a simulated network and over virtual Ethernet on a PC. The exported GSD file
+      in TIA Portal (it was only compared with another maker's file and read by FieldLink, not checked against the GSDML
+      schema), data both ways, the PLC and the controller each to STOP and back (the controller must take the data again by
+      itself), a changed SendDB with the old file (LastError 3), a wrong IP address and name (LastError 4), cable out and in
+      again, 4 ms for an hour on a Pi (Opened must not grow), and together with a device the Pi controls.
 - [ ] EtherNet/IP client (`TPO_LogixClient`) with a real Logix controller; so far only against our own simulated one
       (`cargo run -p plc-logix --example logix_sim`) and cpppo 6.1.0, a Logix simulator by others (test `foreign_controller`
       in `plc-logix`: BOOL, SINT, INT, DINT, REAL, parts of arrays, a structure member, the route to a slot). cpppo has no

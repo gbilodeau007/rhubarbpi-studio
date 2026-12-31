@@ -5,10 +5,15 @@
 //! two cycles copies their input data into the inputs (`%I`) and the outputs (`%Q`)
 //! into their output data ([`Bridge::exchange`]). In STOP the devices get zeros marked
 //! invalid, so that a drive stops instead of keeping its last command.
+//!
+//! [`open_device`] is the other side: the PLC as a device of another controller, on the
+//! same network interface or another.
 
 use fieldlink_core::config::{DeviceConfig, SlotCfg, SubslotCfg};
 use fieldlink_core::controller::{Controller, DeviceState, Network};
 use plc_link::msg::{pn_state, PnDeviceStatus};
+use plc_profinet::device::{Config, Device, Host};
+use plc_profinet::udp::{Ports, Role};
 use plc_vm::profinet::{self as pn, Profinet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -75,9 +80,101 @@ pub fn open_network(cfg: &Profinet) -> Result<Network, String> {
     let a = adapters.into_iter().find(|a| a.name == cfg.interface).ok_or_else(|| format!("there is no network interface '{}'", cfg.interface))?;
     let ip = a.ipv4.ok_or_else(|| format!("{} has no IPv4 address", cfg.interface))?;
     let link = fnet::open_link(&a).map_err(|e| format!("cannot open {} for raw Ethernet: {e}", cfg.interface))?;
-    let udp = fnet::OsUdpSocket::bind(ip, fieldlink_core::rpc::RPC_PORT)
-        .map_err(|e| format!("cannot open UDP port {} on {ip}: {e}", fieldlink_core::rpc::RPC_PORT))?;
+    let udp = udp_part(ip, Role::Controller)?;
     Ok(Network { link, udp: Arc::new(udp), ip, station_name: cfg.station_name.clone() })
+}
+
+/// The UDP port of PROFINET, which the controller and the device share.
+static PORTS: Ports = Ports::new();
+
+fn udp_part(ip: Ipv4Addr, role: Role) -> Result<plc_profinet::udp::Part, String> {
+    use fieldlink_core::{net::OsUdpSocket, rpc::RPC_PORT};
+    PORTS.part(ip, role, || Ok(Box::new(OsUdpSocket::bind(ip, RPC_PORT)?))).map_err(|e| format!("cannot open UDP port {RPC_PORT} on {ip}: {e}"))
+}
+
+/// The PLC as a PROFINET device, on its network interface.
+pub struct PnDevice {
+    device: Device,
+    interface: String,
+    host: Host,
+    _multicast: std::os::fd::OwnedFd,
+}
+
+/// The addresses of a network interface.
+fn host_of(interface: &str) -> Result<(fieldlink_core::net::AdapterInfo, Host), String> {
+    let adapters = fieldlink_core::net::list_adapters().map_err(|e| format!("cannot list the network interfaces: {e}"))?;
+    let a = adapters.into_iter().find(|a| a.name == interface).ok_or_else(|| format!("there is no network interface '{interface}'"))?;
+    let ip = a.ipv4.ok_or_else(|| format!("{interface} has no IPv4 address"))?;
+    let netmask = Ipv4Addr::from(u32::MAX.checked_shl(32 - a.prefix_len.min(32) as u32).unwrap_or(0));
+    let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let host = Host { mac: a.mac, ip, netmask, gateway: gateway(&routes, interface).unwrap_or(ip) };
+    Ok((a, host))
+}
+
+/// The default gateway behind an interface, from the kernel's list of routes.
+fn gateway(routes: &str, interface: &str) -> Option<Ipv4Addr> {
+    routes.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.len() > 7 && f[0] == interface && f[1] == "00000000" && f[7] == "00000000").then_some(())?;
+        // In the byte order of the network, read as a number of this computer.
+        u32::from_str_radix(f[2], 16).ok().filter(|g| *g != 0).map(|g| Ipv4Addr::from(g.to_ne_bytes()))
+    })
+}
+
+/// Has the network interface take the frames controllers look for devices with. They go
+/// to a group address, and FieldLink's link takes only what is for this computer: all a
+/// controller needs. It holds as long as the socket is open.
+fn join_multicast(interface: &str) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let name = std::ffi::CString::new(interface)?;
+    // SAFETY: plain calls into libc, with pointers to values that live through them.
+    unsafe {
+        let index = libc::if_nametoindex(name.as_ptr());
+        // Protocol 0: it gets no frames itself.
+        let fd = libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0);
+        if index == 0 || fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        let mut m: libc::packet_mreq = std::mem::zeroed();
+        m.mr_ifindex = index as i32;
+        m.mr_type = libc::PACKET_MR_MULTICAST as u16;
+        m.mr_alen = 6;
+        m.mr_address[..6].copy_from_slice(&fieldlink_core::frames::DCP_MULTICAST);
+        let size = std::mem::size_of_val(&m) as libc::socklen_t;
+        if libc::setsockopt(fd.as_raw_fd(), libc::SOL_PACKET, libc::PACKET_ADD_MEMBERSHIP, (&raw const m).cast(), size) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+}
+
+/// Puts the PLC on the network as a device (raw Ethernet needs root or CAP_NET_RAW).
+pub fn open_device(d: &plc_vm::pndev::Device, serial: String, version: (u8, u8, u8)) -> Result<PnDevice, String> {
+    let (adapter, host) = host_of(&d.interface)?;
+    let raw = |e: std::io::Error| format!("cannot open {} for raw Ethernet: {e}", d.interface);
+    let link = fieldlink_core::net::open_link(&adapter).map_err(raw)?;
+    let multicast = join_multicast(&d.interface).map_err(raw)?;
+    let device = Device::start(Config::new(d, serial, version), host, link, Box::new(udp_part(host.ip, Role::Device)?))?;
+    Ok(PnDevice { device, interface: d.interface.clone(), host, _multicast: multicast })
+}
+
+impl PnDevice {
+    pub fn ip(&self) -> Ipv4Addr {
+        self.host.ip
+    }
+
+    /// Whether the interface still has the addresses the device tells.
+    pub fn still_there(&self) -> bool {
+        host_of(&self.interface).is_ok_and(|(_, h)| (h.mac, h.ip, h.netmask) == (self.host.mac, self.host.ip, self.host.netmask))
+    }
+}
+
+impl std::ops::Deref for PnDevice {
+    type Target = Device;
+    fn deref(&self) -> &Device {
+        &self.device
+    }
 }
 
 pub struct Bridge {
@@ -301,6 +398,16 @@ mod tests {
                 .collect(),
         };
         Profinet { interface: "sim".into(), station_name: "rhubarbpi-controller".into(), devices: vec![device] }
+    }
+
+    #[test]
+    fn finds_the_gateway() {
+        let routes = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+                      wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+                      eth0\t0000000A\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n\
+                      eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
+        assert_eq!(gateway(routes, "eth0"), Some(Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(gateway(routes, "eth1"), None);
     }
 
     fn wait(mut f: impl FnMut() -> bool) -> bool {

@@ -14,6 +14,7 @@ plc-vm = { version = "0.15.1", path = "../plc-vm" }
 plc-opcua = { path = "../plc-opcua" }
 plc-csv = { path = "../plc-csv" }
 plc-logix = { path = "../plc-logix" }
+plc-profinet = { path = "../plc-profinet" }
 plc-modbus = { path = "../plc-modbus" }
 fieldlink-core = { git = "https://github.com/gbilodeau007/fieldlink_ProfiNet", tag = "v0.1.4" }
 rfd = "0.18.0"

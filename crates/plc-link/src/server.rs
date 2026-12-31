@@ -513,6 +513,12 @@ impl<G: Gpio, S: Storage> Server<G, S> {
         Some((rt.id, rt.enip.as_ref()))
     }
 
+    /// The PROFINET device of the loaded program, if it has one, with the image's checksum.
+    pub fn pn_device(&self) -> Option<(u32, Option<&plc_vm::pndev::Device>)> {
+        let rt = self.rt.as_ref()?;
+        Some((rt.id, rt.pndev.as_ref()))
+    }
+
     /// The EtherNet/IP clients of the loaded program, with the image's checksum.
     pub fn logix(&self) -> Option<(u32, &[plc_vm::logix::LogixClient])> {
         let rt = self.rt.as_ref()?;

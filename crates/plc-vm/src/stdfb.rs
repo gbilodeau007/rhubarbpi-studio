@@ -188,7 +188,7 @@ const NEO_RAW: u32 = NEO_WIRE + 3 * NEO_MAX as u32;
 
 impl StdFb {
     /// In image encoding order: new kinds go at the end.
-    pub const ALL: [StdFb; 26] = [
+    pub const ALL: [StdFb; 27] = [
         StdFb::Ton,
         StdFb::Tof,
         StdFb::Tp,
@@ -215,6 +215,7 @@ impl StdFb {
         StdFb::RtuMaster,
         StdFb::RtuSlave,
         StdFb::EtherNetIp,
+        StdFb::Profinet,
     ];
 
     pub fn name(self) -> &'static str {
@@ -246,6 +247,7 @@ impl StdFb {
             StdFb::RtuMaster => "TPO_ModbusRTUMaster",
             StdFb::RtuSlave => "TPO_ModbusRTUSlave",
             StdFb::EtherNetIp => "TPO_EtherNetIP",
+            StdFb::Profinet => "TPO_Profinet",
         }
     }
 
@@ -277,6 +279,7 @@ impl StdFb {
             StdFb::RtuMaster => crate::rtu::MASTER_SIZE,
             StdFb::RtuSlave => crate::rtu::SLAVE_SIZE,
             StdFb::EtherNetIp => crate::enip::SIZE,
+            StdFb::Profinet => crate::pndev::SIZE,
         }
     }
 
@@ -305,6 +308,7 @@ impl StdFb {
             StdFb::RtuMaster => crate::rtu::MASTER_FIELDS,
             StdFb::RtuSlave => crate::rtu::SLAVE_FIELDS,
             StdFb::EtherNetIp => crate::enip::FIELDS,
+            StdFb::Profinet => crate::pndev::FIELDS,
         }
     }
 
@@ -321,7 +325,7 @@ impl StdFb {
             StdFb::RTrig | StdFb::FTrig => "CLK",
             StdFb::Rfg => "Run",
             StdFb::RcServo | StdFb::Stepper => "Move",
-            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient | StdFb::LogixClient | StdFb::RtuMaster | StdFb::RtuSlave | StdFb::EtherNetIp => "Enable",
+            StdFb::EncDial | StdFb::EncPos | StdFb::NeoPixel | StdFb::Serial | StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::ModbusClient | StdFb::LogixClient | StdFb::RtuMaster | StdFb::RtuSlave | StdFb::EtherNetIp | StdFb::Profinet => "Enable",
             StdFb::Csv => "Req",
             StdFb::System | StdFb::Clock => "",
         }
@@ -338,7 +342,7 @@ impl StdFb {
             StdFb::NeoPixel => "Active",
             StdFb::Serial => "Valid",
             StdFb::WebServer | StdFb::OpcUa | StdFb::ModbusServer | StdFb::RtuSlave => "Active",
-            StdFb::ModbusClient | StdFb::LogixClient | StdFb::EtherNetIp => "Connected",
+            StdFb::ModbusClient | StdFb::LogixClient | StdFb::EtherNetIp | StdFb::Profinet => "Connected",
             StdFb::Csv => "Done",
             StdFb::RtuMaster => "PortOpen",
             _ => "Q",
@@ -406,6 +410,7 @@ pub fn execute(fb: StdFb, m: &mut impl InstanceMem, at: u32, now: i64) {
         StdFb::RtuMaster => crate::rtu::master_execute(m, at, now),
         StdFb::RtuSlave => crate::rtu::slave_execute(m, at, now),
         StdFb::EtherNetIp => crate::enip::execute(m, at, now),
+        StdFb::Profinet => crate::pndev::execute(m, at, now),
     }
 }
 

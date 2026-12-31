@@ -76,6 +76,10 @@ pub fn show(ui: &mut egui::Ui, p: &mut Project, id: Id, t: TpoType, ctx: &mut Ed
             ui.add_space(10.0);
             enip_page(ui, &pal, p, id, &name, ctx);
         }
+        if t == TpoType::Profinet {
+            ui.add_space(10.0);
+            pn_device_page(ui, &pal, p, id, ctx);
+        }
         if t == TpoType::LogixClient {
             ui.add_space(10.0);
             logix_page(ui, &pal, p, id, &name, ctx);
@@ -305,7 +309,8 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
             }
             painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "opc.tcp://…:4840", FontId::proportional(8.0), pal.muted);
         }
-        TpoType::EtherNetIp => {
+        TpoType::EtherNetIp | TpoType::Profinet => {
+            let (peer, how) = if t == TpoType::Profinet { ("IO CPU", "cyclic I/O · every update time") } else { ("AB CPU", "cyclic I/O · every RPI") };
             // The controller and the PLC, with data going both ways.
             let node = |x: f32, name: &str, color: Color32| {
                 let r = Rect::from_center_size(Pos2::new(x, pic.center().y), Vec2::new(pic.width() * 0.3, pic.height() * 0.7));
@@ -314,14 +319,14 @@ fn diagram(ui: &mut egui::Ui, pal: &Palette, t: TpoType, name: &str, ctx: &EditC
                 r
             };
             let plc = node(pic.left() + pic.width() * 0.16, "PLC", pal.text);
-            let ab = node(pic.right() - pic.width() * 0.16, "AB CPU", pal.muted);
+            let ab = node(pic.right() - pic.width() * 0.16, peer, pal.muted);
             for (dy, right, db) in [(-7.0, true, "SendDB"), (9.0, false, "RecvDB")] {
                 let (l, r) = (Pos2::new(plc.right() + 3.0, plc.center().y + dy), Pos2::new(ab.left() - 3.0, plc.center().y + dy));
                 let (from, to) = if right { (l, r) } else { (r, l) };
                 painter.arrow(from, to - from, stroke);
                 painter.text(Pos2::new((l.x + r.x) / 2.0, l.y - 6.0), Align2::CENTER_CENTER, db, FontId::proportional(8.0), pal.muted);
             }
-            painter.text(Pos2::new(pic.center().x, pic.bottom() + 4.0), Align2::CENTER_TOP, "cyclic I/O · every RPI", FontId::proportional(8.0), pal.muted);
+            painter.text(Pos2::new(pic.center().x, pic.bottom()), Align2::CENTER_CENTER, how, FontId::proportional(8.0), pal.muted);
         }
         TpoType::ModbusServer | TpoType::ModbusClient | TpoType::LogixClient | TpoType::RtuMaster | TpoType::RtuSlave => {
             // The PLC and two devices on the network; the arrow shows who asks.
@@ -746,6 +751,94 @@ fn enip_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, name: &s
     });
     if ctx.live.is_some_and(|l| l.source() == "simulation") {
         ui.label(RichText::new("In the simulation, only a scanner on this computer can connect, at 127.0.0.1.").weak());
+    }
+}
+
+/// How the PROFINET device shows up on the network, and its GSD file.
+fn pn_device_page(ui: &mut egui::Ui, pal: &Palette, p: &mut Project, id: Id, ctx: &mut EditCtx) {
+    use plc_core::project::PnDeviceSettings;
+    let device = p.device;
+    let width = ui.available_width().min(680.0);
+    let note = |ui: &mut egui::Ui, text: &str| {
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.label(RichText::new(text).weak().small());
+        });
+    };
+    let Some(BlockKind::Db(DataBlock::Instance { pndev, .. })) = p.block_mut(id).map(|b| &mut b.kind) else { return };
+    let cfg = pndev.get_or_insert_with(Box::<PnDeviceSettings>::default);
+    ui.heading("On the network");
+    if device.family() != plc_core::io::Family::RaspberryPi {
+        ui.label(RichText::new(format!("⚠ The {} cannot be a PROFINET device. Pick a Raspberry Pi in the device configuration.", device.label())).color(pal.warning));
+    }
+    // What is typed for a number, while it isn't one.
+    let number = |ui: &mut egui::Ui, what: &str, value: &mut Option<u16>| {
+        let key = egui::Id::unique(("pn_id", id, what));
+        let shown = value.map(|v| format!("0x{v:04X}")).unwrap_or_default();
+        // Only while the value is still the one it was typed for (not after an undo, or in another project).
+        let mut text = ui.data(|d| d.get_temp::<(String, Option<u16>)>(key)).filter(|(_, v)| v == value).map_or(shown, |(t, _)| t);
+        ui.horizontal(|ui| {
+            let r = ui.add(TextEdit::singleline(&mut text).font(FontId::monospace(13.0)).desired_width(90.0).hint_text("not set"));
+            let parsed = crate::gsd_export::parse_id(&text);
+            if r.changed() {
+                *value = parsed.unwrap_or(None);
+            }
+            if r.has_focus() || parsed.is_err() {
+                ui.data_mut(|d| d.insert_temp(key, (text.clone(), *value)));
+            } else {
+                ui.data_mut(|d| d.remove::<(String, Option<u16>)>(key));
+            }
+            match (parsed, *value) {
+                (Err(()), _) => ui.label(RichText::new("⛔ a number from 1 to 65535, or 0x1 to 0xFFFF").color(pal.error)),
+                (_, None) => ui.label(RichText::new("⚠ needed").color(pal.warning)),
+                (_, Some(v)) => ui.label(RichText::new(format!("= {v}")).weak()),
+            };
+        });
+    };
+    egui::Grid::new(("pn_device", id)).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+        ui.label("Name of station");
+        ui.add(TextEdit::singleline(&mut cfg.station_name).font(FontId::monospace(13.0)).desired_width(200.0));
+        ui.end_row();
+        ui.label("Network interface");
+        ui.add(TextEdit::singleline(&mut cfg.interface).font(FontId::monospace(13.0)).desired_width(90.0)).on_hover_text("The Raspberry Pi's Ethernet port the controller is on: eth0");
+        ui.end_row();
+        ui.label("Vendor ID");
+        number(ui, "vendor", &mut cfg.vendor_id);
+        ui.end_row();
+        ui.label("Device ID");
+        number(ui, "device", &mut cfg.device_id);
+        ui.end_row();
+        ui.label("Vendor name");
+        ui.add(TextEdit::singleline(&mut cfg.vendor_name).desired_width(200.0).hint_text("your company, for the GSD file"));
+        ui.end_row();
+        ui.label("Product");
+        ui.add(TextEdit::singleline(&mut cfg.product).desired_width(200.0));
+        ui.end_row();
+    });
+    let ready = cfg.has_ids();
+    if !ready {
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.label(RichText::new("⚠ Without a vendor ID and a device ID the device does not run, and there is no GSD file. PROFIBUS & PROFINET International (PI) gives each manufacturer its vendor ID, and the manufacturer numbers its devices. Never use another company's.").color(pal.warning));
+        });
+    }
+    note(ui, "The name and the IP address are the PLC's own: enter this name and the Raspberry Pi's address in the controller's project. A controller that wants to give it others is refused, and LastError says so.");
+
+    ui.add_space(8.0);
+    ui.heading("In the controller");
+    note(ui, "The GSD file tells the controller's engineering tool (TIA Portal and others) what data there is. Install it there, add the device to the PROFINET network and set the name and the address. Its two modules are in place from the start: slot 1 is SendDB (its inputs), slot 2 is RecvDB (its outputs). Keep the file name as it is: tools read the version and date from it.");
+    if ui.add_enabled(ready, egui::Button::new("📤 Export GSD…")).on_disabled_hover_text("Set the vendor ID and the device ID first").clicked() {
+        ctx.status = match crate::gsd_export::export(p) {
+            Err(e) => Some(e),
+            Ok((name, xml)) => rfd::FileDialog::new().add_filter("GSDML", &["xml"]).set_file_name(name).save_file().map(|path| match std::fs::write(&path, xml) {
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Cannot write {}: {e}", path.display()),
+            }),
+        };
+    }
+    note(ui, "Export and install it again when the variables of SendDB or RecvDB change. A controller with the old file is told that the modules differ, and exchanges no data in the changed one. Numbers go high byte first, as controllers have them; a Bool takes a whole byte.");
+    if ctx.live.is_some_and(|l| l.source() == "simulation") {
+        ui.label(RichText::new("The simulation has no PROFINET: the outputs of this object stay FALSE and 0.").weak());
     }
 }
 

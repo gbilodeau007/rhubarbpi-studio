@@ -1049,6 +1049,114 @@ pub fn enip_adapter(p: &Project, c: &Compiled) -> Result<Option<plc_vm::enip::Ad
     Ok(Some(plc_vm::enip::Adapter { addr, send: area("SendDB")?, recv: area("RecvDB")? }))
 }
 
+/// The program's PROFINET device, and what its GSD file says of the data.
+pub struct PnDevice {
+    pub device: plc_vm::pndev::Device,
+    pub send: Vec<PnValue>,
+    pub recv: Vec<PnValue>,
+}
+
+/// One value of a DB on PROFINET.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PnValue {
+    pub name: String,
+    /// Its type in GSDML.
+    pub data_type: &'static str,
+    pub size: u32,
+}
+
+/// The program's PROFINET device: the areas of its two DBs, resolved.
+pub fn pn_device(p: &Project, c: &Compiled) -> Result<Option<PnDevice>, String> {
+    use plc_vm::pndev::{Data, Device, MAX_BYTES};
+    let Some(b) = p.pn_device_objects().into_iter().next() else { return Ok(None) };
+    let err = |m: String| format!("\"{}\": {m}", b.name);
+    let addr = c.globals.get(&b.name.to_ascii_lowercase()).ok_or_else(|| err("is not compiled".into()))?.addr;
+    let area = |setting: &str| {
+        let n = start_int(c, StdFb::Profinet, addr, setting);
+        if n == 0 {
+            return Ok((Data::default(), Vec::new()));
+        }
+        let d = p.db_by_number(n).filter(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global()));
+        let d = d.ok_or_else(|| err(format!("{setting}: DB{n} is not a global DB")))?;
+        let g = c.globals.get(&d.name.to_ascii_lowercase()).ok_or_else(|| err(format!("DB{n} is not compiled")))?;
+        let len = size_align(&g.ty, &c.layouts).0;
+        if len > MAX_BYTES {
+            return Err(err(format!("{setting}: \"{}\" (DB{n}) has {len} bytes; a PROFINET module takes at most {MAX_BYTES}", d.name)));
+        }
+        let mut found = Vec::new();
+        pn_values(&g.ty, &c.layouts, 0, &d.name, &mut found);
+        found.sort_by_key(|v| v.0);
+        let swap = found.iter().filter(|(_, v)| v.size > 1).map(|(at, v)| (*at as u16, v.size as u8)).collect();
+        // Every byte has to be described: also those between the values.
+        let mut values = Vec::new();
+        let mut at = 0;
+        for (start, v) in found.into_iter().map(|(at, v)| (at, Some(v))).chain([(len, None)]) {
+            values.extend((at..start).map(|_| PnValue { name: "(unused)".into(), data_type: "Unsigned8", size: 1 }));
+            at = start + v.as_ref().map_or(0, |v| v.size);
+            values.extend(v);
+        }
+        Ok((Data { at: g.addr / 8, len, swap }, values))
+    };
+    let default = plc_core::project::PnDeviceSettings::default();
+    let cfg = match &b.kind {
+        BlockKind::Db(db) => db.pn_device().unwrap_or(&default),
+        _ => &default,
+    };
+    let ((send, sent), (recv, received)) = (area("SendDB")?, area("RecvDB")?);
+    let device = Device {
+        addr,
+        interface: cfg.interface.trim().into(),
+        station_name: cfg.station_name.clone(),
+        product: cfg.product.trim().into(),
+        vendor_id: cfg.vendor_id.unwrap_or(0),
+        device_id: cfg.device_id.unwrap_or(0),
+        send,
+        recv,
+    };
+    Ok(Some(PnDevice { device, send: sent, recv: received }))
+}
+
+/// The elementary values of a type at byte `at`, named as in the program.
+fn pn_values(ty: &CType, layouts: &[Layout], at: u32, name: &str, out: &mut Vec<(u32, PnValue)>) {
+    let of = |t: Ty| match t {
+        Ty::Bool | Ty::U8 => "Unsigned8",
+        Ty::I8 => "Integer8",
+        Ty::U16 => "Unsigned16",
+        Ty::I16 => "Integer16",
+        Ty::U32 => "Unsigned32",
+        Ty::I32 => "Integer32",
+        Ty::U64 => "Unsigned64",
+        Ty::I64 => "Integer64",
+        Ty::F32 => "Float32",
+        Ty::F64 => "Float64",
+    };
+    let mut value = |at: u32, name: String, t: Ty| out.push((at, PnValue { name, data_type: of(t), size: t.bytes() }));
+    match ty {
+        CType::Elem(_) => {
+            if let Some(t) = ty.vm_ty() {
+                value(at, name.into(), t);
+            }
+        }
+        CType::Array { lo, hi, elem } => {
+            let st = stride(elem, layouts);
+            for i in *lo..=*hi {
+                pn_values(elem, layouts, at + (i - lo) as u32 * st, &format!("{name}[{i}]"), out);
+            }
+        }
+        CType::Struct(id) | CType::Fb(FbKind::User(id)) => {
+            for f in layouts[*id].fields.iter().filter(|f| !f.is_ptr) {
+                pn_values(&f.ty, layouts, at + f.offset, &format!("{name}.{}", f.name), out);
+            }
+        }
+        CType::Fb(FbKind::Std(fb)) => {
+            for &(n, t, off, _) in fb.fields() {
+                value(at + off, format!("{name}.{n}"), t);
+            }
+        }
+        CType::AnyInt | CType::AnyReal => {}
+    }
+}
+
 /// The program's Modbus RTU slaves, resolved.
 fn rtu_slaves(p: &Project, c: &Compiled) -> Result<Vec<plc_vm::rtu::RtuSlave>, String> {
     let mut out = Vec::new();
@@ -1503,6 +1611,7 @@ pub fn build_image(p: &Project, c: &Compiled) -> Result<plc_vm::image::Image, St
         rtu_masters: rtu_masters(p, c)?,
         rtu_slaves: rtu_slaves(p, c)?,
         enip: enip_adapter(p, c)?,
+        pndev: pn_device(p, c)?.map(|d| d.device),
         logix_clients: logix_clients(p, c)?,
         csv: csv_objects(p, c)?,
         profinet: profinet(p)?,

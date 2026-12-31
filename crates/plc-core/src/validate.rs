@@ -52,7 +52,7 @@ pub const MAX_RTU_PORTS: usize = 8;
 /// Most CSV file objects in a program.
 pub const MAX_CSV_OBJECTS: usize = 16;
 
-pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP"];
+pub const STANDARD_FBS: &[&str] = &["TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "TPO_RFG", "TPO_RCServo", "TPO_Stepper", "TPO_EncDial", "TPO_EncPos", "TPO_NeoPixel", "TPO_Serial", "TPO_WebServer", "TPO_OPCUA", "TPO_ModbusServer", "TPO_ModbusClient", "TPO_LogixClient", "TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP", "TPO_Profinet"];
 
 /// Where the type HW_IO can be used.
 pub const HW_IO_PLACE: &str = "HW_IO can only be the type of an Input of an FC or FB";
@@ -542,6 +542,54 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The settings of a TPO_Profinet. Without its numbers it compiles, but doesn't run.
+    fn pn_device_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::PnDeviceSettings>) {
+        let dev = self.p.device;
+        if dev.family() != crate::io::Family::RaspberryPi {
+            self.err(loc.clone(), "", format!("the {} cannot be a PROFINET device; it needs a Raspberry Pi", dev.label()));
+        }
+        if self.p.pn_device_objects().len() > 1 {
+            self.err(loc.clone(), "", "a program can have only one PROFINET device");
+        }
+        let int = |name: &str| Project::start_value(b, name).and_then(|v| v.parse::<i64>().ok());
+        let (send, recv) = (int("SendDB"), int("RecvDB"));
+        for (name, n) in [("SendDB", send), ("RecvDB", recv)] {
+            match n {
+                None => self.err(loc.clone(), name, "must be a DB number, or 0 for none"),
+                Some(0) => {}
+                Some(n) if self.p.db_by_number(n).is_some_and(|d| matches!(&d.kind, BlockKind::Db(db) if db.is_global())) => {}
+                Some(n) => self.err(loc.clone(), name, format!("DB{n} is not a global DB")),
+            }
+        }
+        if send == Some(0) && recv == Some(0) {
+            self.warn(loc.clone(), "", "neither SendDB nor RecvDB is set: no data goes anywhere");
+        }
+        if send == recv && send != Some(0) {
+            self.err(loc.clone(), "RecvDB", "must be another DB than SendDB");
+        }
+        if !matches!(int("OnLoss"), Some(0 | 1)) {
+            self.err(loc.clone(), "OnLoss", "must be 0 (set to zero) or 1 (keep last)");
+        }
+        let default = crate::project::PnDeviceSettings::default();
+        let cfg = cfg.unwrap_or(&default);
+        if !cfg.has_ids() {
+            self.warn(loc.clone(), "Vendor ID", "the device does not run until its vendor ID and device ID are set on its page: use your own, from PROFIBUS & PROFINET International");
+        }
+        if cfg.interface.trim().is_empty() {
+            self.err(loc.clone(), "Interface", "no network interface is set");
+        }
+        if let Err(e) = crate::profinet::check_station_name(&cfg.station_name) {
+            self.err(loc.clone(), "Name of station", e);
+        }
+        if self.p.profinet.as_ref().is_some_and(|p| p.devices.iter().any(|d| d.station_name == cfg.station_name)) {
+            self.err(loc.clone(), "Name of station", format!("'{}' is one of the devices this PLC controls", cfg.station_name));
+        }
+        let n = cfg.product.trim().len();
+        if n == 0 || n > crate::project::PnDeviceSettings::MAX_PRODUCT || !cfg.product.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+            self.err(loc.clone(), "Product", format!("must be 1 to {} letters, digits and signs", crate::project::PnDeviceSettings::MAX_PRODUCT));
+        }
+    }
+
     /// The settings and jobs of a TPO_LogixClient.
     fn logix_object(&mut self, b: &Block, loc: &Location, cfg: Option<&crate::project::LogixSettings>) {
         use crate::logix::{parse_tag, Segment};
@@ -831,8 +879,8 @@ impl<'a> Checker<'a> {
         if self.p.udt_by_name(n).is_some() || (is_fb && fb_ok) {
             // A UDT, or an FB multi-instance where one is allowed. A CSV object's file is set on
             // the page of its DB; so is the port of a Modbus RTU object. The
-            // network side of an EtherNet/IP adapter looks for its DB.
-            if let Some(t) = ["TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP"].iter().find(|t| n.eq_ignore_ascii_case(t)) {
+            // network side of an EtherNet/IP adapter or a PROFINET device looks for its DB.
+            if let Some(t) = ["TPO_CSV", "TPO_ModbusRTUMaster", "TPO_ModbusRTUSlave", "TPO_EtherNetIP", "TPO_Profinet"].iter().find(|t| n.eq_ignore_ascii_case(t)) {
                 self.err(loc.clone(), detail, format!("a {t} needs a DB of its own: add it under Technology objects"));
             }
         } else if is_fb {
@@ -857,7 +905,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
-            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus, logix, csv }) => {
+            BlockKind::Db(DataBlock::Instance { fb, start, web, opcua, modbus, logix, csv, pndev }) => {
                 let standard = STANDARD_FBS.iter().any(|s| s.eq_ignore_ascii_case(fb));
                 if !standard && !matches!(self.p.block_by_name(fb).map(|f| f.block_type()), Some(BlockType::Fb)) {
                     self.err(loc.clone(), "", format!("instance DB of \"{fb}\", which is not an FB"));
@@ -910,6 +958,11 @@ impl<'a> Checker<'a> {
                 }
                 if tpo == Some(crate::tpo::TpoType::EtherNetIp) {
                     self.enip_object(b, &loc);
+                }
+                if tpo == Some(crate::tpo::TpoType::Profinet) {
+                    self.pn_device_object(b, &loc, pndev.as_deref());
+                } else if pndev.is_some() {
+                    self.err(loc.clone(), "", "only a TPO_Profinet has PROFINET device settings");
                 }
                 if tpo == Some(crate::tpo::TpoType::LogixClient) {
                     self.logix_object(b, &loc, logix.as_ref());

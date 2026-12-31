@@ -8,7 +8,7 @@ pub mod ctypes;
 pub mod functions;
 pub mod parser;
 
-pub use compile::{build_image, compile, csv_layout, enip_adapter, CompileError, Compiled, DebugInfo, SrcLoc};
+pub use compile::{build_image, compile, csv_layout, enip_adapter, pn_device, CompileError, Compiled, DebugInfo, PnDevice, PnValue, SrcLoc};
 
 #[cfg(test)]
 mod tests;
