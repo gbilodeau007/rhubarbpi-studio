@@ -129,6 +129,9 @@ Order: everything on the Raspberry Pi first, then the Picos.
   client: program back in RUN, G210 reconnected 5 s later, the panel's data shows the runtime's version (2026-12-26).
 - [x] The released v0.15.0 aarch64 runtime installed the same way: installed file matches the release, program back in RUN,
   G210 reconnected 5 s later, the panel's data shows 0.15.0 (2026-12-26).
+- [x] The released v0.16.0 aarch64 runtime installed over v0.15.1 the same way: installed file matches the release, program
+  back in RUN, OPC UA answering on its port, G210 reconnected 5 s later with its intended fault, no motor run (2026-12-30).
+  None of the new objects of v0.16.0 was in the program.
 - [x] Upload from Pi with the released v0.15.0 runtime and IDE, on a second copy of the runtime (port 7979, no GPIO)
   (2026-12-26): project stored with the download, kept over a restart of the runtime, and opened from an IDE with another
   project and fresh settings. Same as the original but for its three passwords and PINs, which the Pi's file doesn't hold.
@@ -175,6 +178,10 @@ Order: everything on the Raspberry Pi first, then the Picos.
   - all 15 files downloaded from the release page match the checksums in its notes.
 - [x] v0.15.1 release (2026-12-29):
   - the OPC UA server's `_Diagnostics` go on while no tag changes: the runtime built for a Linux PC, demo in STOP, read with `pi_opcua_client`;
+  - the plain Linux IDE and CommTest opened (software graphics); the IDE loaded the Conveyor demo;
+  - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
+  - all 15 files downloaded from the release page match the checksums in its notes.
+- [x] v0.16.0 release (2026-12-30):
   - the plain Linux IDE and CommTest opened (software graphics); the IDE loaded the Conveyor demo;
   - the Installers workflow installed the Linux and Windows installers, started the IDE and CommTest on Windows and on a Mac, and attached all six installers;
   - all 15 files downloaded from the release page match the checksums in its notes.
